@@ -6,6 +6,6 @@
 
 `[model]`、`[learner]`、`[optimizer]` 和 `[schedule]` 分别配置本项目的模型、参数更新、AdamW 和轮次。MiniZero 先加载 `[selfplay].config_path` 指定的基础配置，再接收 `training_overrides(config)` 从 `[go]`、`[selfplay]` 和 `[alphazero]` 生成的覆盖项。采集模块设置本轮的 `nn_file_name`。 [围棋规则映射](../../data_types/go_rules_config/README.md) · [采集参数映射](../../data_types/selfplay_config/README.md) · [搜索参数映射](../../data_types/alphazero_config/README.md#minizero-参数映射) · [采集模块](../selfplay_collector/README.md)
 
-使用实验目录内的 `config.toml`。MiniZero 基础配置和初始权重的相对路径以该 TOML 所在目录为基准，公共引擎的相对路径以仓库根目录为基准。控制器把实际使用的 TOML 和基础配置追加到 `events.jsonl`。 [控制器](../training_controller/README.md)
+使用实验目录内的 `config.toml`。`resolve_training_paths()` 以 TOML 所在目录解析 MiniZero 基础配置和初始权重的相对路径，以仓库根目录解析公共引擎的相对路径。控制器把实际使用的 TOML 和基础配置追加到 `events.jsonl`。 [控制器](../training_controller/README.md)
 
 测试覆盖换目录后的路径解析和字段校验。 [测试代码](config_io_test.py)

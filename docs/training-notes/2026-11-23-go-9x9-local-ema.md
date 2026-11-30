@@ -4,7 +4,7 @@
 
 ## 运行档案
 
-运行 ID 为 `b8823e19-4795-4854-afc5-c99fd5badfcd`，棋谱池为 `train-go-9x9-local-ema`。本地归档目录 `runs/b8823e19-4795-4854-afc5-c99fd5badfcd/` 保存了 `run.json`、实际使用的 `config.toml` 和 `minizero_base.cfg`、`events.jsonl`、TensorBoard 指标以及 `checkpoints/step-000012.pt`。
+运行 ID 为 `b8823e19-4795-4854-afc5-c99fd5badfcd`，棋谱池为 `train-go-9x9-local-ema`。本地归档目录 `data/legacy-runs/b8823e19-4795-4854-afc5-c99fd5badfcd/` 保存了 `run.json`、实际使用的 `config.toml` 和 `minizero_base.cfg`、`events.jsonl`、TensorBoard 指标以及 `checkpoints/step-000012.pt`。
 
 | 设置 | 这次实验的取值 |
 | --- | --- |
@@ -31,7 +31,7 @@ PostgreSQL 只读核查覆盖了本次运行的 75 个采集批次和 2,987 条�
 SelfPlay true 0 0 -1 (;GM[go_9x9]RE[-1]OBS[]SZ[9]KM[7.000000]EV[model.pt]DLEN[0--1]) #
 ```
 
-这里的 `0 0 -1` 分别表示 0 个训练位置、0 手和白胜。同期日志中的 `games=40` 是本轮已入库盘数，`new_games=4/40` 是上次模型更新后累计产出样本的盘数。经验池已有 `9033/2000` 个样本，新增有效棋局的门槛一直未达到。 [训练门槛实现](../../src/control/training_controller/training_controller.py#L243)
+这里的 `0 0 -1` 分别表示 0 个训练位置、0 手和白胜。同期日志中的 `games=40` 是本轮已入库盘数，`new_games=4/40` 是上次模型更新后累计产出样本的盘数。经验池已有 `9033/2000` 个样本，新增有效棋局的门槛一直未达到。 [训练门槛实现](../../src/control/training_controller/training_controller.py#L271)
 
 ## 开局估值与认输
 
@@ -47,4 +47,4 @@ SelfPlay true 0 0 -1 (;GM[go_9x9]RE[-1]OBS[]SZ[9]KM[7.000000]EV[model.pt]DLEN[0-
 
 早期模型的估值偏差一旦触发首手认输，就会阻断纠正估值所需的新样本。观察自对弈进展时，应同时看 `games_with_samples`、`sample_count` 和训练 `step`。单看入库盘数和白胜率容易把快速认输当成有效采集。
 
-下一次实验将 `[alphazero].disable_resign_ratio` 设为 `1.0`，让自对弈继续走到规则终局。首次启动使用新模型和棋谱池 `train-go-9x9-local-ema-no-resign`，`pool_restored` 应记录 0 盘、0 样本。这次实验的棋谱和检查点继续作为复盘证据。 [本地归档的启动配置](../../runs/go-9x9-ema/history/initial-training-config.toml) · [训练指南](../training.md#启动训练)
+下一次实验将 `[alphazero].disable_resign_ratio` 设为 `1.0`，让自对弈继续走到规则终局。首次启动使用新模型和棋谱池 `train-go-9x9-local-ema-no-resign`，`pool_restored` 应记录 0 盘、0 样本。这次实验的棋谱和检查点继续作为复盘证据。后续实验的启动配置保存在本地 `runs/go-9x9-ema/history/initial-training-config.toml`。 [训练指南](../training.md#启动训练)

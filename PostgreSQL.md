@@ -4,17 +4,19 @@
 
 ## 初始化数据库
 
-在 PowerShell 中用实验名启动训练或数据库 Shell。启动器为该实验挂载数据目录，启动 PostgreSQL，准备 `xiaqi` 库。首次初始化使用共用的建表 SQL。数据库 Shell 可用于采集、导入与查询。 [启动器](scripts/run.ps1) · [建表 SQL](src/data/postgresql/schema.sql)
+在 PowerShell 中用实验名启动训练或数据库 Shell。启动器挂载该实验的 PostgreSQL 数据目录。数据库 Shell 可用于采集、导入与查询。 [启动器](scripts/run.ps1)
 
 ```powershell
 .\scripts\run.ps1 smoke -Shell
 ```
 
-容器中可用 `psql "$XIAQI_DATABASE_URL"` 查询当前实验。Shell 的数据库与实验名绑定。在 Shell 内启动训练时，配置文件须属于这个实验。已有检查点时，`-Shell` 和 `-Resume` 都要求原实验库存在。切换到同一实验的训练或续训前先退出 Shell。换机器或升级 PostgreSQL 大版本时，用 `pg_dump -Fc` 备份本实验的库，再用 `pg_restore` 恢复到空数据库。 [容器入口](docker/dev-entrypoint.py)
+Compose 的 `dev` 默认启动 Bash。实验启动器显式调用 PostgreSQL 容器入口，`main()` 先锁定实验的数据库目录，再调用 `prepare_database()` 准备数据目录，随后启动 PostgreSQL。训练和数据库 Shell 共用 `bootstrap.sh` 准备 `xiaqi` 库并校验结构版本。 [Compose 配置](compose.yaml) · [容器入口](docker/dev-entrypoint.py) · [初始化脚本](src/data/postgresql/bootstrap.sh) · [建表 SQL](src/data/postgresql/schema.sql)
+
+容器中可用 `psql "$XIAQI_DATABASE_URL"` 查询当前实验。Shell 的数据库与实验名绑定。在 Shell 内启动训练时，配置文件须属于这个实验。已有检查点时，`-Shell` 和 `-Resume` 都要求原实验库存在。切换到同一实验的训练或续训前先退出 Shell。换机器或升级 PostgreSQL 大版本时，用 `pg_dump -Fc` 备份本实验的库，再用 `pg_restore` 恢复到空数据库。
 
 ## 采集与导入
 
-在所选实验的数据库 Shell 中执行以下命令。现场采集使用 MiniZero Go 引擎、配套的 `.commit` 文件和模型。脚本打印采集批次 UUID、每盘已提交的 `game_id` 和 `ingest_seq`。 [构建引擎](third_party/README.md#构建) · [公开权重](third_party/README.md#公开权重)
+在所选实验的数据库 Shell 中执行以下命令。现场采集默认读取本实验的 `minizero_base.cfg`，需要 MiniZero Go 引擎、配套的 `.commit` 文件和模型。脚本打印采集批次 UUID、每盘已提交的 `game_id` 和 `ingest_seq`。 [构建引擎](third_party/README.md#构建) · [公开权重](third_party/README.md#公开权重)
 
 ```bash
 python -m scripts.collect_selfplay --games 1 \

@@ -6,7 +6,7 @@
 
 ### 构建
 
-按首页初始化子模块、创建数据卷和构建 `dev` 镜像，再从仓库根目录用 PowerShell 构建 MiniZero。训练需要引擎和 Go 版 Python 绑定，下面的 GTP 和独立自对弈调试使用引擎。 [首次构建](../README.md#联调快跑) · [构建脚本](../scripts/build_minizero.sh)
+按首页初始化子模块并构建 `dev` 镜像，再从仓库根目录用 PowerShell 构建 MiniZero。训练需要引擎和 Go 版 Python 绑定，下面的 GTP 和独立自对弈调试使用引擎。 [首次构建](../README.md#联调快跑) · [构建脚本](../scripts/build_minizero.sh)
 
 ```powershell
 docker compose run --rm --no-deps -T dev bash scripts/build_minizero.sh

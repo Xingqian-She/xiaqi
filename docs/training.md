@@ -75,6 +75,8 @@ docker compose build --build-arg http_proxy=http://host.docker.internal:7897 --b
 | `checkpoints/step-*.pt` | 供 `-Resume` 使用的模型、优化器、已完成步数和启用时的 EMA 权重。 |
 | `selfplay_models/initial.pt` | 使用 `[selfplay].initial_model` 作为首轮权重时保存的输入副本。 |
 
+Git 跟踪随仓实验的 `config.toml` 和 `minizero_base.cfg`，忽略数据库、检查点和日志等运行产物。 [Git 忽略规则](../.gitignore)
+
 控制器在容器的 `/dev/shm` 中固定本次使用的 MiniZero 基础配置。每轮自对弈都用同一路径的 `model.pt`，新推理权重在下一轮采集前覆盖文件，临时目录随运行退出清理。棋谱来源的 `model_sha256` 区分不同模型版本。 [采集来源](../src/data_types/source_run/README.md)
 
 训练检查点按采集轮号定期保存。跳过训练的轮次也计入间隔，有新更新时才写入。预训练完成时保存一次，正常结束时补存当前尚未保存的训练更新。本机 EMA 配置每 10 轮保存一次。 [检查点格式](../src/core/learner/checkpoint/README.md)
@@ -94,7 +96,7 @@ docker compose up -d tensorboard
 
 ## 续训
 
-续训使用实验目录的活动配置和现有 PostgreSQL 库。控制器取得实验训练锁后，按数字步数选择最新检查点，直到训练结束才释放锁。同一个实验的第二个训练进程会在采集和写日志之前退出。以下命令适用于已有检查点的联调实验和迁移后的本机 EMA 实验。
+续训使用实验目录的活动配置和现有 PostgreSQL 库。控制器取得实验训练锁后，按数字步数选择最新检查点，直到训练结束才释放锁。同一个实验的第二个训练进程会在采集和写日志之前退出。以下命令适用于已有检查点的联调实验和迁移后的本机 EMA 实验。 [EMA 迁移与验收记录](training-notes/2026-11-25-go-9x9-ema-migration.md)
 
 ```powershell
 .\scripts\run.ps1 smoke -Resume
