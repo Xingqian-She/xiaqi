@@ -4,6 +4,8 @@
 
 旧版代码和资料保留在 `Zero-TTT` 分支。
 
+当前分支主要是 alphazero，后续 main 将进行muzero。若有继续训练的兴趣，可以在在 [百度网盘](https://pan.baidu.com/s/1C5g6j9DBtn2yTkeNxgfwNQ?pwd=mj3m) 下载，然后按照压缩包内的 “备份恢复.md” 恢复训练。截至压缩文件时，模型已经会下棋了(貌似是会一些打法了)，我(初学者)完全无法战胜。
+
 ## 开发环境
 
 需要 Git、支持 `gpus` 的 Docker Compose，以及可供 Linux 容器使用的 NVIDIA GPU。Windows 使用 Docker Desktop 的 WSL 2 后端。 [环境检查与构建代理](docs/training.md#检查开发环境) · [Compose 配置](compose.yaml)
