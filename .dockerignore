@@ -1,4 +1,0 @@
-# The development image contains tooling only; source is bind-mounted.
-**
-!docker/
-!docker/Dockerfile
