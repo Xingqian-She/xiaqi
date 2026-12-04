@@ -13,4 +13,4 @@
 | PostgreSQL 棋谱表、逐手文本和回填 | [棋谱数据库](<MuZero 相关文档/棋谱数据库.md>) |
 | 浏览器自对弈观战和训练指标 | [观战与训练日志](<MuZero 相关文档/观战与训练日志.md>) |
 
-[MiniZero](third_party/README.md) 子模块保留为实现参考。前一版 AlphaZero 的源码、说明及训练配置可在 Git 提交 `23df6c5` 中查阅。
+[MiniZero](third_party/README.md) 子模块保留为实现参考。前一版 AlphaZero 的源码、说明及训练配置可在 Git 提交 `23df6c5` 或者分支 `release/v2` 中查阅。
