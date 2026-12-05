@@ -21,3 +21,6 @@ if(BUILD_TESTING)
     include(Catch)
     add_subdirectory(tests/libtorch)
 endif()
+
+add_subdirectory(src/go_env)
+add_subdirectory(src/go_observation)

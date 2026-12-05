@@ -1,0 +1,79 @@
+#pragma once
+
+#include "go_env/go_action.h"
+
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace xiaqi {
+
+enum class Player : std::uint8_t { Black, White };
+
+/// 交叉点按 ActionId 0–80 排列，nullopt 表示空点。
+using Board = std::array<std::optional<Player>, kBoardPoints>;
+
+struct GoRules {
+    double komi = 7.0;     ///< 加给白方的贴目，必须为有限值。
+    int max_moves = 163;   ///< 含 pass 的最大实走手数，必须为正数。
+};
+
+enum class EndReason { TwoPasses, MoveLimit, Resignation };
+
+struct GameResult {
+    EndReason reason;
+    int black_result;                    ///< 黑胜 +1、和棋 0、白胜 -1。
+    std::optional<double> black_margin;  ///< 黑面积减白面积再减贴目。认输时为空。
+};
+
+/// 一盘固定 9×9、禁止自杀、采用位置超级劫和面积计分的真实对局。
+/// 每个实例拥有其全部棋盘历史。同时读写同一实例时，由调用方同步。
+class GoEnv {
+public:
+    /// 建立空盘，黑先。非法贴目或手数上限抛出 std::invalid_argument。
+    explicit GoEnv(GoRules rules = {});
+
+    /// 当前轮到的一方。每次成功 play 后换手，包括使棋局结束的一手。
+    Player to_play() const { return to_play_; }
+
+    /// 实走次数，含 pass。初始局面对应 0。
+    int move_count() const { return static_cast<int>(history_.size() - 1); }
+
+    /// 借用当前盘面。引用及下方历史视图有效至下次成功 play、实例赋值或销毁。
+    const Board& board() const { return history_.back(); }
+
+    /// 按时间顺序借用初始空盘及每次成功 play 后的盘面，每次 pass 也占一帧。
+    std::span<const Board> board_history() const { return history_; }
+
+    /// 查询当前执子方的动作合法性。越界、占用、自杀、重复盘面或终局均返回 false。
+    /// 对局进行中 pass 总是合法。查询不推进状态。
+    bool is_legal(ActionId action) const;
+
+    /// 按动作编号升序返回独立的合法动作列表。终局返回空列表。
+    std::vector<ActionId> legal_actions() const;
+
+    /// 为当前执子方实走一手。成功返回 true，更新棋盘、历史、执子方和终局信息。
+    /// 非法动作或已终局时返回 false，保留调用前的完整状态。
+    bool play(ActionId action);
+
+    /// 当前执子方认输，对方获胜。只设置终局结果，实走手数、执子方和盘面历史沿用原值。
+    /// 已终局时返回 false，否则返回 true。
+    bool resign();
+
+    /// 返回终局信息的副本，进行中的对局返回 nullopt。连停与上限同手触发时记为 TwoPasses。
+    /// 面积计入盘上棋子和只接触该方棋子的四连通空区，混色和无邻子的空区为中立。
+    std::optional<GameResult> result() const { return result_; }
+
+private:
+    std::optional<Board> trial_board(ActionId action) const;
+
+    GoRules rules_;
+    Player to_play_ = Player::Black;
+    std::vector<Board> history_{Board{}};
+    bool last_was_pass_ = false;
+    std::optional<GameResult> result_;
+};
+
+}  // namespace xiaqi

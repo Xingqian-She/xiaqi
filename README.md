@@ -15,7 +15,7 @@ docker compose run --rm -T dev ctest --test-dir build --output-on-failure
 
 Docker Hub 连接超时时，可将第一行换成 `docker compose build --build-arg PYTORCH_REGISTRY=ghcr.io dev`，从 PyTorch 官方 GHCR 获取相同版本。
 
-CTest 用例可以用 `-L libtorch` 单独运行。完整验收包含真实 CUDA 设备上的前向与反向计算。 [LibTorch 验证](tests/libtorch/README.md)
+CTest 按 `go_env`、`go_observation`、`libtorch` 设置标签，可以用 `-L` 单独运行一组。完整验收包含真实 CUDA 设备上的前向与反向计算。建议先读[围棋环境](src/go_env/README.md)，再看[根观测](src/go_observation/README.md)和[LibTorch 验证](tests/libtorch/README.md)。
 
 ## 开发文档
 
