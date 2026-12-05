@@ -1,0 +1,13 @@
+name: xiaqi-muzero
+
+services:
+  dev:
+    build: ./docker
+    image: xiaqi/muzero-dev:local
+    init: true
+    gpus: all
+    entrypoint: []
+    command: ["/bin/bash"]
+    working_dir: /workspace
+    volumes:
+      - .:/workspace

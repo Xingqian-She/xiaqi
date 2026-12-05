@@ -2,6 +2,21 @@
 
 9×9 围棋 Transformer MuZero 项目。规划由常驻的 C++/LibTorch 引擎负责自对弈、模型、搜索和训练，Python 负责总调度、棋谱入库和日志，浏览器用于观战。
 
+## 构建和测试
+
+在仓库根目录运行以下命令。Docker 使用 Linux 容器并向 `dev` 服务传入 NVIDIA GPU。开发镜像固定为 PyTorch 2.13.0、CUDA 13.2 的 devel 版本，CMake 从容器内的 PyTorch 获取 LibTorch 路径。
+
+```sh
+docker compose build dev
+docker compose run --rm -T dev cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+docker compose run --rm -T dev cmake --build build --parallel 2
+docker compose run --rm -T dev ctest --test-dir build --output-on-failure
+```
+
+Docker Hub 连接超时时，可将第一行换成 `docker compose build --build-arg PYTORCH_REGISTRY=ghcr.io dev`，从 PyTorch 官方 GHCR 获取相同版本。
+
+CTest 用例可以用 `-L libtorch` 单独运行。完整验收包含真实 CUDA 设备上的前向与反向计算。 [LibTorch 验证](tests/libtorch/README.md)
+
 ## 开发文档
 
 [AGENTS.md](AGENTS.md) 是仓库开发规则入口。
