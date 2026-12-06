@@ -24,3 +24,7 @@ endif()
 
 add_subdirectory(src/go_env)
 add_subdirectory(src/go_observation)
+add_subdirectory(src/game_record)
+add_subdirectory(src/game_replay)
+add_subdirectory(src/training_window)
+add_subdirectory(src/replay_buffer)

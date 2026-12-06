@@ -1,0 +1,181 @@
+#include "replay_buffer/replay_buffer.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <array>
+#include <set>
+
+namespace xiaqi {
+namespace {
+
+// 从 A1 起依次落子，下一位执子方认输。用于构造不同 ID 和长度的完整小棋局。
+GameRecord resignation(GameId id, int count) {
+    std::vector<RecordedMove> moves;
+    for (int t = 0; t < count; ++t) {
+        moves.push_back({t, {{t, 3}, {kPass, 1}}});
+    }
+    return {.game_id = id, .move_count = count, .black_result = count % 2 == 0 ? -1 : 1,
+            .end_reason = EndReason::Resignation, .record_text = serialize_record_text(moves)};
+}
+
+void check_tensor(const torch::Tensor& tensor, torch::ScalarType type, std::vector<std::int64_t> shape) {
+    CHECK(tensor.is_cpu());
+    CHECK(tensor.is_contiguous());
+    CHECK(tensor.scalar_type() == type);
+    CHECK(tensor.sizes().vec() == shape);
+}
+
+TEST_CASE("mixed imports commit per game and rejected IDs can be retried") {
+    ReplayBuffer pool({.target_windows = 10, .min_train_windows = 3});
+    auto illegal = resignation(12, 2);
+    illegal.record_text = "0\n1 0:1";
+    auto malformed = resignation(13, 2);
+    malformed.record_text = "40\n81 81:0";
+    auto wrong_result = resignation(15, 1);
+    wrong_result.black_result = -1;
+    const std::array records{resignation(11, 2), illegal, resignation(11, 2), malformed,
+                             resignation(14, 0), wrong_result};
+    const auto first = pool.add_games(records);
+    CHECK(first.accepted == std::vector<GameId>{11, 14});
+    CHECK(first.duplicates == std::vector<GameId>{11});
+    REQUIRE(first.rejected.size() == 3);
+    CHECK(first.rejected[0].game_id == 12);
+    CHECK(first.rejected[0].field == "record_text");
+    CHECK(first.rejected[0].line == 2);
+    CHECK(first.rejected[0].reason.find("candidate 0") != std::string::npos);
+    CHECK(first.rejected[1].game_id == 13);
+    CHECK(first.rejected[1].line == 2);
+    CHECK(first.rejected[2].game_id == 15);
+    CHECK(first.rejected[2].field == "black_result");
+    CHECK_FALSE(first.rejected[2].line);
+    CHECK(first.status.game_count == 2);
+    CHECK(first.status.window_count == 2);
+    CHECK_FALSE(first.status.ready);
+    const auto retry = pool.add_games(std::array{resignation(12, 2), malformed, resignation(13, 1)});
+    CHECK(retry.accepted == std::vector<GameId>{12, 13});
+    REQUIRE(retry.rejected.size() == 1);
+    CHECK(retry.rejected[0].game_id == 13);
+    CHECK(retry.status.game_count == 4);
+    CHECK(retry.status.window_count == 5);
+    CHECK(retry.status.ready);
+    CHECK(pool.add_games(std::array{illegal}).duplicates == std::vector<GameId>{12});
+    CHECK(pool.add_games({}).status.window_count == 5);
+}
+
+TEST_CASE("whole-game retention by ID is independent of submission order and page boundaries") {
+    const std::array games{resignation(10, 4), resignation(20, 3), resignation(30, 3)};
+    std::array order{0, 1, 2};
+    do {
+        CAPTURE(order[0], order[1], order[2]);
+        ReplayBuffer pool({.target_windows = 5, .min_train_windows = 1});
+        for (int index : order) {
+            REQUIRE(pool.add_games(std::span(games).subspan(index, 1)).accepted.size() == 1);
+        }
+        REQUIRE(pool.status().window_count == 6);
+        REQUIRE(pool.status().game_count == 2);
+        CHECK(pool.add_games(std::span(games).first(1)).duplicates == std::vector<GameId>{10});
+        std::mt19937_64 rng(42);
+        const auto batch = pool.sample_batch(6, 0, rng);
+        std::set<std::pair<GameId, int>> roots;
+        for (auto start : batch.starts) {
+            roots.emplace(start.game_id, start.t);
+        }
+        const std::set<std::pair<GameId, int>> expected{{20, 0}, {20, 1}, {20, 2}, {30, 0}, {30, 1}, {30, 2}};
+        CHECK(roots == expected);
+        const auto larger = pool.add_games(std::array{resignation(40, 7)});
+        CHECK(larger.status.game_count == 1);
+        CHECK(larger.status.window_count == 7);
+        CHECK(pool.add_games(games).duplicates == std::vector<GameId>{10, 20, 30});
+    } while (std::next_permutation(order.begin(), order.end()));
+}
+
+TEST_CASE("sampling every start aligns each tensor row with its game's deterministic window") {
+    const std::array records{
+        GameRecord{.game_id = 100, .move_count = 4, .black_result = -1,
+                   .record_text = "40 40:70 31:30\n41 41:60 22:40\n81 81:90 31:10\n81"},
+        resignation(101, 0), resignation(102, 1)};
+    ReplayBuffer pool({.target_windows = 12, .min_train_windows = 5});
+    REQUIRE(pool.add_games(records).accepted.size() == 3);
+    const auto example = replay_game(records[0]);
+    const auto short_game = replay_game(records[2]);
+    std::mt19937_64 rng(123);
+    const auto batch = pool.sample_batch(5, 3, rng);
+    check_tensor(batch.root_observation, torch::kFloat32, {5, 18, 9, 9});
+    check_tensor(batch.actions, torch::kInt64, {5, 3});
+    check_tensor(batch.action_lengths, torch::kInt64, {5});
+    check_tensor(batch.policy_target, torch::kFloat32, {5, 4, 82});
+    check_tensor(batch.value_target, torch::kFloat32, {5, 4});
+    check_tensor(batch.policy_mask, torch::kBool, {5, 4});
+    check_tensor(batch.value_mask, torch::kBool, {5, 4});
+    REQUIRE(batch.starts.size() == 5);
+    std::set<std::pair<GameId, int>> roots;
+    for (int b = 0; b < 5; ++b) {
+        const auto [id, t] = batch.starts[b];
+        CAPTURE(b, id, t);
+        REQUIRE((id == 100 || id == 102));
+        REQUIRE(roots.emplace(id, t).second);
+        const auto expected = make_training_window(id == 100 ? example : short_game, t, 3);
+        CHECK(torch::equal(batch.root_observation[b], expected.root_observation));
+        CHECK(torch::equal(batch.actions[b], expected.actions));
+        CHECK(batch.action_lengths[b].item<int>() == expected.action_length);
+        CHECK(torch::equal(batch.policy_target[b], expected.policy_target));
+        CHECK(torch::equal(batch.value_target[b], expected.value_target));
+        CHECK(torch::equal(batch.policy_mask[b], expected.policy_mask));
+        CHECK(torch::equal(batch.value_mask[b], expected.value_mask));
+    }
+    const std::set<std::pair<GameId, int>> all{{100, 0}, {100, 1}, {100, 2}, {100, 3}, {102, 0}};
+    CHECK(roots == all);
+}
+
+TEST_CASE("the caller's seed reproduces a subset and batches survive eviction") {
+    ReplayBuffer pool({.target_windows = 5, .min_train_windows = 1});
+    REQUIRE(pool.add_games(std::array{resignation(1, 2), resignation(2, 5)}).status.window_count == 5);
+    std::mt19937_64 rng(511), repeat(511);
+    const auto batch = pool.sample_batch(3, 0, rng);
+    const auto same = pool.sample_batch(3, 0, repeat);
+    CHECK(std::ranges::equal(batch.starts, same.starts));
+    check_tensor(batch.actions, torch::kInt64, {3, 0});
+    CHECK(batch.action_lengths.count_nonzero().item<int>() == 0);
+    REQUIRE(pool.add_games(std::array{resignation(3, 5)}).status.game_count == 1);
+    CHECK(batch.starts[0].game_id == 2);
+    CHECK(torch::equal(batch.root_observation, same.root_observation));
+    batch.root_observation.zero_();
+    CHECK(same.root_observation.count_nonzero().item<int>() > 0);
+}
+
+TEST_CASE("short and long games give each individual start the same sampling weight") {
+    ReplayBuffer pool({.target_windows = 4, .min_train_windows = 1});
+    REQUIRE(pool.add_games(std::array{resignation(10, 1), resignation(20, 3)}).status.window_count == 4);
+    std::mt19937_64 rng(1907);
+    std::array<int, 4> counts{};
+    for (int draw = 0; draw < 1024; ++draw) {
+        const auto batch = pool.sample_batch(1, 0, rng);
+        const auto [id, t] = batch.starts.front();
+        ++counts.at(id == 10 ? t : 1 + t);
+    }
+    // 每个起点期望 256 次。先等概率选棋局会让单手棋的起点接近 512 次。
+    for (int count : counts) {
+        CHECK(count > 180);
+        CHECK(count < 335);
+    }
+}
+
+TEST_CASE("configuration and sampling errors leave the caller's generator untouched") {
+    CHECK_THROWS_AS(ReplayBuffer({0, 1}), std::invalid_argument);
+    CHECK_THROWS_AS(ReplayBuffer({1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(ReplayBuffer({1, 2}), std::invalid_argument);
+    ReplayBuffer pool({.target_windows = 3, .min_train_windows = 2});
+    std::mt19937_64 rng(41);
+    const auto initial = rng;
+    CHECK_THROWS_AS(pool.sample_batch(1, 0, rng), std::logic_error);
+    CHECK_FALSE(pool.add_games(std::array{resignation(1, 0)}).status.ready);
+    CHECK(pool.add_games(std::array{resignation(2, 2)}).status.ready);
+    CHECK_THROWS_AS(pool.sample_batch(0, 0, rng), std::invalid_argument);
+    CHECK_THROWS_AS(pool.sample_batch(3, 0, rng), std::invalid_argument);
+    CHECK_THROWS_AS(pool.sample_batch(1, -1, rng), std::invalid_argument);
+    CHECK((rng == initial));
+}
+
+}  // namespace
+}  // namespace xiaqi

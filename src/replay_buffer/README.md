@@ -1,0 +1,31 @@
+# 内存经验池与批次采样
+
+从 `ReplayBuffer::add_games` 导入已提交的棋谱，用 `status` 查询开训门槛，再用 `sample_batch` 取得 CPU 训练批次。导入复用[整盘复盘](../game_replay/README.md)，每个抽中的起点复用[连续训练窗口](../training_window/README.md)。CMake 目标为 `replay_buffer`。[公开契约和批次字段](replay_buffer.h) · [实现](replay_buffer.cpp) · [导入、淘汰及批次测试](replay_buffer_test.cpp)
+
+```cpp
+#include "replay_buffer/replay_buffer.h"
+#include <array>
+#include <iostream>
+
+int main() {
+    xiaqi::ReplayBuffer pool({.target_windows = 8, .min_train_windows = 2});
+    const std::array records{xiaqi::GameRecord{
+        .game_id = 7, .move_count = 2, .black_result = -1, .record_text = "81 81:100\n81"}};
+    const auto imported = pool.add_games(records);
+    if (!imported.rejected.empty() || !imported.status.ready) {
+        return 1;
+    }
+    std::mt19937_64 rng(42);
+    const auto batch = pool.sample_batch(2, 3, rng);
+    std::cout << imported.status.window_count << ' ' << batch.actions.size(0) << ' '
+              << batch.actions.size(1) << '\n';
+}
+```
+
+示例输出 `2 2 3`。每个起点在全池中等概率，批内无放回。`batch.starts[b]` 给出第 `b` 行的 `(game_id,t)`，可用同一盘的确定性窗口逐行核对。批次拥有张量，棋局淘汰后仍可使用。
+
+`target_windows` 计量目标起点数。只要去掉当前最小 `game_id` 的整盘后仍能达到目标，池就淘汰该盘。例如目标为 5，最新两盘各有 3 手，池会保留这两盘的全部 6 个起点。零手认输按整盘接收，贡献零个起点。`status().ready` 表示起点总数已达 `min_train_windows`。
+
+导入回执按输入顺序分别列出首次通过的 ID、已接收的重复 ID 和带位置、原因的拒绝记录。被拒绝的 ID 可修正后重试。淘汰释放整盘数据，已接收 ID 保留至池销毁。
+
+按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L replay_buffer --output-on-failure`。

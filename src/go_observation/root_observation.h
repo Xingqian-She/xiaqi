@@ -1,10 +1,10 @@
 #pragma once
 
+#include "go_env/go_env.h"
+
 #include <torch/types.h>
 
 namespace xiaqi {
-
-class GoEnv;
 
 inline constexpr int kObservationFrames = 8;
 inline constexpr int kObservationChannels = 2 * kObservationFrames + 2;
@@ -15,5 +15,10 @@ inline constexpr int kObservationChannels = 2 * kObservationFrames + 2;
 /// 通道 16、17 分别是整面的黑执子、白执子标志。row=0 对应 GTP 第 1 行。
 /// 读取期间须由调用方保证环境没有并发写入。返回的张量与环境独立，可在环境销毁后使用。
 torch::Tensor root_observation(const GoEnv& env);
+
+/// history 按时间顺序排列，末帧是目标局面，current 是该局面的执子方。
+/// 同步借用非空历史（空视图抛出 std::invalid_argument），最多读取末尾八帧。
+/// 张量的通道、形状和所有权与环境入口相同。
+torch::Tensor root_observation(std::span<const Board> history, Player current);
 
 }  // namespace xiaqi

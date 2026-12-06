@@ -6,6 +6,16 @@
 
 namespace xiaqi {
 
+TEST_CASE("a historical prefix uses its last board and the supplied turn") {
+    GoEnv env;
+    REQUIRE(env.play(40));
+    const auto expected = root_observation(env);
+    REQUIRE(env.play(41));
+    const auto earlier = env.board_history().first(2);
+    CHECK(torch::equal(root_observation(earlier, Player::White), expected));
+    CHECK_THROWS_AS(root_observation({}, Player::Black), std::invalid_argument);
+}
+
 TEST_CASE("empty board has float32 CPU planes with black to play") {
     const auto observation = root_observation(GoEnv{});
     const std::vector<std::int64_t> shape{18, 9, 9};
