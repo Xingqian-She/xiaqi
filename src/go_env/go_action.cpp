@@ -7,11 +7,42 @@ namespace {
 
 constexpr std::string_view kColumns = "ABCDEFGHJ";
 
+constexpr auto make_action_permutations() {
+    std::array<ActionPermutation, kBoardSymmetries.size()> permutations{};
+    constexpr int last = kBoardSize - 1;
+    for (auto symmetry : kBoardSymmetries) {
+        const int index = static_cast<int>(symmetry);
+        auto& mapping = permutations[index];
+        const bool mirror = index >= static_cast<int>(BoardSymmetry::Mirror);
+        const int quarter_turns = index % 4;
+        for (ActionId source = 0; source < kBoardPoints; ++source) {
+            int row = source / kBoardSize;
+            int col = source % kBoardSize;
+            if (mirror) {
+                col = last - col;
+            }
+            for (int turn = 0; turn < quarter_turns; ++turn) {
+                const int next_row = last - col;
+                col = row;
+                row = next_row;
+            }
+            mapping[source] = row * kBoardSize + col;
+        }
+        mapping[kPass] = kPass;
+    }
+    return permutations;
+}
+
 char ascii_upper(char letter) {
     return letter >= 'a' && letter <= 'z' ? static_cast<char>(letter - 'a' + 'A') : letter;
 }
 
 }  // namespace
+
+const ActionPermutation& action_permutation(BoardSymmetry symmetry) {
+    static constexpr auto permutations = make_action_permutations();
+    return permutations.at(static_cast<std::size_t>(symmetry));
+}
 
 std::optional<ActionId> action_id(int row, int col) {
     if (row < 0 || row >= kBoardSize || col < 0 || col >= kBoardSize) {

@@ -45,6 +45,11 @@ struct WindowStart {
     bool operator==(const WindowStart&) const = default;
 };
 
+struct BatchSamplingOptions {
+    bool augment_symmetries = false;     ///< 为批内每行独立等概率选择八种变换之一，默认使用原坐标。
+    std::int64_t min_policy_visits = 1;  ///< 传给每行训练窗口的策略访问门槛，须为正数。
+};
+
 /// 张量均为连续 CPU 数据，属于返回的批次。第 b 行对应 starts[b]。
 struct TrainingBatch {
     std::vector<WindowStart> starts;
@@ -55,6 +60,9 @@ struct TrainingBatch {
     torch::Tensor value_target;      ///< float32 [B,K+1]，各位置执子方视角
     torch::Tensor policy_mask;       ///< bool [B,K+1]
     torch::Tensor value_mask;        ///< bool [B,K+1]，含真实终局
+    torch::Tensor score_target;      ///< float64 [B,K+1]，各位置执子方视角的终局净分差（目）
+    torch::Tensor score_mask;        ///< bool [B,K+1]，真实位置有终局计分时为真
+    std::vector<BoardSymmetry> symmetries;  ///< 每行的坐标变换，与 starts 一一对应。
 };
 
 /// 一个实验的内存经验池。并发读写同一池或同一随机数引擎时由调用方同步。
@@ -72,9 +80,10 @@ public:
     ReplayBufferStatus status() const;
 
     /// 用调用方的 rng 在全部 (game_id,t) 中等概率无放回抽 B 个起点，每行按 K 步展开。
-    /// 返回批次与池寿命独立。池未就绪抛出 std::logic_error。就绪时 B 超出 [1,window_count]
-    /// 或 K 为负抛出 std::invalid_argument。上述检查通过后才使用 rng。
-    TrainingBatch sample_batch(std::int64_t B, int K, std::mt19937_64& rng) const;
+    /// 先抽完起点，再按选项用同一 rng 逐行抽变换。默认使用恒等变换，访问门槛只筛选策略。
+    /// 返回批次与池寿命独立。池未就绪抛出 std::logic_error。就绪时 B 超出 [1,window_count]、
+    /// K 为负或访问门槛非正抛出 std::invalid_argument。上述检查通过后才使用 rng。
+    TrainingBatch sample_batch(std::int64_t B, int K, std::mt19937_64& rng, BatchSamplingOptions options = {}) const;
 
 private:
     void retain(GameId id, ReplayedGame game);

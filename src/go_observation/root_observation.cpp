@@ -9,10 +9,11 @@ torch::Tensor root_observation(const GoEnv& env) {
     return root_observation(env.board_history(), env.to_play());
 }
 
-torch::Tensor root_observation(std::span<const Board> history, Player current) {
+torch::Tensor root_observation(std::span<const Board> history, Player current, BoardSymmetry symmetry) {
     if (history.empty()) {
         throw std::invalid_argument("root_observation requires at least the current board");
     }
+    const auto& mapping = action_permutation(symmetry);
     auto observation = torch::zeros({kObservationChannels, kBoardSize, kBoardSize},
                                     torch::TensorOptions().device(torch::kCPU).dtype(torch::kFloat32));
     auto planes = observation.accessor<float, 3>();
@@ -23,7 +24,8 @@ torch::Tensor root_observation(std::span<const Board> history, Player current) {
         for (ActionId point = 0; point < kBoardPoints; ++point) {
             if (const auto stone = board[point]) {
                 const int channel = 2 * age + (*stone == current ? 0 : 1);
-                planes[channel][point / kBoardSize][point % kBoardSize] = 1.0f;
+                const auto destination = mapping[point];
+                planes[channel][destination / kBoardSize][destination % kBoardSize] = 1.0f;
             }
         }
     }

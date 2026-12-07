@@ -88,12 +88,16 @@ AddGamesResult ReplayBuffer::add_games(std::span<const GameRecord> records) {
     return result;
 }
 
-TrainingBatch ReplayBuffer::sample_batch(std::int64_t B, int K, std::mt19937_64& rng) const {
+TrainingBatch ReplayBuffer::sample_batch(std::int64_t B, int K, std::mt19937_64& rng,
+                                         BatchSamplingOptions options) const {
     if (!status().ready) {
         throw std::logic_error("not enough training window starts");
     }
     if (B < 1 || B > window_count_ || K < 0) {
         throw std::invalid_argument("require 1 <= B <= window_count and K >= 0");
+    }
+    if (options.min_policy_visits < 1) {
+        throw std::invalid_argument("min_policy_visits must be positive");
     }
 
     struct GameRange {
@@ -112,15 +116,23 @@ TrainingBatch ReplayBuffer::sample_batch(std::int64_t B, int K, std::mt19937_64&
     std::vector<WindowStart> starts;
     std::vector<TrainingWindow> windows;
     std::vector<std::int64_t> lengths;
+    std::vector<BoardSymmetry> symmetries;
     starts.reserve(B);
     windows.reserve(B);
     lengths.reserve(B);
+    symmetries.reserve(B);
+    std::uniform_int_distribution<std::size_t> draw_symmetry(0, kBoardSymmetries.size() - 1);
     for (const auto offset : draw_offsets(window_count_, B, rng)) {
         const auto range = std::ranges::upper_bound(ranges, offset, {}, &GameRange::end);
         const auto begin = range == ranges.begin() ? 0 : std::prev(range)->end;
         const int t = static_cast<int>(offset - begin);
+        const TrainingWindowOptions window_options{
+            .symmetry = options.augment_symmetries ? kBoardSymmetries[draw_symmetry(rng)] : BoardSymmetry::Identity,
+            .min_policy_visits = options.min_policy_visits,
+        };
         starts.push_back({range->id, t});
-        windows.push_back(make_training_window(*range->game, t, K));
+        symmetries.push_back(window_options.symmetry);
+        windows.push_back(make_training_window(*range->game, t, K, window_options));
         lengths.push_back(windows.back().action_length);
     }
     return {
@@ -132,6 +144,9 @@ TrainingBatch ReplayBuffer::sample_batch(std::int64_t B, int K, std::mt19937_64&
         .value_target = stack_rows(windows, &TrainingWindow::value_target),
         .policy_mask = stack_rows(windows, &TrainingWindow::policy_mask),
         .value_mask = stack_rows(windows, &TrainingWindow::value_mask),
+        .score_target = stack_rows(windows, &TrainingWindow::score_target),
+        .score_mask = stack_rows(windows, &TrainingWindow::score_mask),
+        .symmetries = std::move(symmetries),
     };
 }
 

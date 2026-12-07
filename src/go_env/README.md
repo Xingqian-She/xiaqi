@@ -5,6 +5,7 @@
 | 入口 | 契约 | 实现 | 代表性测试 |
 | --- | --- | --- | --- |
 | `ActionId`、`action_id`、`parse_gtp_vertex`、`format_gtp_vertex` | [动作与坐标](go_action.h) | [GTP 转换](go_action.cpp) | [82 个动作往返及非法输入](go_action_test.cpp) |
+| `BoardSymmetry`、`kBoardSymmetries`、`action_permutation` | [八种棋盘对称](go_action.h) | [原动作到新动作的置换](go_action.cpp) | [逐种核对 B3、全部交叉点与 pass](go_action_test.cpp) |
 | `GoEnv`、`play`、`is_legal`、`legal_actions`、`resign`、`result` | [棋规与结果](go_env.h) | [落子、提子、超级劫和面积计分](go_env.cpp) | [从空盘实走的棋规用例](go_env_test.cpp) |
 | `board`、`board_history`、`to_play` | [盘面与借用期限](go_env.h) | [历史的提交](go_env.cpp) | [根观测使用方](../go_observation/README.md) |
 

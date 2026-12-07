@@ -17,7 +17,7 @@ Docker Hub 连接超时时，可将第一行换成 `docker compose build --build
 
 CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`game_replay`、`training_window`、`replay_buffer` 或 `libtorch`。完整验收包含真实 CUDA 设备上的前向与反向计算。[围棋环境](src/go_env/README.md) · [根观测](src/go_observation/README.md) · [LibTorch 验证](tests/libtorch/README.md)
 
-核对训练数据可先读[四手棋窗口示例](src/training_window/README.md)，再读[经验池的导入和抽样入口](src/replay_buffer/README.md)。
+核对训练数据可先读[四手棋的策略、胜负与分差标签](src/training_window/README.md)，再读[经验池的八对称采样与逐行复核](src/replay_buffer/README.md)。
 
 ## 开发文档
 

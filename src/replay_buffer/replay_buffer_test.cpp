@@ -93,14 +93,33 @@ TEST_CASE("whole-game retention by ID is independent of submission order and pag
 TEST_CASE("sampling every start aligns each tensor row with its game's deterministic window") {
     const std::array records{
         GameRecord{.game_id = 100, .move_count = 4, .black_result = -1,
-                   .record_text = "40 40:70 31:30\n41 41:60 22:40\n81 81:90 31:10\n81"},
+                   .record_text = "40 40:70 31:30\n41 41:240 22:160\n81 81:90 31:10\n81"},
         resignation(101, 0), resignation(102, 1)};
     ReplayBuffer pool({.target_windows = 12, .min_train_windows = 5});
     REQUIRE(pool.add_games(records).accepted.size() == 3);
     const auto example = replay_game(records[0]);
     const auto short_game = replay_game(records[2]);
-    std::mt19937_64 rng(123);
-    const auto batch = pool.sample_batch(5, 3, rng);
+    BatchSamplingOptions options;
+    SECTION("fixed budget in original coordinates") {
+        REQUIRE_FALSE(options.augment_symmetries);
+        REQUIRE(options.min_policy_visits == 1);
+    }
+    SECTION("mixed budget and independent symmetries") {
+        options = {.augment_symmetries = true, .min_policy_visits = 400};
+    }
+    std::mt19937_64 rng(123), repeat(123);
+    const auto batch = pool.sample_batch(5, 3, rng, options);
+    const auto same = pool.sample_batch(5, 3, repeat, options);
+    CHECK(std::ranges::equal(batch.starts, same.starts));
+    CHECK(std::ranges::equal(batch.symmetries, same.symmetries));
+    REQUIRE(batch.symmetries.size() == 5);
+    const std::set<BoardSymmetry> views(batch.symmetries.begin(), batch.symmetries.end());
+    if (options.augment_symmetries) {
+        CHECK(views.size() > 1);
+    } else {
+        CHECK(views.size() == 1);
+        CHECK(views.contains(BoardSymmetry::Identity));
+    }
     check_tensor(batch.root_observation, torch::kFloat32, {5, 18, 9, 9});
     check_tensor(batch.actions, torch::kInt64, {5, 3});
     check_tensor(batch.action_lengths, torch::kInt64, {5});
@@ -108,6 +127,8 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
     check_tensor(batch.value_target, torch::kFloat32, {5, 4});
     check_tensor(batch.policy_mask, torch::kBool, {5, 4});
     check_tensor(batch.value_mask, torch::kBool, {5, 4});
+    check_tensor(batch.score_target, torch::kFloat64, {5, 4});
+    check_tensor(batch.score_mask, torch::kBool, {5, 4});
     REQUIRE(batch.starts.size() == 5);
     std::set<std::pair<GameId, int>> roots;
     for (int b = 0; b < 5; ++b) {
@@ -115,7 +136,8 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
         CAPTURE(b, id, t);
         REQUIRE((id == 100 || id == 102));
         REQUIRE(roots.emplace(id, t).second);
-        const auto expected = make_training_window(id == 100 ? example : short_game, t, 3);
+        const auto expected = make_training_window(id == 100 ? example : short_game, t, 3,
+            {.symmetry = batch.symmetries[b], .min_policy_visits = options.min_policy_visits});
         CHECK(torch::equal(batch.root_observation[b], expected.root_observation));
         CHECK(torch::equal(batch.actions[b], expected.actions));
         CHECK(batch.action_lengths[b].item<int>() == expected.action_length);
@@ -123,6 +145,8 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
         CHECK(torch::equal(batch.value_target[b], expected.value_target));
         CHECK(torch::equal(batch.policy_mask[b], expected.policy_mask));
         CHECK(torch::equal(batch.value_mask[b], expected.value_mask));
+        CHECK(torch::equal(batch.score_target[b], expected.score_target));
+        CHECK(torch::equal(batch.score_mask[b], expected.score_mask));
     }
     const std::set<std::pair<GameId, int>> all{{100, 0}, {100, 1}, {100, 2}, {100, 3}, {102, 0}};
     CHECK(roots == all);
@@ -174,6 +198,8 @@ TEST_CASE("configuration and sampling errors leave the caller's generator untouc
     CHECK_THROWS_AS(pool.sample_batch(0, 0, rng), std::invalid_argument);
     CHECK_THROWS_AS(pool.sample_batch(3, 0, rng), std::invalid_argument);
     CHECK_THROWS_AS(pool.sample_batch(1, -1, rng), std::invalid_argument);
+    CHECK_THROWS_AS(pool.sample_batch(1, 0, rng, {.augment_symmetries = true, .min_policy_visits = -1}),
+                    std::invalid_argument);
     CHECK((rng == initial));
 }
 

@@ -19,4 +19,6 @@ int main() {
 
 第 2 手达到本盘上限，黑白各占一点，贴目为零，输出 `2 3 0`。`board_history()[t]` 和 `to_play_history()[t]` 共同描述实走了 `t` 手后的局面。当 `t<T` 时，`moves()[t]` 保存从这个局面出发的实走及落子前访问次数。`t=T` 是终局。认输时由该局面轮到的一方认输，零手认输也有一个初始盘面。
 
+`game.result().black_margin` 给出按本盘贴目结算的黑方净分差，认输时为空。训练窗口从此处读取分差，再按各位置执子方换算。 [分差标签示例](../training_window/README.md)
+
 元信息不符会抛出带字段名的 `RecordError`。正文格式、非法实走、非法候选或终局后多走会同时报告行号。按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L game_replay --output-on-failure`。

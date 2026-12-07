@@ -18,7 +18,9 @@ torch::Tensor root_observation(const GoEnv& env);
 
 /// history 按时间顺序排列，末帧是目标局面，current 是该局面的执子方。
 /// 同步借用非空历史（空视图抛出 std::invalid_argument），最多读取末尾八帧。
+/// 所有历史帧按同一 symmetry 映射交叉点，默认原坐标。未知变换抛 std::out_of_range。
 /// 张量的通道、形状和所有权与环境入口相同。
-torch::Tensor root_observation(std::span<const Board> history, Player current);
+torch::Tensor root_observation(std::span<const Board> history, Player current,
+                               BoardSymmetry symmetry = BoardSymmetry::Identity);
 
 }  // namespace xiaqi
