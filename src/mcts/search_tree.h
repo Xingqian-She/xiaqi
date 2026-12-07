@@ -1,0 +1,91 @@
+#pragma once
+
+#include "go_env/go_action.h"
+
+#include <array>
+#include <bitset>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <span>
+#include <vector>
+
+namespace xiaqi {
+
+struct SearchPrediction {
+    std::array<float, kActionCount> priors{};  ///< 按 ActionId 排列的非负有限权重，至少一项为正。
+    float value = 0;                          ///< 此节点执子方视角的胜负预测，有限且在 [-1,1] 内。
+};
+
+struct SearchLimits {
+    int budget = 0;     ///< 正整数，完成到根边的回传次数。
+    int max_depth = 0;  ///< 正整数，根深度为 0，第一手推演到深度 1。
+
+    /// 任一限制非正时抛 std::invalid_argument，可在发起根推理前校验。
+    void validate() const;
+};
+
+struct SearchEdgeStats {
+    ActionId action;
+    double prior;           ///< 候选动作上的归一化模型先验 P。
+    std::uint32_t visits;   ///< 此边已完成的模拟数 N。
+    double mean_value;      ///< 父节点执子方视角的平均回报 Q，未访问时为 0。
+};
+
+/// 一次叶评估请求。持有从本手根出发的完整动作前缀，拷贝可跨队列共享只读内容。
+using LeafRequest = std::shared_ptr<const std::vector<ActionId>>;
+
+/// 一手棋的 CPU 搜索树。每树至多一个在途请求，同一实例的读写由调用方串行组织。
+class SearchTree {
+public:
+    /// 同步读取并复制根数据。合法动作集须非空、无重复且编号有效，接受任意顺序。
+    /// 根先验在合法边上归一化，若正权重全在非法点上则合法边均分。所有边从 N=Q=0 开始。
+    /// 无效动作集、预测或限制抛 std::invalid_argument。
+    SearchTree(std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits);
+    SearchTree(const SearchTree&) = delete;
+    SearchTree& operator=(const SearchTree&) = delete;
+
+    /// 从根按 PUCT 选路。遇到已评估的深度上限节点时直接回传并继续，预算完成时返回空指针。
+    /// 否则返回一个新请求，等待 complete_leaf。有请求待回填时再次调用抛 std::logic_error。
+    LeafRequest next_leaf();
+
+    /// 将本树当前请求及其预测回填一次，建立叶节点并逐层翻转价值、更新路径边的 N 和 Q。
+    /// 错树、过期或空请求抛 std::logic_error。无效预测抛 std::invalid_argument，可用原请求重试。
+    /// 以上错误均保留请求与统计。想象节点在完整动作空间上归一化先验。
+    void complete_leaf(const LeafRequest& request, const SearchPrediction& prediction);
+
+    /// 根预测时执子方的原始胜负价值。
+    float root_value() const { return nodes_.front().value; }
+    /// 已回传到根边的模拟数，等于全部根边 visits 之和。
+    int completed_simulations() const { return nodes_.front().visits; }
+    /// 按动作编号升序返回全部合法根边的独立快照，含零访问边。
+    std::vector<SearchEdgeStats> root_edges() const;
+
+private:
+    struct Edge {
+        SearchEdgeStats stats;
+        std::optional<std::size_t> child;
+    };
+    struct Node {
+        float value;
+        int visits = 0;  // 从这个节点出发的各边访问数之和。
+        std::vector<Edge> edges;
+    };
+    struct PathEdge {
+        std::size_t parent;
+        std::size_t edge;
+    };
+
+    static Node make_node(const SearchPrediction&, const std::bitset<kActionCount>& candidates,
+                          bool at_depth_limit);
+    static std::size_t select_edge(const Node& node);
+    void backup(double value);
+
+    SearchLimits limits_;
+    std::vector<Node> nodes_;  // 子节点及路径都用下标，扩容后仍有效。
+    std::vector<PathEdge> path_;
+    LeafRequest pending_;
+};
+
+}  // namespace xiaqi
