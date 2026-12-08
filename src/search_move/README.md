@@ -31,17 +31,34 @@ int main() {
 81 81:1
 ```
 
-根预测器接收独立的 CPU `float32 [18,9,9]` 张量。它可以在返回的叶回调中按值保存本手根记忆，按完整动作前缀评估每个新叶。GTP、评测或确定性测试如上例传入各自的 `SearchLimits`，取访问数最大的合法边，并列取较小动作编号。 [根观测](../go_observation/README.md) · [棋谱编解码](../game_record/README.md)
+上例使用固定预测器。GTP、评测或确定性测试可各自传入 `SearchLimits`，取访问数最大的合法边，并列取较小动作编号。[双停、换根与回调生命周期测试](search_move_test.cpp#L21) · [棋谱编解码](../game_record/README.md)
+
+## 接入真实模型
+
+`RootEvaluator` 每个真实根调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。下面是待实现的模型适配伪代码。模型按同一套动作 embedding 和落点投影处理每个前缀，叶回调按值持有本手的根记忆。[接口与借用期限](search_move.h#L15) · [Decoder 的动作输入](<../../MuZero 相关文档/开发规划.md#decoder-的动作输入>)
+
+```text
+根回调(观测)
+    H_0 = stem 和 Encoder 对这份根观测做一次前向（加批次维）
+    定义 评估(动作前缀)，按值捕获 H_0
+        隐状态 = Decoder([ROOT, …动作前缀], H_0) 的末位
+        priors = softmax(策略头(隐状态), 动作轴)
+        value = 胜负头(隐状态) 的标量输出（已含 tanh）
+        返回 SearchPrediction{priors, value}
+    返回 RootEvaluation{评估(空前缀), 评估}
+```
+
+树请求的是从本根出发的非空动作前缀，只含动作 ID。适配器返回的 82 个先验按 ID 排列，价值取末位执子方视角。实走或异常退出后释放本手回调，下一手重新编码。已有测试验证根回调次数和旧上下文释放，真实模型的 Encoder 调用次数在闭环接入时验收。[单手实现](search_move.cpp#L52) · [调用次数测试](search_move_test.cpp#L86) · [模型接入验收](<../../MuZero 相关文档/施工顺序.md#6-自对弈训练闭环>)
 
 ## 自对弈预算与温度
 
-自对弈入口另接收调用方持有的随机数引擎。下面复用上例的 `evaluate`，从空盘实走一手，示例取训练展开步数 `K=2`。
+自对弈入口另接收调用方持有的随机数引擎。下面复用双停示例的 `evaluate`，从空盘实走一手。`max_depth` 来自独立的搜索配置，这里取 2。训练窗口允许 `K=0`，搜索深度须为正整数。[搜索限制](../mcts/search_tree.h#L21) · [根窗口测试](../training_window/training_window_test.cpp#L57)
 
 ```cpp
 GoEnv selfplay;
-constexpr int K = 2;
+constexpr int max_search_depth = 2;
 std::mt19937_64 rng(42);
-SelfPlaySearchOptions options{.max_depth = K, .budget_mode = SearchBudgetMode::Mixed};
+SelfPlaySearchOptions options{.max_depth = max_search_depth, .budget_mode = SearchBudgetMode::Mixed};
 auto result = search_and_play(selfplay, evaluate, options, rng);
 ```
 
