@@ -15,9 +15,11 @@ docker compose run --rm -T dev ctest --test-dir build --output-on-failure
 
 Docker Hub 连接超时时，可将第一行换成 `docker compose build --build-arg PYTORCH_REGISTRY=ghcr.io dev`，从 PyTorch 官方 GHCR 获取相同版本。
 
-CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`game_replay`、`training_window`、`replay_buffer`、`mcts`、`search_move` 或 `libtorch`。完整验收包含真实 CUDA 设备上的前向与反向计算。[围棋环境](src/go_env/README.md) · [根观测](src/go_observation/README.md) · [LibTorch 验证](tests/libtorch/README.md)
+CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`game_replay`、`training_window`、`replay_buffer`、`mcts`、`search_move`、`model`、`training`、`checkpoint`、`step4_cuda` 或 `libtorch`。完整验收包含真实 CUDA 设备上的前向、反向、AdamW 更新及恢复。[围棋环境](src/go_env/README.md) · [根观测](src/go_observation/README.md) · [LibTorch 验证](tests/libtorch/README.md)
 
 核对训练数据可先读[四手棋的策略、胜负与分差标签](src/training_window/README.md)，再读[经验池的八对称采样与逐行复核](src/replay_buffer/README.md)。
+
+第 4 步的 C++ 库支持同一模型的整段前向、从池采样或从指定批次训练一步，以及只读推理权重和完整续训。[模型与根记忆](src/model/README.md) · [单步训练](src/training/README.md) · [检查点](src/checkpoint/README.md)
 
 ## 开发文档
 

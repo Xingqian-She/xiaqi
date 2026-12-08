@@ -17,7 +17,7 @@ int main() {
 }
 ```
 
-输出 `2 0.9`。根之前已实走黑 40、白 41。取 `t=2`、`K=3`，窗口的动作张量是 `[81,81,0]`，`action_length=2`。下表将窗口已有的标签与首版 Decoder 的输出位置对齐。ROOT 预测第三手落子前的局面，随后每个有效动作位置预测该手走完后轮到的一方。策略标签取该局面走下一手之前的根访问分布。三项掩码依次对应策略、胜负、分差。[测试中的张量期望值](training_window_test.cpp#L10)
+输出 `2 0.9`。根之前已实走黑 40、白 41。取 `t=2`、`K=3`，窗口的动作张量是 `[81,81,0]`，`action_length=2`。下表将窗口已有的标签与首版 Decoder 的输出位置对齐。ROOT 预测第三手落子前的局面，随后每个有效动作位置预测该手走完后轮到的一方。策略标签取该局面走下一手之前的根访问分布。三项掩码依次对应策略、胜负、分差。[测试中的张量期望值](training_window_test.cpp#L11)
 
 | 深度 `i` | Decoder 输出位置 | `t+i` 局面与执子方 | 策略目标 | 胜负目标 | 原始分差（目） | 三项掩码 |
 | ---: | --- | --- | --- | ---: | ---: | --- |
@@ -30,6 +30,6 @@ int main() {
 
 沿同一 `[pass,pass]` 前缀核对一次搜索回传。假设深度 2 叶节点的黑方预测 `v=−1`，回到深度 1 的白方父边时本次回报为 `+1`，再回到黑方根边时为 `−1`。每条边的 `Q` 对该边历次**父节点视角**的回报取平均。表中的终局和标签来自实走复盘，想象节点回传的是叶节点的模型预测。[回传实现](../mcts/search_tree.cpp#L126) · [展开、回传与实走](<../../MuZero 相关文档/搜索树与 PUCT.md#展开回传与实走>)
 
-同一盘可传入第四个参数 `{.symmetry = xiaqi::BoardSymmetry::Rotate90, .min_policy_visits = 400}`。本例所选窗口只有 100 次访问或缺失访问，策略掩码全为假，胜负与分差按上表监督。根观测的全部历史帧、前 `action_length` 个动作和各深度的策略都使用指定置换。组批后按每行 `action_lengths[b]` 区分有效 A1（动作 0）和右侧填充 0，pass 始终为 81。[动作坐标契约](../go_env/go_action.h) · [八对称窗口测试](training_window_test.cpp#L124)
+同一盘可传入第四个参数 `{.symmetry = xiaqi::BoardSymmetry::Rotate90, .min_policy_visits = 400}`。本例所选窗口只有 100 次访问或缺失访问，策略掩码全为假，胜负与分差按上表监督。根观测的全部历史帧、前 `action_length` 个动作和各深度的策略都使用指定置换。组批后按每行 `action_lengths[b]` 区分有效 A1（动作 0）和右侧填充 0，pass 始终为 81。[动作坐标契约](../go_env/go_action.h) · [八对称窗口测试](training_window_test.cpp#L123)
 
 按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L training_window --output-on-failure`。

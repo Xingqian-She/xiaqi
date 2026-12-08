@@ -1,0 +1,66 @@
+#pragma once
+
+#include "model/model.h"
+#include <filesystem>
+#include <map>
+#include <optional>
+
+namespace xiaqi {
+
+struct AdamWSettings {
+    double lr = 2e-4, beta1 = .9, beta2 = .999, eps = 1e-8, weight_decay = .001;
+    bool amsgrad = false;
+    void validate() const;
+    bool operator==(const AdamWSettings&) const = default;
+};
+
+struct AdamWGroup {
+    AdamWSettings options;
+    std::vector<std::string> names;
+    bool operator==(const AdamWGroup&) const = default;
+};
+
+struct AdamWMoments {
+    int64_t step;
+    torch::Tensor first, second, max_second;  ///< 独立 CPU FP32 张量，与所属参数同形。AMSGrad 才有 max_second。
+};
+
+struct AdamWSnapshot {
+    std::vector<AdamWGroup> groups;
+    std::map<std::string, AdamWMoments> moments;  ///< 仅包含已经获得梯度并更新过的参数。
+};
+
+/// 验证组选项、所有注册参数恰属一组、每参步数与矩的形状和类型。错误抛 invalid_argument。
+void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, int64_t model_step);
+
+enum class LoadMode { Weights, Resume };
+struct CheckpointInfo {
+    std::filesystem::path path;
+    int64_t model_step;
+    std::string snapshot_id;  ///< 每次原子提交的独立标识。
+    bool operator==(const CheckpointInfo&) const = default;
+};
+struct LoadedCheckpoint {
+    CheckpointInfo info;
+    std::shared_ptr<MuZeroModel> model;
+    std::optional<AdamWSnapshot> optimizer;
+};
+
+/// 串行借用同一步的模型及具名 CPU 状态。写同目录临时文件，关闭后原子替换。
+/// 失败抛异常，原目标可读，调用方继续持有传入状态。第 0 步允许空历史。
+CheckpointInfo write_checkpoint(const std::filesystem::path& path, const MuZeroModel& model,
+                                int64_t model_step, const AdamWSnapshot& optimizer);
+
+/// 先校验格式、配置和独立数据段，再产生指定设备的新模型。Weights 只读模型段。
+/// Resume 还检查完整优化器历史。文件、配置或完整性错误抛异常，调用方原对象仍有效。
+LoadedCheckpoint read_checkpoint(const std::filesystem::path& path, const ModelConfig& expected,
+                                 torch::Device device, LoadMode mode = LoadMode::Resume);
+
+/// 已卸载的优化器按快照标识和步数取回。流式核对权重，只反序列化训练段。
+/// 路径被替换、内容损坏或模型配置不匹配时抛异常。
+AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& model);
+
+/// 复用已提交的完整恢复点前，核对身份、配置及两段内容校验和。流式读取，不创建模型或优化器。
+void verify_checkpoint(const CheckpointInfo& expected, const ModelConfig& config);
+
+}  // namespace xiaqi

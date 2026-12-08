@@ -1,6 +1,7 @@
 #include "training_window/training_window.h"
 
 #include "go_observation/root_observation.h"
+#include "training_window/test_games.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -8,8 +9,7 @@ namespace xiaqi {
 namespace {
 
 TEST_CASE("four-move example separates a missing policy, terminal value and padding") {
-    const auto game = replay_game({.game_id = 1, .move_count = 4, .black_result = -1,
-                                   .record_text = "40 40:70 31:30\n41 41:60 22:40\n81 81:90 31:10\n81"});
+    const auto game = replay_game(test_games::four_moves());
     const auto window = make_training_window(game, 2, 3);
     GoEnv at_root;
     REQUIRE(at_root.play(40));
@@ -55,8 +55,7 @@ TEST_CASE("each historical root matches live play across a capture, passes and m
 }
 
 TEST_CASE("K zero and the last depth before terminal both retain policy supervision") {
-    const auto game = replay_game({.game_id = 3, .move_count = 2, .black_result = -1,
-                                   .record_text = "81 81:4294967295 0:4294967295\n81 0:2"});
+    const auto game = replay_game(test_games::truncated_passes());
     const auto root_only = make_training_window(game, 0, 0);
     CHECK(root_only.actions.numel() == 0);
     CHECK(root_only.action_length == 0);
@@ -122,8 +121,7 @@ TEST_CASE("move-limit score keeps double precision and the terminal player's per
 }
 
 TEST_CASE("all eight views agree with live replay for all history planes, future actions and policies") {
-    const auto game = replay_game({.game_id = 8, .move_count = 12, .black_result = -1,
-        .record_text = "10\n31\n12\n53\n20\n60\n23\n42\n0 0:300 81:100\n2 2:100\n81 81:3 11:1\n81"});
+    const auto game = replay_game(test_games::eight_views());
     for (const auto symmetry : kBoardSymmetries) {
         CAPTURE(static_cast<int>(symmetry));
         const auto& mapping = action_permutation(symmetry);

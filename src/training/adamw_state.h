@@ -1,0 +1,25 @@
+#pragma once
+
+#include "checkpoint/checkpoint.h"
+#include <torch/optim/adamw.h>
+#include <span>
+
+namespace xiaqi {
+
+inline constexpr double kMaxGradientNorm = 1.;
+
+/// 为新模型按具名参数角色划分衰减与零衰减组。只生成配置，尚无优化器或矩。
+AdamWSnapshot initial_adamw(const MuZeroModel& model, AdamWSettings options);
+
+/// 在当前参数所在设备建立 AdamW，按名字绑定 CPU 快照，复制矩并保留各参数实际步数。
+/// 快照非法抛 invalid_argument。模型及输入快照均可继续使用。
+std::unique_ptr<torch::optim::AdamW> restore_adamw(MuZeroModel& model, const AdamWSnapshot& snapshot, int64_t model_step);
+
+/// 同步复制所有组、选项及已存在的矩到独立 CPU 存储。optimizer 须绑定 model。
+AdamWSnapshot snapshot_adamw(const MuZeroModel& model, const torch::optim::AdamW& optimizer);
+
+/// 对已定义梯度计算一个全局 L2 范数，超过正上限时统一缩放，返回裁剪前范数。
+/// 梯度须同设备且有限。非法上限或非有限范数抛异常，梯度尚未修改。
+double clip_global_norm(std::span<const torch::Tensor> parameters, double maximum = kMaxGradientNorm);
+
+}  // namespace xiaqi

@@ -1,0 +1,297 @@
+#include "checkpoint/checkpoint.h"
+
+#include <torch/serialize.h>
+#include <zlib.h>
+#include <unistd.h>
+#include <array>
+#include <cerrno>
+#include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <iomanip>
+#include <limits>
+#include <locale>
+#include <random>
+#include <set>
+#include <span>
+#include <sstream>
+#include <utility>
+
+namespace xiaqi {
+namespace fs = std::filesystem;
+namespace {
+
+using Tuple = c10::ivalue::Tuple;
+using Bytes = std::vector<char>;
+constexpr size_t header_size = 512;
+// v1 固定棋盘行优先、CLS 各平面转 π、ROOT 深度零及有效落点 1+a。
+constexpr const char* format = "XIAQI-MUZERO-1/row-major-cls-pi-root-0";
+
+struct Header {
+    CheckpointInfo info;
+    ModelConfig config;
+    uint64_t weights_size = 0, optimizer_size = 0;
+    uint32_t weights_crc = 0, optimizer_crc = 0;
+};
+
+std::string new_id() {
+    std::random_device random;
+    std::ostringstream text;
+    for (int i = 0; i < 4; ++i) text << std::hex << std::setw(8) << std::setfill('0') << random();
+    return text.str();
+}
+
+uint32_t checksum(std::span<const char> bytes) {
+    return crc32_z(0, reinterpret_cast<const Bytef*>(bytes.data()), bytes.size());
+}
+
+std::string header_checksum(std::string_view fields) {
+    std::ostringstream tag;
+    tag << std::hex << std::setw(8) << std::setfill('0') << checksum(fields);
+    return tag.str();
+}
+
+std::string encode_header(const Header& h) {
+    auto& c = h.config;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << format << ' ' << h.info.snapshot_id
+        << ' ' << h.info.model_step << ' ' << c.width << ' ' << c.heads << ' ' << c.ffn_width
+        << ' ' << c.encoder_layers << ' ' << c.decoder_layers << ' ' << c.board_rope_base << ' ' << c.depth_rope_base
+        << ' ' << c.layer_scale << ' ' << h.weights_size << ' ' << h.weights_crc
+        << ' ' << h.optimizer_size << ' ' << h.optimizer_crc;
+    auto bytes = out.str();
+    constexpr auto fields_size = header_size - 8;
+    if (bytes.size() >= fields_size) throw std::runtime_error("checkpoint header too large");
+    bytes.resize(fields_size, ' ');
+    return bytes + header_checksum(bytes);
+}
+
+enum class Section { Weights, Optimizer };
+
+class Reader {
+public:
+    Reader(const fs::path& path, const ModelConfig& expected) : input(path, std::ios::binary) {
+        input.exceptions(std::ios::failbit | std::ios::badbit);
+        input.seekg(0, std::ios::end);
+        auto size = static_cast<uint64_t>(input.tellg());
+        input.seekg(0);
+        std::string text(header_size, ' ');
+        input.read(text.data(), text.size());
+        auto tag = text.substr(header_size - 8);
+        text.resize(header_size - 8);
+        if (tag != header_checksum(text)) throw std::runtime_error("checkpoint header checksum mismatch");
+        std::istringstream fields(text);
+        fields.imbue(std::locale::classic());
+        auto& c = header.config;
+        std::string version, extra;
+        header.info.path = path;
+        if (!(fields >> version >> header.info.snapshot_id >> header.info.model_step >> c.width >> c.heads
+                     >> c.ffn_width >> c.encoder_layers >> c.decoder_layers >> c.board_rope_base
+                     >> c.depth_rope_base >> c.layer_scale >> header.weights_size >> header.weights_crc
+                     >> header.optimizer_size >> header.optimizer_crc) || fields >> extra ||
+            version != format || header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
+            c != expected || header.weights_size > size - header_size ||
+            header.optimizer_size != size - header_size - header.weights_size) {
+            throw std::runtime_error("incompatible checkpoint header, model configuration or file size");
+        }
+    }
+
+    void require_identity(const CheckpointInfo& expected) const {
+        if (header.info != expected) throw std::runtime_error("optimizer recovery point was replaced");
+    }
+
+    c10::IValue section(Section which) {
+        Bytes data;
+        read_section(which, &data);
+        return torch::pickle_load(data);
+    }
+
+    void read_section(Section which, Bytes* destination) {
+        const bool optimizer = which == Section::Optimizer;
+        const auto length = optimizer ? header.optimizer_size : header.weights_size;
+        input.seekg(header_size + (optimizer ? header.weights_size : 0));
+        if (destination) destination->resize(length);
+        std::array<char, 64 * 1024> scratch;
+        uint32_t crc = 0;
+        for (uint64_t offset = 0; offset < length;) {
+            const auto count = std::min<uint64_t>(scratch.size(), length - offset);
+            auto* buffer = destination ? destination->data() + offset : scratch.data();
+            input.read(buffer, count);
+            crc = crc32_z(crc, reinterpret_cast<const Bytef*>(buffer), count);
+            offset += count;
+        }
+        if (crc != (optimizer ? header.optimizer_crc : header.weights_crc))
+            throw std::runtime_error("checkpoint section checksum mismatch");
+    }
+
+    Header header;
+private:
+    std::ifstream input;
+};
+
+Bytes pack_optimizer(const AdamWSnapshot& snapshot) {
+    c10::impl::GenericList groups(c10::AnyType::get());
+    for (const auto& group : snapshot.groups) {
+        const auto& o = group.options;
+        groups.push_back(Tuple::create({o.lr, o.beta1, o.beta2, o.eps, o.weight_decay, o.amsgrad, group.names}));
+    }
+    c10::impl::GenericDict history(c10::StringType::get(), c10::AnyType::get());
+    for (const auto& [name, m] : snapshot.moments) {
+        history.insert(name, Tuple::create({m.step, m.first, m.second,
+                        m.max_second.defined() ? c10::IValue(m.max_second) : c10::IValue()}));
+    }
+    return torch::pickle_save(Tuple::create({groups, history}));
+}
+
+AdamWSnapshot unpack_optimizer(const c10::IValue& value) {
+    AdamWSnapshot snapshot;
+    const auto& parts = value.toTupleRef().elements();
+    for (const auto& item : parts.at(0).toListRef()) {
+        const auto& g = item.toTupleRef().elements();
+        AdamWGroup group{{g.at(0).toDouble(), g.at(1).toDouble(), g.at(2).toDouble(), g.at(3).toDouble(),
+                          g.at(4).toDouble(), g.at(5).toBool()}, {}};
+        for (const auto& name : g.at(6).toListRef()) group.names.push_back(name.toStringRef());
+        snapshot.groups.push_back(std::move(group));
+    }
+    for (const auto& entry : parts.at(1).toGenericDict()) {
+        const auto& m = entry.value().toTupleRef().elements();
+        snapshot.moments.emplace(entry.key().toStringRef(), AdamWMoments{m.at(0).toInt(), m.at(1).toTensor(),
+            m.at(2).toTensor(), m.at(3).isNone() ? torch::Tensor{} : m.at(3).toTensor()});
+    }
+    return snapshot;
+}
+
+// 临时文件由本次调用独占，异常时只清理这个文件。
+class TemporaryFile {
+public:
+    explicit TemporaryFile(const fs::path& path) {
+        auto pattern = path.string() + ".tmp.XXXXXX";
+        int fd = ::mkstemp(pattern.data());
+        if (fd < 0) throw std::system_error(errno, std::generic_category(), "create checkpoint temporary file");
+        name = pattern;
+        file = ::fdopen(fd, "wb");
+        if (!file) {
+            auto error = errno;
+            ::close(fd);
+            ::unlink(pattern.c_str());
+            throw std::system_error(error, std::generic_category(), "open checkpoint temporary file");
+        }
+    }
+    ~TemporaryFile() {
+        if (file) std::fclose(file);
+        if (!name.empty()) ::unlink(name.c_str());
+    }
+    void write(const char* data, size_t size) {
+        if (std::fwrite(data, 1, size, file) != size)
+            throw std::system_error(errno, std::generic_category(), "write checkpoint temporary file");
+    }
+    void commit(const fs::path& target) {
+        if (std::fflush(file) || ::fsync(::fileno(file)))
+            throw std::system_error(errno, std::generic_category(), "flush checkpoint temporary file");
+        if (std::fclose(std::exchange(file, nullptr)))
+            throw std::system_error(errno, std::generic_category(), "close checkpoint temporary file");
+        fs::rename(name, target);
+        name.clear();
+    }
+private:
+    fs::path name;
+    FILE* file = nullptr;
+};
+
+}  // namespace
+
+void AdamWSettings::validate() const {
+    if (!std::isfinite(lr) || lr <= 0 || !(beta1 >= 0 && beta1 < 1) || !(beta2 >= 0 && beta2 < 1) ||
+        !std::isfinite(eps) || eps <= 0 || !std::isfinite(weight_decay) || weight_decay < 0)
+        throw std::invalid_argument("invalid AdamW options");
+}
+
+void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, int64_t model_step) {
+    auto parameters = model.named_parameters();
+    std::set<std::string> seen;
+    for (const auto& group : snapshot.groups) {
+        group.options.validate();
+        for (const auto& name : group.names) {
+            if (!parameters.contains(name) || !seen.insert(name).second)
+                throw std::invalid_argument("unknown or duplicate AdamW parameter: " + name);
+            auto it = snapshot.moments.find(name);
+            if (it == snapshot.moments.end()) continue;
+            const auto& m = it->second;
+            auto valid = [&](const torch::Tensor& tensor) {
+                return tensor.defined() && tensor.is_cpu() && tensor.sizes() == parameters[name].sizes() &&
+                       tensor.scalar_type() == torch::kFloat32;
+            };
+            if (m.step < 1 || m.step > model_step || !valid(m.first) || !valid(m.second) ||
+                m.max_second.defined() != group.options.amsgrad || (m.max_second.defined() && !valid(m.max_second))) {
+                throw std::invalid_argument("invalid AdamW moments: " + name);
+            }
+        }
+    }
+    if (seen.size() != parameters.size() || model_step < 0 || (model_step > 0 && snapshot.moments.empty()))
+        throw std::invalid_argument("incomplete AdamW parameter groups or history");
+    for (const auto& [name, moments] : snapshot.moments)
+        if (!seen.contains(name)) throw std::invalid_argument("unbound AdamW moments: " + name);
+}
+
+CheckpointInfo write_checkpoint(const fs::path& path, const MuZeroModel& model, int64_t step,
+                                const AdamWSnapshot& optimizer) {
+    validate_snapshot(optimizer, model, step);
+    c10::Dict<std::string, torch::Tensor> named;
+    for (const auto& p : model.named_parameters()) named.insert(p.key(), p.value().detach().cpu());
+    auto weights = torch::pickle_save(named);
+    auto history = pack_optimizer(optimizer);
+    Header header{{fs::absolute(path), step, new_id()}, model.config(), weights.size(), history.size(),
+                  checksum(weights), checksum(history)};
+    auto prefix = encode_header(header);
+    fs::create_directories(header.info.path.parent_path());
+    TemporaryFile temp(header.info.path);
+    temp.write(prefix.data(), prefix.size());
+    temp.write(weights.data(), weights.size());
+    temp.write(history.data(), history.size());
+    temp.commit(header.info.path);
+    return header.info;
+}
+
+LoadedCheckpoint read_checkpoint(const fs::path& path, const ModelConfig& expected, torch::Device device, LoadMode mode) {
+    if (mode != LoadMode::Weights && mode != LoadMode::Resume) throw std::invalid_argument("unknown load mode");
+    Reader reader(fs::absolute(path), expected);
+    auto model = std::make_shared<MuZeroModel>(expected);
+    auto weights = reader.section(Section::Weights).toGenericDict();
+    auto params = model->named_parameters();
+    if (weights.size() != params.size()) throw std::runtime_error("incomplete model parameter set");
+    torch::NoGradGuard guard;
+    for (auto& p : params) {
+        auto tensor = weights.at(p.key()).toTensor();
+        if (tensor.sizes() != p.value().sizes() || tensor.scalar_type() != torch::kFloat32 || !tensor.is_cpu())
+            throw std::runtime_error("invalid model parameter: " + p.key());
+        p.value().copy_(tensor);
+    }
+    std::optional<AdamWSnapshot> optimizer;
+    if (mode == LoadMode::Resume) {
+        optimizer = unpack_optimizer(reader.section(Section::Optimizer));
+        validate_snapshot(*optimizer, *model, reader.header.info.model_step);
+    } else {
+        model->eval();
+    }
+    model->to(device);
+    return {reader.header.info, std::move(model), std::move(optimizer)};
+}
+
+AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& model) {
+    Reader reader(expected.path, model.config());
+    reader.require_identity(expected);
+    reader.read_section(Section::Weights, nullptr);
+    auto snapshot = unpack_optimizer(reader.section(Section::Optimizer));
+    validate_snapshot(snapshot, model, expected.model_step);
+    return snapshot;
+}
+
+void verify_checkpoint(const CheckpointInfo& expected, const ModelConfig& config) {
+    Reader reader(expected.path, config);
+    reader.require_identity(expected);
+    reader.read_section(Section::Weights, nullptr);
+    reader.read_section(Section::Optimizer, nullptr);
+}
+
+}  // namespace xiaqi
