@@ -21,6 +21,8 @@ CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`ga
 
 第 4 步的 C++ 库支持同一模型的整段前向、从池采样或从指定批次训练一步，以及只读推理权重和完整续训。[模型与根记忆](src/model/README.md) · [单步训练](src/training/README.md) · [检查点](src/checkpoint/README.md)
 
+第 5 步规划用 Python 按实验名新建、续最新一步或显式选择本地检查点，同一目录长期保存模型和棋谱库。第一次前台 Ctrl+C 走保存退出流程，意外中断后从完整检查点和已提交棋谱恢复。[实验目录与启动](<MuZero 相关文档/C++ 引擎与调度.md#实验目录与启动>) · [中断与保存](<MuZero 相关文档/C++ 引擎与调度.md#中断与保存>) · [第 5 步验收](<MuZero 相关文档/施工顺序.md#5-子进程协议和续训>)
+
 ## 开发文档
 
 [AGENTS.md](AGENTS.md) 是仓库开发规则入口。
