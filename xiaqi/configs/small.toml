@@ -1,0 +1,28 @@
+[engine]
+device = "cpu"
+seed = 42
+
+[model]
+width = 32
+heads = 4
+ffn_width = 64
+encoder_layers = 2
+decoder_layers = 2
+
+[optimizer]
+lr = 0.0002
+
+[training]
+batch_size = 4
+mini_batch_size = 2
+unroll = 2
+min_policy_visits = 1
+
+[pool]
+target_windows = 8
+min_train_windows = 4
+
+[run]
+steps = 100
+save_interval = 60
+page_size = 2

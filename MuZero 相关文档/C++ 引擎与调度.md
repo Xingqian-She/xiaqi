@@ -13,7 +13,7 @@
 
 ## 实验目录与启动
 
-第 5 步规划的 Python 训练启动入口为 `new <实验名>` 和 `resume <实验名> [--checkpoint <本地路径>]`。实验名定位 `runs/<实验名>/`，同一实验一次由一个调度器写入。Python 新建或打开这个目录，取得独占写权限后再选检查点和启动数据库。以名为 `go-9x9` 的实验为例。
+在开发容器内用 `python -m xiaqi new <实验名>` 或 `python -m xiaqi resume <实验名> [--checkpoint <本地路径>]` 启动只训练流程。`--steps N` 覆盖本次新增更新数。实验名定位 `runs/<实验名>/`，同一实验一次由一个调度器写入。Python 新建或打开这个目录，取得独占写权限后再选检查点和启动数据库。以名为 `go-9x9` 的实验为例。[可运行的小模型示例](../xiaqi/README.md)
 
 ```text
 runs/go-9x9/
@@ -21,10 +21,10 @@ runs/go-9x9/
   checkpoints/step-000120.pt
   postgresql/
   events.jsonl
-  tensorboard/
+  tensorboard/                 # 观战阶段的指标导出目录
 ```
 
-| 启动方式（待实现） | Python 打开该实验后的动作 |
+| 启动方式 | Python 打开该实验后的动作 |
 | --- | --- |
 | `new go-9x9` | 已有检查点时停止新建并提示使用 `resume`。在新目录写入本次选用的配置，也可以使用预先准备的 `config.toml`。用 PostgreSQL 工具在空的 `postgresql/` 下初始化并建表，已有本实验棋谱库时打开原库。让 C++ 随机初始化模型并执行 `save()`，写成 `checkpoints/step-000000.pt` 后才开始采棋或训练。 |
 | `resume go-9x9` | 读取原配置，打开原数据库，只在本实验的 `checkpoints/` 中比较形如 `step-<数字>.pt` 的正式文件，选**数字步数最大**的一份。Python 发 `load_checkpoint(path=选定文件, mode="resume")`，核对回执步数与文件名，再从原库回填。 |

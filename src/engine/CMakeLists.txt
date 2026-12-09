@@ -1,0 +1,17 @@
+find_package(nlohmann_json CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+add_library(engine_runtime protocol.cpp session.cpp server.cpp)
+target_link_libraries(engine_runtime PUBLIC training nlohmann_json::nlohmann_json Threads::Threads)
+add_executable(xiaqi_engine main.cpp)
+target_link_libraries(xiaqi_engine PRIVATE engine_runtime)
+
+if(BUILD_TESTING)
+    add_executable(engine_test_driver test_driver.cpp)
+    target_link_libraries(engine_test_driver PRIVATE engine_runtime)
+    foreach(suite IN ITEMS src.engine.protocol_test xiaqi.experiment_test xiaqi.database.store_test xiaqi.run_test)
+        add_test(NAME step5.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest ${suite})
+        set_tests_properties(step5.${suite} PROPERTIES LABELS step5 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+            ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>"
+            TIMEOUT 240)
+    endforeach()
+endif()

@@ -1,0 +1,19 @@
+#pragma once
+
+#include "engine/session.h"
+#include <functional>
+
+namespace xiaqi::engine {
+
+/// 可选的联调观察点。before_update 在执行线程已决定启动该步后调用，模型仅同步借用；
+/// queued 在输入线程接收命令后调用。观察者自行同步，不写协议 stdout。
+struct ServerObserver {
+    std::function<void(int64_t, const MuZeroModel&)> before_update;
+    std::function<void(const std::string&)> queued;
+};
+
+/// Linux 子进程入口。参数为实验目录、配置 JSON；stdin/stdout 为 UTF-8 JSONL。
+/// 成功退出返回 0，提前断管或启动失败返回非零；诊断走 stderr。
+int engine_main(int argc, char** argv, const ServerObserver& observer = {});
+
+}  // namespace xiaqi::engine

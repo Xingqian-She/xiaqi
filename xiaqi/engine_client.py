@@ -1,0 +1,110 @@
+"""一个常驻 C++ 进程的并发 JSONL 请求与持续输出读取。"""
+
+import asyncio
+import json
+import os
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+from typing import Any
+
+
+Message = dict[str, Any]
+Trace = Callable[[str, Message], None]
+DEFAULT_ENGINE = Path(__file__).resolve().parents[1] / "build/src/engine/xiaqi_engine"
+
+
+class EngineClient:
+    """在同一个 asyncio 事件循环使用。每条请求等待自己的最终回执，事件同步交给 trace。"""
+
+    def __init__(self, process: asyncio.subprocess.Process, trace: Trace) -> None:
+        self._process = process
+        self._trace = trace
+        self._sequence = 0
+        self._pending: dict[str, asyncio.Future] = {}
+        self._failure: Exception | None = None
+        self._reader = asyncio.create_task(self._read_output())
+
+    async def request(self, command: str, **arguments: Any) -> Message:
+        """发送一条命令并返回含 ok 的完整回执，包括业务失败；断管或协议损坏抛异常。"""
+        if self._failure:
+            raise self._failure
+        self._sequence += 1
+        key = f"r{self._sequence}"
+        message = {**arguments, "request_id": key, "command": command}
+        line = json.dumps(message, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n"
+        self._trace("send", message)
+        future = asyncio.get_running_loop().create_future()
+        self._pending[key] = future
+        try:
+            self._process.stdin.write(line)
+            await self._process.stdin.drain()
+            return await future
+        finally:
+            self._pending.pop(key, None)
+            if future.done() and not future.cancelled():
+                future.exception()
+
+    def _deliver(self, line: bytes) -> None:
+        message = json.loads(line)
+        future = self._pending.get(message["request_id"])
+        if future is None or future.done():
+            raise ValueError(f"意外的引擎请求 ID：{message}")
+        self._trace("receive", message)
+        if "event" not in message:
+            if type(message.get("ok")) is not bool:
+                raise ValueError(f"引擎回执缺少 ok：{message}")
+            future.set_result(message)
+
+    async def _read_output(self) -> None:
+        pending = bytearray()
+        try:
+            while chunk := await self._process.stdout.read(65536):
+                lines = chunk.split(b"\n")
+                pending.extend(lines[0])
+                if len(lines) > 1:
+                    self._deliver(pending)
+                    for line in lines[1:-1]:
+                        self._deliver(line)
+                    pending = bytearray(lines[-1])
+            if pending:
+                raise ValueError("引擎输出在一条 JSONL 消息中途断开")
+            self._failure = ConnectionError("引擎输出已关闭，请检查 stderr 与启动配置")
+        except Exception as exc:
+            self._failure = exc
+            if self._process.returncode is None:
+                with suppress(ProcessLookupError):
+                    self._process.terminate()
+        finally:
+            for future in self._pending.values():
+                if not future.done():
+                    future.set_exception(self._failure)
+
+    async def close(self) -> int:
+        """关闭 stdin，排空 stdout，等待子进程并返回退出码。正常调用方先等退出回执。"""
+        self._process.stdin.close()
+        with suppress(BrokenPipeError, ConnectionResetError):
+            await self._process.stdin.wait_closed()
+        await self._reader
+        return await self._process.wait()
+
+
+@asynccontextmanager
+async def open_engine(root: Path, settings: Message, trace: Trace, *, writer_fd: int | None = None
+                      ) -> AsyncIterator[EngineClient]:
+    """在独立会话启动引擎，继承 stderr 与可选的实验写锁。退出上下文时回收管道与进程。"""
+    binary = os.environ.get("XIAQI_ENGINE", str(DEFAULT_ENGINE))
+    process = await asyncio.create_subprocess_exec(
+        binary, str(root), json.dumps(settings, allow_nan=False), stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, start_new_session=True, pass_fds=() if writer_fd is None else (writer_fd,),
+    )
+    client = EngineClient(process, trace)
+    try:
+        yield client
+    except BaseException:
+        await client.close()
+        raise
+    else:
+        code = await client.close()
+        if code:
+            raise RuntimeError(f"引擎异常退出，退出码 {code}")

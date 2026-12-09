@@ -1,0 +1,29 @@
+[engine]
+device = "cuda"
+seed = 42
+
+[model]
+width = 512
+heads = 8
+ffn_width = 1408
+encoder_layers = 8
+decoder_layers = 8
+
+[optimizer]
+lr = 0.0002
+weight_decay = 0.001
+
+[training]
+batch_size = 4096
+mini_batch_size = 32
+unroll = 5
+min_policy_visits = 1
+
+[pool]
+target_windows = 1000000
+min_train_windows = 16384
+
+[run]
+steps = 100
+save_interval = 60
+page_size = 64

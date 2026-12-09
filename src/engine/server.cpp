@@ -1,0 +1,208 @@
+#include "engine/server.h"
+#include <ATen/Context.h>
+#include <condition_variable>
+#include <deque>
+#include <iostream>
+#include <poll.h>
+#include <sys/eventfd.h>
+#include <thread>
+#include <unistd.h>
+#include <unordered_set>
+
+namespace xiaqi::engine {
+namespace {
+
+Json failure(std::string code, std::string message) {
+    return {{"ok", false}, {"error", {{"code", std::move(code)}, {"message", std::move(message)}}}};
+}
+
+// take() 在同一把锁下选择处理待办命令或开始一个完整更新。
+// eventfd 使正常退出也能立即回收仍在等 stdin 的线程。
+class Channel {
+public:
+    explicit Channel(const ServerObserver& observer) : observer_(observer) {
+        stop_fd_ = ::eventfd(0, EFD_CLOEXEC);
+        if (stop_fd_ < 0) throw std::system_error(errno, std::generic_category(), "eventfd");
+        reader_ = std::thread([this] { read_input(); });
+    }
+    ~Channel() {
+        uint64_t wake = 1;
+        while (::write(stop_fd_, &wake, sizeof(wake)) < 0 && errno == EINTR) {}
+        reader_.join();
+        ::close(stop_fd_);
+    }
+
+    void send(const Json& id, Json message) {
+        message["request_id"] = id;
+        std::lock_guard lock(output_mutex_);
+        std::cout << message.dump() << '\n' << std::flush;
+    }
+
+    // 空对象表示开始下一步，null 表示命令管道已断开。
+    Json take(bool training) {
+        std::unique_lock lock(mutex_);
+        changed_.wait(lock, [&] { return closed_ || !queue_.empty() || training; });
+        if (queue_.empty()) return closed_ ? Json(nullptr) : Json::object();
+        Json next = std::move(queue_.front());
+        queue_.pop_front();
+        return next;
+    }
+
+    void finished(const std::string& name) {
+        std::lock_guard lock(mutex_);
+        if (name == "train") training_ = false;
+        if (name == "save_and_quit") quitting_ = false;
+    }
+private:
+    void submit(std::string_view line) {
+        Json id = nullptr;
+        try {
+            auto request = Json::parse(line);
+            auto key = field<std::string>(request, "request_id");
+            if (key.empty()) throw std::invalid_argument("request_id must be nonempty");
+            if (!ids_.insert(key).second) throw std::invalid_argument("duplicate request_id: " + key);
+            id = key;
+            auto name = field<std::string>(request, "command");
+            {
+                std::lock_guard lock(mutex_);
+                bool control = name == "status" || name == "save" || name == "save_and_quit" ||
+                               name == "list_games" || name == "watch";
+                if (quitting_ || (training_ && !control)) {
+                    send(id, failure("busy", "an engine task is active"));
+                    return;
+                }
+                queue_.push_back(std::move(request));
+                if (name == "train") training_ = true;
+                if (name == "save_and_quit") quitting_ = true;
+            }
+            if (observer_.queued) observer_.queued(name);
+            changed_.notify_one();
+        } catch (const std::exception& e) {
+            send(id, failure("invalid_request", e.what()));
+        }
+    }
+
+    void read_input() {
+        pollfd fds[]{{STDIN_FILENO, POLLIN, 0}, {stop_fd_, POLLIN, 0}};
+        std::string pending;
+        char bytes[8192];
+        for (;;) {
+            int rc = ::poll(fds, 2, -1);
+            if (rc < 0 && errno == EINTR) continue;
+            if (rc < 0 || fds[1].revents) break;
+            auto count = ::read(STDIN_FILENO, bytes, sizeof(bytes));
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) {
+                if (!pending.empty()) submit(pending);
+                break;
+            }
+            size_t scan = pending.size();
+            pending.append(bytes, count);
+            size_t start = 0, end;
+            while ((end = pending.find('\n', scan)) != std::string::npos) {
+                submit(std::string_view(pending).substr(start, end - start));
+                start = end + 1;
+                scan = start;
+            }
+            pending.erase(0, start);
+        }
+        std::lock_guard lock(mutex_);
+        closed_ = true;
+        changed_.notify_one();
+    }
+    const ServerObserver& observer_;
+    std::mutex mutex_, output_mutex_;
+    std::condition_variable changed_;
+    std::deque<Json> queue_;
+    std::unordered_set<std::string> ids_;
+    bool training_ = false, quitting_ = false, closed_ = false;
+    int stop_fd_;
+    std::thread reader_;
+};
+
+struct TrainJob {
+    Json id;
+    int64_t requested = 0, completed = 0;
+};
+
+Json engine_error(const std::exception& e, const Session& session) {
+    if (dynamic_cast<const CheckpointSaveError*>(&e)) {
+        auto error = failure("save_failed", e.what());
+        error["error"]["last_checkpoint"] = session.last_checkpoint();
+        return error;
+    }
+    if (std::string_view(e.what()) == "training_state_required") return failure("training_state_required", e.what());
+    if (dynamic_cast<const std::invalid_argument*>(&e) || dynamic_cast<const Json::exception*>(&e))
+        return failure("invalid_request", e.what());
+    return failure("engine_error", e.what());
+}
+
+int serve(Session& session, const ServerObserver& observer) {
+    Channel channel(observer);
+    std::optional<TrainJob> job;
+    auto finish_train = [&](Json reply, bool include_pool = false) {
+        reply["result"] = {{"completed_steps", job->completed}, {"model_step", session.step()}};
+        if (include_pool) reply["result"]["pool"] = pool_fields(session.pool_status());
+        channel.finished("train");
+        channel.send(job->id, std::move(reply));
+        job.reset();
+    };
+    for (;;) {
+        auto request = channel.take(job.has_value());
+        if (request.is_null()) return 1;
+        if (request.empty()) {
+            try {
+                if (observer.before_update) observer.before_update(session.step() + 1, session.model());
+                auto metrics = session.update();
+                ++job->completed;
+                auto event = metric_fields(metrics);
+                event["event"] = "train_metrics";
+                channel.send(job->id, std::move(event));
+                if (job->completed == job->requested) finish_train({{"ok", true}});
+            } catch (const std::exception& e) {
+                finish_train(engine_error(e, session));
+            }
+            continue;
+        }
+        auto name = request.at("command").get<std::string>();
+        const auto& id = request.at("request_id");
+        try {
+            if (name == "train") {
+                job = TrainJob{id};
+                job->requested = field<int64_t>(request, "steps");
+                if (job->requested < 1) throw std::invalid_argument("steps must be positive");
+                if (!session.can_train()) finish_train({{"ok", true}}, true);
+                continue;
+            }
+            if (name == "save_and_quit" && job)
+                finish_train(failure("interrupted", "训练因退出请求提前结束"));
+            auto result = session.command(name, request, job ? Json("train") : Json(nullptr));
+            channel.send(id, {{"ok", true}, {"result", std::move(result)}});
+            if (name == "save_and_quit") return 0;
+        } catch (const std::exception& e) {
+            auto error = engine_error(e, session);
+            if (name == "train") finish_train(std::move(error));
+            else {
+                channel.finished(name);
+                channel.send(id, std::move(error));
+            }
+        }
+    }
+}
+
+}  // namespace
+
+int engine_main(int argc, char** argv, const ServerObserver& observer) {
+    try {
+        if (argc != 3) throw std::invalid_argument("usage: xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON");
+        auto settings = read_settings(Json::parse(argv[2]));
+        at::manual_seed(settings.seed);
+        Session session(argv[1], settings);
+        return serve(session, observer);
+    } catch (const std::exception& e) {
+        std::cerr << "xiaqi_engine: " << e.what() << '\n';
+        return 1;
+    }
+}
+
+}  // namespace xiaqi::engine

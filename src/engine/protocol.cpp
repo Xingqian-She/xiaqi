@@ -1,0 +1,123 @@
+#include "engine/protocol.h"
+
+namespace xiaqi::engine {
+namespace {
+
+template<typename T>
+void option(const Json& object, const char* key, T& value) {
+    if (object.contains(key)) value = field<T>(object, key);
+}
+
+GameRecord game_from_row(const Json& row) {
+    GameRecord r;
+    r.game_id = field<GameId>(row, "game_id");
+    r.model_step = field<int64_t>(row, "model_step");
+    r.board_size = field<int>(row, "board_size");
+    r.rules.komi = field<double>(row, "komi");
+    r.ko_rule = field<std::string>(row, "ko_rule");
+    r.rules.max_moves = field<int>(row, "max_moves");
+    r.move_count = field<int>(row, "move_count");
+    r.black_result = field<int>(row, "black_result");
+    auto ending = field<std::string>(row, "end_reason");
+    if (ending == "two_passes") r.end_reason = EndReason::TwoPasses;
+    else if (ending == "move_limit") r.end_reason = EndReason::MoveLimit;
+    else if (ending == "resignation") r.end_reason = EndReason::Resignation;
+    else throw FieldError("end_reason", "unknown ending: " + ending);
+    r.record_text = field<std::string>(row, "record_text");
+    return r;
+}
+
+Json loss_fields(LossMean value) { return {{"count", value.count}, {"mean", value.mean}}; }
+
+}  // namespace
+
+Settings read_settings(const Json& config) {
+    for (auto name : {"engine", "model", "optimizer", "training", "pool"})
+        if (!config.at(name).is_object()) throw std::invalid_argument(std::string("expected object: ") + name);
+    Settings s;
+    const auto& engine = config.at("engine");
+    s.device = torch::Device(field<std::string>(engine, "device"));
+    s.seed = field<int64_t>(engine, "seed");
+    const auto& m = config.at("model");
+    option(m, "width", s.model.width);
+    option(m, "heads", s.model.heads);
+    option(m, "ffn_width", s.model.ffn_width);
+    option(m, "encoder_layers", s.model.encoder_layers);
+    option(m, "decoder_layers", s.model.decoder_layers);
+    option(m, "board_rope_base", s.model.board_rope_base);
+    option(m, "depth_rope_base", s.model.depth_rope_base);
+    option(m, "layer_scale", s.model.layer_scale);
+    const auto& a = config.at("optimizer");
+    option(a, "lr", s.optimizer.lr);
+    option(a, "beta1", s.optimizer.beta1);
+    option(a, "beta2", s.optimizer.beta2);
+    option(a, "eps", s.optimizer.eps);
+    option(a, "weight_decay", s.optimizer.weight_decay);
+    option(a, "amsgrad", s.optimizer.amsgrad);
+    const auto& t = config.at("training");
+    s.training.batch_size = field<int64_t>(t, "batch_size");
+    s.training.mini_batch_size = field<int64_t>(t, "mini_batch_size");
+    s.training.unroll = field<int>(t, "unroll");
+    s.training.min_policy_visits = field<int64_t>(t, "min_policy_visits");
+    s.pool = {field<int64_t>(config.at("pool"), "target_windows"),
+              field<int64_t>(config.at("pool"), "min_train_windows")};
+    s.model.validate();
+    s.optimizer.validate();
+    ReplayBuffer{s.pool};
+    if (s.training.batch_size < 1 || s.training.mini_batch_size < 1 ||
+        s.training.batch_size % s.training.mini_batch_size || s.training.unroll < 0 ||
+        s.training.min_policy_visits < 1)
+        throw std::invalid_argument("invalid training batch_size, mini_batch_size, unroll or min_policy_visits");
+    return s;
+}
+
+Json pool_fields(ReplayBufferStatus s) {
+    return {{"game_count", s.game_count}, {"window_count", s.window_count}, {"ready", s.ready}};
+}
+
+Json metric_fields(const TrainMetrics& metrics) {
+    Json heads = Json::object();
+    constexpr std::array names{"policy", "value", "score"};
+    for (size_t i = 0; i < names.size(); ++i) {
+        const auto& h = metrics.heads[i];
+        auto depths = Json::array();
+        for (auto value : h.by_depth) depths.push_back(loss_fields(value));
+        heads[names[i]] = {{"full", loss_fields(h.full)}, {"by_depth", std::move(depths)}};
+    }
+    Json result{{"model_step", metrics.model_step}, {"total_loss", metrics.total_loss},
+                {"heads", std::move(heads)}, {"gradient_norm", metrics.gradient_norm}, {"clipped", metrics.clipped}};
+    if (metrics.score_mae_points) result["score_mae_points"] = *metrics.score_mae_points;
+    return result;
+}
+
+Json import_games(ReplayBuffer& pool, const Json& games) {
+    if (!games.is_array()) throw std::invalid_argument("games must be an array");
+    for (const auto& game : games) field<GameId>(game, "game_id");
+    std::vector<GameId> accepted, duplicates;
+    auto rejected = Json::array();
+    std::vector<GameRecord> records;
+    auto flush = [&] {
+        auto result = pool.add_games(records);
+        accepted.insert(accepted.end(), result.accepted.begin(), result.accepted.end());
+        duplicates.insert(duplicates.end(), result.duplicates.begin(), result.duplicates.end());
+        for (const auto& r : result.rejected) {
+            Json item{{"game_id", r.game_id}, {"field", r.field}, {"reason", r.reason}};
+            if (r.line) item["line"] = *r.line;
+            rejected.push_back(std::move(item));
+        }
+        records.clear();
+    };
+    for (const auto& game : games) {
+        try {
+            records.push_back(game_from_row(game));
+        } catch (const FieldError& e) {
+            flush();
+            rejected.push_back({{"game_id", game.at("game_id")}, {"reason", e.what()}, {"field", e.name}});
+        }
+    }
+    flush();
+    return {{"accepted", accepted}, {"duplicates", duplicates}, {"rejected", std::move(rejected)},
+            {"status", pool_fields(pool.status())}};
+}
+
+}  // namespace xiaqi::engine
