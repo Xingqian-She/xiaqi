@@ -2,33 +2,38 @@
 
 #include "model/model.h"
 #include <torch/nn/modules/linear.h>
+#include <optional>
 
 namespace xiaqi {
 
-/// 模块内共用的位置表，两个 FP32 张量形状均为 [位置,head_dim/2]。
-struct RotaryAngles { torch::Tensor cosine, sine; };
-RotaryAngles board_angles(int head_dim, double base, torch::Device device);
-RotaryAngles depth_angles(int length, int head_dim, double base, torch::Device device);
-torch::Tensor rotate_pairs(const torch::Tensor& x, const RotaryAngles& angles);
-
 torch::nn::Linear linear_without_bias(int input, int output);
+
+/// [B,L,D] 投影拆头、沿头宽做无仿射 RMSNorm，再按位置旋转，返回 [B,H,L,d]。
+torch::Tensor normalized_rotary_heads(const torch::Tensor& projected, int heads, const RotaryAngles& angles);
 
 class Attention : public torch::nn::Module {
 public:
     Attention(int width, int heads);
-    /// query/source 为同设备 [B,N,D]/[B,M,D]。RoPE 仅用于同长的自注意力。
+    /// query/source 为同设备 [B,L,D]/[B,M,D]。Q/K 各取自身位置表，V 只投影。
     torch::Tensor forward(const torch::Tensor& query, const torch::Tensor& source,
-                          const RotaryAngles* angles, bool causal);
+                          const RotaryAngles& query_angles, const RotaryAngles& key_angles, bool causal);
 private:
     int heads_;
     torch::nn::Linear q_, k_, v_, out_;
+};
+
+struct RootAttention {
+    const torch::Tensor& memory;
+    const RotaryAngles& query_angles;
+    const RotaryAngles& key_angles;
 };
 
 /// 每条残差分支各有 pre-RMSNorm 增益和 LayerScale。
 class TransformerLayer : public torch::nn::Module {
 public:
     TransformerLayer(const ModelConfig& config, bool decoder);
-    torch::Tensor forward(torch::Tensor x, const RotaryAngles& angles, const torch::Tensor& memory = {});
+    torch::Tensor forward(torch::Tensor x, const RotaryAngles& self_angles,
+                          const std::optional<RootAttention>& root = std::nullopt);
 private:
     std::shared_ptr<Attention> self_, cross_;
     torch::nn::Linear gate_, up_, down_;

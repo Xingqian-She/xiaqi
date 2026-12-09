@@ -19,7 +19,7 @@ CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`ga
 
 核对训练数据可先读[四手棋的策略、胜负与分差标签](src/training_window/README.md)，再读[经验池的八对称采样与逐行复核](src/replay_buffer/README.md)。
 
-第 4 步的 C++ 库支持同一模型的整段前向、从池采样或从指定批次训练一步，以及只读推理权重和完整续训。[模型与根记忆](src/model/README.md) · [单步训练](src/training/README.md) · [检查点](src/checkpoint/README.md)
+第 4 步的 C++ 库支持同权重的 9、13、19 路模型前向，`prepare_root` 可供同根多个前缀复用空间策略 K。棋规、经验池、只训练与续训按 9 路联调。[模型与根记忆](src/model/README.md) · [单步训练](src/training/README.md) · [检查点](src/checkpoint/README.md)
 
 ## 只训练与续训
 

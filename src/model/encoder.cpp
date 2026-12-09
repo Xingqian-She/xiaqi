@@ -36,14 +36,14 @@ RootEncoder::RootEncoder(const ModelConfig& c) : config_(c),
 
 torch::Tensor RootEncoder::forward(const torch::Tensor& observation) {
     if (!observation.defined() || observation.dim() != 4 || observation.size(0) < 1 ||
-        observation.size(1) != kObservationChannels || observation.size(2) != kBoardSize ||
-        observation.size(3) != kBoardSize || observation.scalar_type() != torch::kFloat32 ||
+        observation.size(1) != kObservationChannels || observation.size(2) % 2 != 1 ||
+        observation.size(3) != observation.size(2) || observation.scalar_type() != torch::kFloat32 ||
         observation.device() != cls_.device()) {
-        throw std::invalid_argument("encode expects FP32 [B,18,9,9] on the model device");
+        throw std::invalid_argument("encode expects FP32 [B,18,N,N] with positive odd N on the model device");
     }
     auto board = stem_->forward(observation).flatten(2).transpose(1, 2);
     auto x = torch::cat({cls_.expand({board.size(0), 1, -1}), board}, 1);
-    auto angles = board_angles(config_.width / config_.heads, config_.board_rope_base, x.device());
+    auto angles = board_angles(observation.size(2), config_.width / config_.heads / 4, config_.board_rope_base, x.device());
     for (auto& layer : layers_) x = layer->forward(x, angles);
     return x;
 }

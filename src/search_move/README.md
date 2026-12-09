@@ -35,15 +35,16 @@ int main() {
 
 ## 接入真实模型
 
-`RootEvaluator` 每个真实根调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。下面是待实现的模型适配伪代码。模型按同一套动作 embedding 和落点投影处理每个前缀，叶回调按值持有本手的根记忆。[接口与借用期限](search_move.h#L15) · [Decoder 的动作输入](<../../MuZero 相关文档/开发规划.md#decoder-的动作输入>)
+`RootEvaluator` 每个真实根调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。第 6 步的适配器在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h#L15) · [模型与根上下文](../model/README.md)
 
 ```text
 根回调(观测)
-    H_0 = stem 和 Encoder 对这份根观测做一次前向（加批次维）
-    定义 评估(动作前缀)，按值捕获 H_0
-        隐状态 = Decoder([ROOT, …动作前缀], H_0) 的末位
-        priors = softmax(策略头(隐状态), 动作轴)
-        value = 胜负头(隐状态) 的标量输出（已含 tanh）
+    root = model.prepare_root(model.encode(加批次维并送到模型设备的观测))
+    定义 评估(动作前缀)，按值捕获 root
+        actions, lengths = 在模型设备上生成 int64 [1,K] 的前缀和 [1] 的有效手数
+        输出 = model.decode(root, actions, lengths)
+        priors = softmax(输出.logits 的末位, 动作轴)
+        value = 输出.v 的末位（已含 tanh）
         返回 SearchPrediction{priors, value}
     返回 RootEvaluation{评估(空前缀), 评估}
 ```

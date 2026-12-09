@@ -1,44 +1,22 @@
 #include "model/attention.h"
-#include "go_env/go_action.h"
 
 #include <ATen/ops/scaled_dot_product_attention.h>
-#include <cmath>
 
 namespace xiaqi {
 namespace {
-
-torch::Tensor frequencies(int pairs, double base, torch::Device device) {
-    auto index = torch::arange(pairs, torch::TensorOptions().device(device).dtype(torch::kFloat32));
-    return torch::exp(index * (-std::log(base) / pairs));
-}
 
 torch::Tensor rms(const torch::Tensor& x) {
     return x * (x.square().mean(-1, true) + 1e-6).rsqrt();
 }
 
+torch::Tensor split_heads(const torch::Tensor& x, int heads) {
+    return x.unflatten(-1, {heads, -1}).transpose(1, 2);
+}
+
 }  // namespace
 
-RotaryAngles board_angles(int head_dim, double base, torch::Device device) {
-    auto frequency = frequencies(head_dim / 4, base, device);
-    auto axis = torch::arange(kBoardSize, frequency.options()) - kBoardSize / 2;
-    auto columns = axis.repeat({kBoardSize});
-    auto rows = axis.repeat_interleave(kBoardSize);
-    auto angles = torch::cat({torch::outer(columns, frequency), torch::outer(rows, frequency)}, 1);
-    auto cls = torch::ones({1, head_dim / 2}, frequency.options());
-    return {torch::cat({-cls, angles.cos()}), torch::cat({torch::zeros_like(cls), angles.sin()})};
-}
-
-RotaryAngles depth_angles(int length, int head_dim, double base, torch::Device device) {
-    auto frequency = frequencies(head_dim / 2, base, device);
-    auto angles = torch::outer(torch::arange(length, frequency.options()), frequency);
-    return {angles.cos(), angles.sin()};
-}
-
-torch::Tensor rotate_pairs(const torch::Tensor& x, const RotaryAngles& angles) {
-    auto pairs = x.unflatten(-1, {-1, 2});
-    auto even = pairs.select(-1, 0), odd = pairs.select(-1, 1);
-    return torch::stack({even * angles.cosine - odd * angles.sine,
-                         even * angles.sine + odd * angles.cosine}, -1).flatten(-2);
+torch::Tensor normalized_rotary_heads(const torch::Tensor& projected, int heads, const RotaryAngles& angles) {
+    return rotate_pairs(rms(split_heads(projected, heads)), angles);
 }
 
 torch::nn::Linear linear_without_bias(int input, int output) {
@@ -52,15 +30,10 @@ Attention::Attention(int width, int heads)
       out_(register_module("out", linear_without_bias(width, width))) {}
 
 torch::Tensor Attention::forward(const torch::Tensor& query, const torch::Tensor& source,
-                                 const RotaryAngles* angles, bool causal) {
-    auto split = [this](torch::Tensor x) { return x.unflatten(-1, {heads_, -1}).transpose(1, 2); };
-    auto q = rms(split(q_->forward(query)));
-    auto k = rms(split(k_->forward(source)));
-    if (angles) {
-        q = rotate_pairs(q, *angles);
-        k = rotate_pairs(k, *angles);
-    }
-    auto values = at::scaled_dot_product_attention(q, k, split(v_->forward(source)), {}, 0., causal);
+                                 const RotaryAngles& query_angles, const RotaryAngles& key_angles, bool causal) {
+    auto q = normalized_rotary_heads(q_->forward(query), heads_, query_angles);
+    auto k = normalized_rotary_heads(k_->forward(source), heads_, key_angles);
+    auto values = at::scaled_dot_product_attention(q, k, split_heads(v_->forward(source), heads_), {}, 0., causal);
     return out_->forward(values.transpose(1, 2).flatten(2));
 }
 
@@ -83,11 +56,14 @@ TransformerLayer::TransformerLayer(const ModelConfig& c, bool decoder)
     ffn_scale_ = gain("ffn_scale", c.layer_scale);
 }
 
-torch::Tensor TransformerLayer::forward(torch::Tensor x, const RotaryAngles& angles, const torch::Tensor& memory) {
+torch::Tensor TransformerLayer::forward(torch::Tensor x, const RotaryAngles& self_angles,
+                                        const std::optional<RootAttention>& root) {
     auto normalized = rms(x) * self_norm_;
-    x = x + self_scale_ * self_->forward(normalized, normalized, &angles, cross_ != nullptr);
+    x = x + self_scale_ * self_->forward(normalized, normalized, self_angles, self_angles, cross_ != nullptr);
     if (cross_) {
-        x = x + cross_scale_ * cross_->forward(rms(x) * cross_norm_, memory, nullptr, false);
+        const auto& source = root.value();
+        x = x + cross_scale_ * cross_->forward(rms(x) * cross_norm_, source.memory,
+                                               source.query_angles, source.key_angles, false);
     }
     normalized = rms(x) * ffn_norm_;
     return x + ffn_scale_ * down_->forward(torch::silu(gate_->forward(normalized)) * up_->forward(normalized));

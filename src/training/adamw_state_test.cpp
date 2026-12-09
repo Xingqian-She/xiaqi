@@ -15,7 +15,7 @@ TEST_CASE("each registered parameter has the specified decoupled shrinkage with 
     for (auto& g : config.groups) {
         for (auto& name : g.names) {
             REQUIRE(members.insert(name).second);
-            // 唯一直接注册的向量为 CLS、ROOT 或归一化/残差增益。
+            // 矩阵和卷积核衰减，特殊向量、逐通道增益和策略标量零衰减。
             bool matrix = params[name].dim() >= 2;
             CHECK(g.options.weight_decay == (matrix ? .2 : 0.));
         }

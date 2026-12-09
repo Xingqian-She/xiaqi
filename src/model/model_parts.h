@@ -2,14 +2,13 @@
 
 #include "model/attention.h"
 #include <torch/nn/modules/conv.h>
-#include <torch/nn/modules/embedding.h>
 
 namespace xiaqi {
 
 class Stem : public torch::nn::Module {
 public:
     explicit Stem(int width);
-    /// 根观测 [B,18,9,9] -> [B,D,9,9]，各交叉点独立沿 D 做 LayerNorm。
+    /// 根观测 [B,18,N,N] -> [B,D,N,N]，各交叉点独立沿 D 做 LayerNorm。
     torch::Tensor forward(const torch::Tensor& x);
 private:
     torch::nn::Conv2d input_;
@@ -29,26 +28,51 @@ private:
     std::vector<std::shared_ptr<TransformerLayer>> layers_;
 };
 
+/// 有效动作 ID -> 根记忆索引。points=N²，落点取 1+a，pass 取 0。
+torch::Tensor action_memory_indices(const torch::Tensor& actions, int64_t points);
+
+struct ActionSequence {
+    torch::Tensor inputs;          ///< [B,K+1,D]，填充向量为零。
+    torch::Tensor memory_indices;  ///< [B,K+1]，ROOT、pass 与右填充取空间特殊索引 0。
+};
+
 class ActionInput : public torch::nn::Module {
 public:
     explicit ActionInput(int width);
-    /// 同 decode 的输入契约。返回 [B,K+1,D]，填充向量为零，只有有效落点读取对应根位置。
-    torch::Tensor forward(const torch::Tensor& memory, const torch::Tensor& actions,
-                          const torch::Tensor& lengths);
+    /// memory 已通过 prepare_root 校验。仅投影各行有效动作对应的根位置。
+    ActionSequence forward(const torch::Tensor& memory, const torch::Tensor& actions, const torch::Tensor& lengths);
 private:
     torch::Tensor root_;
-    torch::nn::Embedding embedding_;
     torch::nn::Linear projection_;
+};
+
+struct DecodedPrefix {
+    torch::Tensor hidden;
+    RotaryAngles query_angles;  ///< 和交叉注意力共用的二维 query 相位。
 };
 
 class CausalDecoder : public torch::nn::Module {
 public:
     explicit CausalDecoder(const ModelConfig& config);
-    torch::Tensor forward(const torch::Tensor& memory, const torch::Tensor& actions, const torch::Tensor& lengths);
+    DecodedPrefix forward(const torch::Tensor& memory, int64_t board_size, const RotaryAngles& board,
+                          const torch::Tensor& actions, const torch::Tensor& lengths);
 private:
     ModelConfig config_;
     std::shared_ptr<ActionInput> input_;
     std::vector<std::shared_ptr<TransformerLayer>> layers_;
+};
+
+class SpatialPolicyHead : public torch::nn::Module {
+public:
+    explicit SpatialPolicyHead(const ModelConfig& config);
+    /// 根记忆 -> [B,N²+1,D]，各头 K 已归一化、旋转并乘增益，按动作 ID 排列。
+    torch::Tensor prepare_keys(const torch::Tensor& memory, const RotaryAngles& board);
+    /// 整段 hidden 和二维 Q 相位 -> 原始 logits。keys 与 prepare_keys 的根和权重一致。
+    torch::Tensor forward(const DecodedPrefix& prefix, const torch::Tensor& keys);
+private:
+    int heads_;
+    torch::nn::Linear q_, k_;
+    torch::Tensor gain_raw_;
 };
 
 class PredictionHead : public torch::nn::Module {

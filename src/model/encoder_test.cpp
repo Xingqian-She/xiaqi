@@ -33,12 +33,16 @@ TEST_CASE("stem normalizes channels independently and root memory follows board 
     CHECK(torch::equal(h.select(1,0), p["encoder.cls"].expand({2,-1})));
     CHECK_THROWS_AS(model.encode(obs.to(torch::kFloat64)), std::invalid_argument);
     CHECK_THROWS_AS(model.encode(obs.select(0,0)), std::invalid_argument);
+    CHECK_THROWS_AS(model.encode(torch::zeros({1,18,8,8})), std::invalid_argument);
+    CHECK_THROWS_AS(model.encode(torch::zeros({1,18,9,13})), std::invalid_argument);
     c.heads = 3;
+    CHECK_THROWS_AS(c.validate(), std::invalid_argument);
+    c.heads = 8; // 4 维头只有两个旋转平面。
     CHECK_THROWS_AS(c.validate(), std::invalid_argument);
 }
 
 TEST_CASE("axial RoPE rotates every CLS plane by pi and places tengen at the origin") {
-    auto angles = board_angles(8, 100., torch::kCPU);
+    auto angles = board_angles(9, 2, 100., torch::kCPU);
     auto pairs = torch::arange(1,9,torch::kFloat32).expand({2,3,82,8});
     auto rotated = rotate_pairs(pairs, angles);
     CHECK(torch::equal(rotated.select(2,0), -pairs.select(2,0)));
@@ -47,9 +51,6 @@ TEST_CASE("axial RoPE rotates every CLS plane by pi and places tengen at the ori
     auto phase = torch::tensor({3.f, .3f, -2.f, -.2f});
     CHECK(torch::allclose(angles.cosine[location], phase.cos()));
     CHECK(torch::allclose(angles.sine[location], phase.sin()));
-    auto depth = depth_angles(3, 8, 16., torch::kCPU);
-    CHECK(torch::equal(rotate_pairs(pairs.narrow(2,0,3), depth).select(2,0), pairs.select(2,0)));
-    CHECK(torch::allclose(depth.sine[1], torch::tensor({1.f,.5f,.25f,.125f}).sin()));
 }
 
 TEST_CASE("first training configuration has exactly the six registered parameter subtotals") {
@@ -62,16 +63,15 @@ TEST_CASE("first training configuration has exactly the six registered parameter
         if (name.starts_with("encoder.stem.")) totals[0] += p.value().numel();
         else if (name.starts_with("encoder.layer_")) totals[1] += p.value().numel();
         else if (name.starts_with("decoder.layer_")) totals[2] += p.value().numel();
-        else if (name == "encoder.cls" || name == "decoder.input.root" || name == "decoder.input.embedding.weight")
-            totals[3] += p.value().numel();
+        else if (name == "encoder.cls" || name == "decoder.input.root") totals[3] += p.value().numel();
         else if (name == "decoder.input.projection.weight") totals[4] += p.value().numel();
         else {
             REQUIRE((name.starts_with("policy.") || name.starts_with("score.") || name.starts_with("value.")));
             totals[5] += p.value().numel();
         }
     }
-    CHECK(totals == std::array<int64_t,6>{4802560,25706496,34103296,43008,262144,829440});
-    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 65746944);
+    CHECK(totals == std::array<int64_t,6>{4802560,25706496,34103296,1024,262144,1049601});
+    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 65925121);
 }
 
 }  // namespace

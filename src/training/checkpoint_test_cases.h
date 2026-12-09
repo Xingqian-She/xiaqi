@@ -30,7 +30,9 @@ inline void check_recovery_paths(torch::Device device) {
         trainer->train_step(fast,2);
     }
     auto history = baseline.optimizer_snapshot();
-    REQUIRE(history.moments.at("policy.first.weight").step == 1);
+    REQUIRE(history.moments.at("policy.q.weight").step == 1);
+    REQUIRE(history.moments.at("policy.k.weight").step == 1);
+    REQUIRE(history.moments.at("policy.gain_raw").step == 1);
     REQUIRE(history.moments.at("value.first.weight").step == 2);
     auto expected = infer(baseline,scored);
     staged.stage_optimizer_cpu();

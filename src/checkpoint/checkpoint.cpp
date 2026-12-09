@@ -24,7 +24,7 @@ namespace {
 using Tuple = c10::ivalue::Tuple;
 using Bytes = std::vector<char>;
 constexpr size_t header_size = 512;
-// v1 固定棋盘行优先、CLS 各平面转 π、ROOT 深度零及有效落点 1+a。
+// 首版采用行优先、特殊 token 空间相位 π、ROOT 深度零和 pass 取 CLS。
 constexpr const char* format = "XIAQI-MUZERO-1/row-major-cls-pi-root-0";
 
 struct Header {
