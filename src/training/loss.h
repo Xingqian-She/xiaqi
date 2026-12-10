@@ -33,6 +33,7 @@ struct HeadMetrics {
 };
 struct TrainMetrics {
     int64_t model_step = 0;
+    double learning_rate = 0;  ///< 本次完整更新第一组实际 LR，仅反向时为零。
     double total_loss = 0;
     std::array<HeadMetrics, HeadCount> heads;
     std::optional<double> score_mae_points;

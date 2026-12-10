@@ -40,6 +40,7 @@ public:
     int64_t board_size() const { return board_size_; }
 private:
     friend class MuZeroModel;
+    friend class SearchInference;
     PreparedRoot() = default;
     int64_t board_size_;
     torch::Tensor memory_, policy_keys_;
@@ -77,6 +78,8 @@ public:
                         const torch::Tensor& action_lengths);
 
 private:
+    friend class SearchInference;
+    ModelOutput readout(const torch::Tensor& hidden, const RotaryAngles& spatial, const torch::Tensor& keys);
     ModelConfig config_;
     std::shared_ptr<RootEncoder> encoder_;
     std::shared_ptr<CausalDecoder> decoder_;

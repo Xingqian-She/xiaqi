@@ -39,3 +39,5 @@ int main() {
 真实根在合法动作上归一化，想象节点可以再次选择同一落点。PUCT 使用父节点执子方的原始平均回报，同分时按先验降序、动作编号升序选边。到达深度上限的节点只评估一次，此后每次抵达都用已存价值回传。 [公式与视角](<../../MuZero 相关文档/搜索树与 PUCT.md#puct-怎么选动作>)
 
 按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L mcts --output-on-failure`。
+
+合批调用方在 `next_leaf()` 返回非空请求后调用 `pending_nodes(request)`，取得独立的祖先编号数组和拟分配子节点编号。ROOT 编号为 0，节点按本手成功回填的顺序编号。传入错树或已回填的请求会抛出异常。树上的编号用来查本盘的 KV 槽，树本身只保存 CPU 搜索状态。[公开声明](search_tree.h) · [合批推理](../selfplay/README.md)

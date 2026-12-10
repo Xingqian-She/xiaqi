@@ -110,6 +110,13 @@ LeafRequest SearchTree::next_leaf() {
     return {};
 }
 
+LeafNodes SearchTree::pending_nodes(const LeafRequest& request) const {
+    if (!pending_ || request != pending_) throw std::logic_error("stale leaf request");
+    LeafNodes result{.child = static_cast<int64_t>(nodes_.size())};
+    for (const auto& edge : path_) result.ancestors.push_back(static_cast<int64_t>(edge.parent));
+    return result;
+}
+
 void SearchTree::complete_leaf(const LeafRequest& request, const SearchPrediction& prediction) {
     if (!pending_ || request != pending_) {
         throw std::logic_error("leaf request does not match this tree's pending request");

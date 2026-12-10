@@ -1,7 +1,7 @@
 find_package(nlohmann_json CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 add_library(engine_runtime protocol.cpp session.cpp server.cpp)
-target_link_libraries(engine_runtime PUBLIC training nlohmann_json::nlohmann_json Threads::Threads)
+target_link_libraries(engine_runtime PUBLIC training selfplay nlohmann_json::nlohmann_json Threads::Threads)
 add_executable(xiaqi_engine main.cpp)
 target_link_libraries(xiaqi_engine PRIVATE engine_runtime)
 
@@ -14,4 +14,8 @@ if(BUILD_TESTING)
             ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>"
             TIMEOUT 240)
     endforeach()
+    add_test(NAME step6.collection COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.collection_test)
+    set_tests_properties(step6.collection PROPERTIES LABELS step6 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+        ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>"
+        TIMEOUT 240)
 endif()

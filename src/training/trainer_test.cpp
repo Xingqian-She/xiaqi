@@ -1,4 +1,5 @@
 #include "training/training_test_data.h"
+#include <algorithm>
 
 namespace xiaqi {
 namespace {
@@ -7,6 +8,15 @@ using namespace training_test;
 TEST_CASE("one full backward and row accumulation agree on gradients metrics and one update") {
     auto whole = fresh(), split = fresh();
     auto batch = example_batch();
+    SECTION("sampled row order") {}
+    SECTION("reversed row order") {
+        for (auto field : {&TrainingBatch::root_observation, &TrainingBatch::actions, &TrainingBatch::action_lengths,
+                           &TrainingBatch::policy_target, &TrainingBatch::value_target, &TrainingBatch::score_target,
+                           &TrainingBatch::policy_mask, &TrainingBatch::value_mask, &TrainingBatch::score_mask})
+            batch.*field = (batch.*field).flip({0});
+        std::ranges::reverse(batch.starts);
+        std::ranges::reverse(batch.symmetries);
+    }
     REQUIRE(count_labels(batch).total == std::array<int64_t,3>{1,8,2});
     auto a = backward_batch(whole.model(), batch, 4);
     auto b = backward_batch(split.model(), batch, 2);
@@ -86,6 +96,57 @@ TEST_CASE("a fully masked head pauses AdamW decay steps and both moments and res
     trainer.train_step(scored,2);
     for (auto& [name,m] : trainer.optimizer_snapshot().moments)
         CHECK(m.step == paused.moments.at(name).step + 1);
+}
+
+TEST_CASE("fast scored starts fill the pool and pause only the policy history during warmup") {
+    ReplayBuffer pool({4,4});
+    for (int id = 1; id <= 4; ++id) {
+        GameRecord fast{.game_id=id, .rules={.max_moves=1}, .move_count=1, .black_result=1,
+                        .end_reason=EndReason::MoveLimit, .record_text="0 0:100"};
+        REQUIRE(pool.add_games(std::array{fast}).status.ready == (id == 4));
+    }
+    auto cold = fresh();
+    std::mt19937_64 first_draw(17);
+    cold.sample_and_train(pool, first_draw, {4,1,2,400});
+    auto cold_state = cold.optimizer_snapshot();
+    for (const auto& p : cold.model().named_parameters()) {
+        if (p.key().starts_with("policy.")) {
+            CHECK_FALSE(p.value().grad().defined());
+            CHECK_FALSE(cold_state.moments.contains(p.key()));
+        }
+    }
+    auto trainer = fresh(torch::kCPU,41,{.warmup_steps=30});
+    auto scored = example_batch();
+    trainer.train_step(scored,2);
+    std::map<std::string,torch::Tensor> policy;
+    for (const auto& p : trainer.model().named_parameters())
+        if (p.key().starts_with("policy.")) policy[p.key()] = p.value().detach().clone();
+    auto before = trainer.optimizer_snapshot();
+    std::mt19937_64 rng(17);
+    auto step = trainer.sample_and_train(pool,rng,{4,1,2,400});
+    CHECK(step.learning_rate == 2e-4 * (2./30));
+    CHECK(step.heads[Policy].full.count == 0);
+    CHECK(step.heads[Policy].full.mean == 0);
+    CHECK(step.heads[Score].full.count == 8);
+    CHECK(step.heads[Value].full.count == 8);
+    auto after = trainer.optimizer_snapshot();
+    for (const auto& p : trainer.model().named_parameters()) {
+        const auto& a = before.moments.at(p.key());
+        const auto& b = after.moments.at(p.key());
+        if (p.key().starts_with("policy.")) {
+            CHECK_FALSE(p.value().grad().defined());
+            CHECK(torch::equal(p.value(),policy.at(p.key())));
+            CHECK(b.step == a.step);
+            CHECK(torch::equal(b.first,a.first));
+            CHECK(torch::equal(b.second,a.second));
+        } else {
+            CHECK(p.value().grad().defined());
+            CHECK(b.step == a.step+1);
+        }
+    }
+    trainer.train_step(scored,2);
+    auto resumed = trainer.optimizer_snapshot();
+    for (const auto& [name,p] : policy) CHECK(resumed.moments.at(name).step == 2);
 }
 
 }  // namespace

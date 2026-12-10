@@ -41,6 +41,8 @@ public:
     explicit ActionInput(int width);
     /// memory 已通过 prepare_root 校验。仅投影各行有效动作对应的根位置。
     ActionSequence forward(const torch::Tensor& memory, const torch::Tensor& actions, const torch::Tensor& lengths);
+    /// 返回 [B,1,D]。ROOT 广播学习向量，动作行按各自的根记忆索引读取并投影。
+    torch::Tensor token(const torch::Tensor& memory, const torch::Tensor& rows, const torch::Tensor& slots, bool root);
 private:
     torch::Tensor root_;
     torch::nn::Linear projection_;
@@ -56,6 +58,13 @@ public:
     explicit CausalDecoder(const ModelConfig& config);
     DecodedPrefix forward(const torch::Tensor& memory, int64_t board_size, const RotaryAngles& board,
                           const torch::Tensor& actions, const torch::Tensor& lengths);
+    /// 返回各层交叉 K/V[B,层,2,H,N²+1,d]，仅在当前根及权重下有效。
+    torch::Tensor root_kv(const torch::Tensor& memory, const RotaryAngles& board);
+    /// 单 token 前向。对 window[B,T,层,2,H,d] 原位写入各行当前深度，返回 [B,1,D]。
+    torch::Tensor incremental(const torch::Tensor& memory, const torch::Tensor& slots, bool root,
+                              const RotaryAngles& self_angles, const RotaryAngles& spatial, const torch::Tensor& cross,
+                              torch::Tensor window, const torch::Tensor& rows, const torch::Tensor& depths,
+                              const torch::Tensor& visible);
 private:
     ModelConfig config_;
     std::shared_ptr<ActionInput> input_;

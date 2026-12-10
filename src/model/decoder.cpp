@@ -36,6 +36,12 @@ ActionSequence ActionInput::forward(const torch::Tensor& memory, const torch::Te
     return {torch::cat({root, sequence}, 1), indices};
 }
 
+torch::Tensor ActionInput::token(const torch::Tensor& memory, const torch::Tensor& rows,
+                                const torch::Tensor& slots, bool root) {
+    if (root) return root_.expand({memory.size(0),1,-1});
+    return projection_->forward(memory.index({rows,slots})).unsqueeze(1);
+}
+
 CausalDecoder::CausalDecoder(const ModelConfig& c) : config_(c),
     input_(register_module("input", std::make_shared<ActionInput>(c.width))) {
     for (int i = 0; i < c.decoder_layers; ++i) {
@@ -52,6 +58,22 @@ DecodedPrefix CausalDecoder::forward(const torch::Tensor& memory, int64_t board_
     RootAttention root{memory, spatial, board};
     for (auto& layer : layers_) hidden = layer->forward(hidden, self, root);
     return {hidden, spatial};
+}
+
+torch::Tensor CausalDecoder::root_kv(const torch::Tensor& memory, const RotaryAngles& board) {
+    std::vector<torch::Tensor> layers;
+    for (auto& layer : layers_) layers.push_back(layer->root_kv(memory,board));
+    return torch::stack(layers,1);
+}
+
+torch::Tensor CausalDecoder::incremental(const torch::Tensor& memory, const torch::Tensor& slots, bool root,
+                                         const RotaryAngles& self_angles, const RotaryAngles& spatial,
+                                         const torch::Tensor& cross, torch::Tensor window, const torch::Tensor& rows,
+                                         const torch::Tensor& depths, const torch::Tensor& visible) {
+    auto hidden = input_->token(memory,rows,slots,root);
+    for (size_t i = 0; i < layers_.size(); ++i)
+        hidden = layers_[i]->incremental(hidden,self_angles,spatial,cross.select(1,i),window.select(2,i),rows,depths,visible);
+    return hidden;
 }
 
 }  // namespace xiaqi

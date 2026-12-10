@@ -10,16 +10,6 @@
 namespace xiaqi {
 namespace {
 
-int choose_budget(const SelfPlaySearchOptions& options, std::mt19937_64& rng) {
-    switch (options.budget_mode) {
-    case SearchBudgetMode::Fixed:
-        return options.fixed_budget;
-    case SearchBudgetMode::Mixed:
-        return std::bernoulli_distribution(0.2)(rng) ? kSlowSearchBudget : kFastSearchBudget;
-    }
-    throw std::invalid_argument("unknown self-play budget mode");
-}
-
 const RootVisit& most_visited(std::span<const RootVisit> visits) {
     // 快照按 ActionId 升序，第一个最大项即为并列时选取的动作。
     return *std::ranges::max_element(visits, {}, &RootVisit::count);
@@ -41,15 +31,13 @@ ActionId sample_action(std::span<const RootVisit> visits, double temperature, st
     return visits[selected].action;
 }
 
-template<class SelectAction>
 SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits,
-                                   SelectAction select_action) {
+                                   double temperature, std::mt19937_64& rng) {
     limits.validate();
     if (!evaluate_root) {
         throw std::invalid_argument("root evaluator is empty");
     }
 
-    const auto player = env.to_play();
     const auto legal = env.legal_actions();
     auto root = evaluate_root(root_observation(env));
     if (!root.evaluate_leaf) {
@@ -60,28 +48,59 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
         tree.complete_leaf(request, root.evaluate_leaf(*request));
     }
 
-    SearchMoveResult result{.budget = limits.budget, .root_player = player, .root_value = tree.root_value()};
+    return finish_search_move(env, tree, temperature, rng);
+}
+
+}  // namespace
+
+void SelfPlaySearchOptions::validate() const {
+    if (budget_mode != SearchBudgetMode::Fixed && budget_mode != SearchBudgetMode::Mixed)
+        throw std::invalid_argument("unknown self-play budget mode");
+    if (max_depth < 1 || fixed_budget < 1 || fast_budget < 1 || slow_budget <= fast_budget ||
+        !(slow_probability >= 0 && slow_probability <= 1) || !std::isfinite(temperature) || temperature < 0)
+        throw std::invalid_argument("invalid self-play search options");
+}
+
+int SelfPlaySearchOptions::maximum_budget() const {
+    return budget_mode == SearchBudgetMode::Mixed ? slow_budget : fixed_budget;
+}
+
+int64_t SelfPlaySearchOptions::policy_visit_threshold() const {
+    return budget_mode == SearchBudgetMode::Mixed ? slow_budget : 1;
+}
+
+SearchLimits draw_search_limits(const SelfPlaySearchOptions& options, std::mt19937_64& rng) {
+    options.validate();
+    int budget = options.fixed_budget;
+    if (options.budget_mode == SearchBudgetMode::Mixed)
+        budget = std::bernoulli_distribution(options.slow_probability)(rng) ? options.slow_budget : options.fast_budget;
+    return {budget, options.max_depth};
+}
+
+SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double temperature, std::mt19937_64& rng) {
+    if (tree.completed_simulations() != tree.budget()) throw std::logic_error("unfinished search");
+    if (!std::isfinite(temperature) || temperature < 0) throw std::invalid_argument("invalid temperature");
+    SearchMoveResult result{.budget = tree.budget(), .root_player = env.to_play(), .root_value = tree.root_value()};
     for (const auto& edge : tree.root_edges()) {
         if (edge.visits > 0) {
             result.move.visits.push_back({edge.action, edge.visits});
         }
     }
-    result.move.action = select_action(result.move.visits);
+    auto next_rng = rng;
+    result.move.action = sample_action(result.move.visits, temperature, next_rng);
     if (!env.play(result.move.action)) {
         throw std::logic_error("selected root action could not be played");
     }
+    rng = next_rng;
     return result;
 }
-
-}  // namespace
 
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits) {
     if (env.result()) {
         return std::nullopt;
     }
-    return play_current_root(env, evaluate_root, limits, [](std::span<const RootVisit> visits) {
-        return most_visited(visits).action;
-    });
+    std::mt19937_64 rng;
+    return play_current_root(env, evaluate_root, limits, 0, rng);
 }
 
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root,
@@ -89,14 +108,9 @@ std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator&
     if (env.result()) {
         return std::nullopt;
     }
-    if (!std::isfinite(options.temperature) || options.temperature < 0) {
-        throw std::invalid_argument("self-play temperature must be finite and nonnegative");
-    }
     auto move_rng = rng;
-    const SearchLimits limits{.budget = choose_budget(options, move_rng), .max_depth = options.max_depth};
-    auto result = play_current_root(env, evaluate_root, limits, [&](std::span<const RootVisit> visits) {
-        return sample_action(visits, options.temperature, move_rng);
-    });
+    const auto limits = draw_search_limits(options, move_rng);
+    auto result = play_current_root(env, evaluate_root, limits, options.temperature, move_rng);
     rng = move_rng;
     return result;
 }

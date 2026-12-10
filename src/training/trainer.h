@@ -63,6 +63,7 @@ private:
     bool weights_only_ = false;
     bool failed_update_ = false;
     std::unique_ptr<torch::optim::AdamW> active_;
+    std::vector<AdamWSettings> active_schedules_;
     std::optional<AdamWSnapshot> staged_;
     std::optional<CheckpointInfo> disk_, last_;
 };

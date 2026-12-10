@@ -4,6 +4,7 @@
 #include <zlib.h>
 #include <unistd.h>
 #include <array>
+#include <algorithm>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -26,12 +27,14 @@ using Bytes = std::vector<char>;
 constexpr size_t header_size = 512;
 // 首版采用行优先、特殊 token 空间相位 π、ROOT 深度零和 pass 取 CLS。
 constexpr const char* format = "XIAQI-MUZERO-1/row-major-cls-pi-root-0";
+constexpr const char* warmup_format = "XIAQI-MUZERO-2/row-major-cls-pi-root-0";
 
 struct Header {
     CheckpointInfo info;
     ModelConfig config;
     uint64_t weights_size = 0, optimizer_size = 0;
     uint32_t weights_crc = 0, optimizer_crc = 0;
+    bool warmup = false;
 };
 
 std::string new_id() {
@@ -55,7 +58,7 @@ std::string encode_header(const Header& h) {
     auto& c = h.config;
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << std::setprecision(std::numeric_limits<double>::max_digits10) << format << ' ' << h.info.snapshot_id
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << (h.warmup ? warmup_format : format) << ' ' << h.info.snapshot_id
         << ' ' << h.info.model_step << ' ' << c.width << ' ' << c.heads << ' ' << c.ffn_width
         << ' ' << c.encoder_layers << ' ' << c.decoder_layers << ' ' << c.board_rope_base << ' ' << c.depth_rope_base
         << ' ' << c.layer_scale << ' ' << h.weights_size << ' ' << h.weights_crc
@@ -90,11 +93,12 @@ public:
                      >> c.ffn_width >> c.encoder_layers >> c.decoder_layers >> c.board_rope_base
                      >> c.depth_rope_base >> c.layer_scale >> header.weights_size >> header.weights_crc
                      >> header.optimizer_size >> header.optimizer_crc) || fields >> extra ||
-            version != format || header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
+            (version != format && version != warmup_format) || header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
             c != expected || header.weights_size > size - header_size ||
             header.optimizer_size != size - header_size - header.weights_size) {
             throw std::runtime_error("incompatible checkpoint header, model configuration or file size");
         }
+        header.warmup = version == warmup_format;
     }
 
     void require_identity(const CheckpointInfo& expected) const {
@@ -130,11 +134,16 @@ private:
     std::ifstream input;
 };
 
-Bytes pack_optimizer(const AdamWSnapshot& snapshot) {
+Bytes pack_optimizer(const AdamWSnapshot& snapshot, bool warmup) {
     c10::impl::GenericList groups(c10::AnyType::get());
     for (const auto& group : snapshot.groups) {
         const auto& o = group.options;
-        groups.push_back(Tuple::create({o.lr, o.beta1, o.beta2, o.eps, o.weight_decay, o.amsgrad, group.names}));
+        std::vector<c10::IValue> fields{o.lr, o.beta1, o.beta2, o.eps, o.weight_decay, o.amsgrad, group.names};
+        if (warmup) {
+            fields.emplace_back(o.warmup_steps);
+            fields.emplace_back(group.actual_lr);
+        }
+        groups.push_back(Tuple::create(std::move(fields)));
     }
     c10::impl::GenericDict history(c10::StringType::get(), c10::AnyType::get());
     for (const auto& [name, m] : snapshot.moments) {
@@ -144,14 +153,19 @@ Bytes pack_optimizer(const AdamWSnapshot& snapshot) {
     return torch::pickle_save(Tuple::create({groups, history}));
 }
 
-AdamWSnapshot unpack_optimizer(const c10::IValue& value) {
+AdamWSnapshot unpack_optimizer(const c10::IValue& value, bool warmup) {
     AdamWSnapshot snapshot;
     const auto& parts = value.toTupleRef().elements();
     for (const auto& item : parts.at(0).toListRef()) {
         const auto& g = item.toTupleRef().elements();
+        if (g.size() != (warmup ? 9 : 7)) throw std::runtime_error("invalid optimizer group format");
         AdamWGroup group{{g.at(0).toDouble(), g.at(1).toDouble(), g.at(2).toDouble(), g.at(3).toDouble(),
                           g.at(4).toDouble(), g.at(5).toBool()}, {}};
         for (const auto& name : g.at(6).toListRef()) group.names.push_back(name.toStringRef());
+        if (warmup) {
+            group.options.warmup_steps = g.at(7).toInt();
+            group.actual_lr = g.at(8).toDouble();
+        }
         snapshot.groups.push_back(std::move(group));
     }
     for (const auto& entry : parts.at(1).toGenericDict()) {
@@ -203,8 +217,13 @@ private:
 
 void AdamWSettings::validate() const {
     if (!std::isfinite(lr) || lr <= 0 || !(beta1 >= 0 && beta1 < 1) || !(beta2 >= 0 && beta2 < 1) ||
-        !std::isfinite(eps) || eps <= 0 || !std::isfinite(weight_decay) || weight_decay < 0)
+        !std::isfinite(eps) || eps <= 0 || !std::isfinite(weight_decay) || weight_decay < 0 || warmup_steps < 0)
         throw std::invalid_argument("invalid AdamW options");
+}
+
+double AdamWSettings::learning_rate(int64_t t) const {
+    if (t < 1) throw std::invalid_argument("update number must be positive");
+    return t >= warmup_steps ? lr : lr * (static_cast<double>(t) / warmup_steps);
 }
 
 void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, int64_t model_step) {
@@ -212,6 +231,8 @@ void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, 
     std::set<std::string> seen;
     for (const auto& group : snapshot.groups) {
         group.options.validate();
+        if (group.actual_lr != (model_step > 0 ? group.options.learning_rate(model_step) : group.options.lr))
+            throw std::invalid_argument("optimizer learning rate does not match model_step");
         for (const auto& name : group.names) {
             if (!parameters.contains(name) || !seen.insert(name).second)
                 throw std::invalid_argument("unknown or duplicate AdamW parameter: " + name);
@@ -240,9 +261,10 @@ CheckpointInfo write_checkpoint(const fs::path& path, const MuZeroModel& model, 
     c10::Dict<std::string, torch::Tensor> named;
     for (const auto& p : model.named_parameters()) named.insert(p.key(), p.value().detach().cpu());
     auto weights = torch::pickle_save(named);
-    auto history = pack_optimizer(optimizer);
+    const bool warmup = std::ranges::any_of(optimizer.groups, [](const auto& g) { return g.options.warmup_steps > 0; });
+    auto history = pack_optimizer(optimizer, warmup);
     Header header{{fs::absolute(path), step, new_id()}, model.config(), weights.size(), history.size(),
-                  checksum(weights), checksum(history)};
+                  checksum(weights), checksum(history), warmup};
     auto prefix = encode_header(header);
     fs::create_directories(header.info.path.parent_path());
     TemporaryFile temp(header.info.path);
@@ -269,7 +291,7 @@ LoadedCheckpoint read_checkpoint(const fs::path& path, const ModelConfig& expect
     }
     std::optional<AdamWSnapshot> optimizer;
     if (mode == LoadMode::Resume) {
-        optimizer = unpack_optimizer(reader.section(Section::Optimizer));
+        optimizer = unpack_optimizer(reader.section(Section::Optimizer), reader.header.warmup);
         validate_snapshot(*optimizer, *model, reader.header.info.model_step);
     } else {
         model->eval();
@@ -282,7 +304,7 @@ AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& 
     Reader reader(expected.path, model.config());
     reader.require_identity(expected);
     reader.read_section(Section::Weights, nullptr);
-    auto snapshot = unpack_optimizer(reader.section(Section::Optimizer));
+    auto snapshot = unpack_optimizer(reader.section(Section::Optimizer), reader.header.warmup);
     validate_snapshot(snapshot, model, expected.model_step);
     return snapshot;
 }

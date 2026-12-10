@@ -16,4 +16,4 @@ with locked_experiment("demo") as experiment, open_database(experiment) as store
         break
 ```
 
-从新建实验、提交两盘双停棋谱到第 4 步的完整例子见[只训练实验](../README.md#从空实验到第一次续训)。
+`GameStore.latest_game_id()` 返回最近已提交的主键，空库返回 0，供调度器区分同一权重的后续采棋随机流。恢复时仍通过 `pages` 逐盘回填并核对可采样起点。[从空实验开始](../README.md#从空实验到第一次续训) · [采集强停后的真实回填](../collection_test.py)

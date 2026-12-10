@@ -80,12 +80,10 @@ TrainMetrics Trainer::sample_and_train(const ReplayBuffer& pool, std::mt19937_64
 
 void Trainer::ensure_optimizer() {
     if (active_) return;
-    if (staged_) {
-        active_ = restore_adamw(*model_, *staged_, step_);
-    } else {
-        auto snapshot = disk_ ? read_optimizer(*disk_, *model_) : initial_adamw(*model_, options_);
-        active_ = restore_adamw(*model_, snapshot, step_);
-    }
+    if (!staged_) staged_ = disk_ ? read_optimizer(*disk_, *model_) : initial_adamw(*model_, options_);
+    active_schedules_.clear();
+    for (const auto& group : staged_->groups) active_schedules_.push_back(group.options);
+    active_ = restore_adamw(*model_, *staged_, step_);
     staged_.reset();
     disk_.reset();
 }
@@ -97,6 +95,9 @@ TrainMetrics Trainer::train_step(const TrainingBatch& batch, int64_t mini_batch_
         metrics.gradient_norm = clip_global_norm(model_->parameters());
         metrics.clipped = metrics.gradient_norm > kMaxGradientNorm;
         ensure_optimizer();
+        for (size_t i = 0; i < active_schedules_.size(); ++i)
+            active_->param_groups()[i].options().set_lr(active_schedules_[i].learning_rate(step_ + 1));
+        metrics.learning_rate = active_->param_groups().front().options().get_lr();
     } catch (...) {
         model_->zero_grad(true);
         throw;
@@ -116,14 +117,14 @@ TrainMetrics Trainer::train_step(const TrainingBatch& batch, int64_t mini_batch_
 void Trainer::stage_optimizer_cpu() {
     if (!active_) return;
     require_training();
-    staged_ = snapshot_adamw(*model_, *active_);
+    staged_ = snapshot_adamw(*model_, *active_, active_schedules_);
     active_.reset();
     model_->zero_grad(true);
 }
 
 AdamWSnapshot Trainer::optimizer_snapshot() const {
     require_training();
-    if (active_) return snapshot_adamw(*model_, *active_);
+    if (active_) return snapshot_adamw(*model_, *active_, active_schedules_);
     if (disk_) return read_optimizer(*disk_, *model_);
     if (!staged_) return initial_adamw(*model_, options_);
     auto copy = *staged_;

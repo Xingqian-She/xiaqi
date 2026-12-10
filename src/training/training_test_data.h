@@ -65,6 +65,7 @@ inline void same_history(const AdamWSnapshot& a, const AdamWSnapshot& b) {
     REQUIRE(a.groups.size() == b.groups.size());
     for (size_t i = 0; i < a.groups.size(); ++i) {
         REQUIRE(a.groups[i].options == b.groups[i].options);
+        REQUIRE(a.groups[i].actual_lr == b.groups[i].actual_lr);
         REQUIRE(a.groups[i].names == b.groups[i].names);
     }
     REQUIRE(a.moments.size() == b.moments.size());
@@ -88,6 +89,7 @@ inline bool close(double a, double b) { return std::abs(a - b) <= 1e-5 + 1e-4 * 
 
 inline void same_metrics(const TrainMetrics& a, const TrainMetrics& b) {
     REQUIRE(a.model_step == b.model_step);
+    REQUIRE(a.learning_rate == b.learning_rate);
     REQUIRE(a.clipped == b.clipped);
     CHECK(close(a.gradient_norm, b.gradient_norm));
     CHECK(close(a.total_loss, b.total_loss));

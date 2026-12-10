@@ -62,8 +62,12 @@ ModelOutput MuZeroModel::decode(const PreparedRoot& root, const torch::Tensor& a
         throw std::invalid_argument("prepared root belongs to a different model or device");
     }
     auto prefix = decoder_->forward(root.memory_, root.board_size_, root.board_angles_, actions, action_lengths);
-    return {prefix.hidden, policy_->forward(prefix, root.policy_keys_), value_->forward(prefix.hidden).squeeze(-1).tanh(),
-            score_->forward(prefix.hidden).squeeze(-1)};
+    return readout(prefix.hidden, prefix.query_angles, root.policy_keys_);
+}
+
+ModelOutput MuZeroModel::readout(const torch::Tensor& hidden, const RotaryAngles& spatial, const torch::Tensor& keys) {
+    return {hidden, policy_->forward({hidden,spatial}, keys), value_->forward(hidden).squeeze(-1).tanh(),
+            score_->forward(hidden).squeeze(-1)};
 }
 
 ModelOutput MuZeroModel::forward(const torch::Tensor& observation, const torch::Tensor& actions,

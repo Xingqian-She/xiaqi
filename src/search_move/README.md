@@ -49,7 +49,7 @@ int main() {
     返回 RootEvaluation{评估(空前缀), 评估}
 ```
 
-树请求的是从本根出发的非空动作前缀，只含动作 ID。适配器返回的 82 个先验按 ID 排列，价值取末位执子方视角。实走或异常退出后释放本手回调，下一手重新编码。已有测试验证根回调次数和旧上下文释放，真实模型的 Encoder 调用次数在闭环接入时验收。[单手实现](search_move.cpp#L52) · [调用次数测试](search_move_test.cpp#L86) · [模型接入验收](<../../MuZero 相关文档/施工顺序.md#6-自对弈训练闭环>)
+树请求的是从本根出发的非空动作前缀，只含动作 ID。适配器返回的 82 个先验按 ID 排列，价值取末位执子方视角。实走或异常退出后释放本手回调，下一手重新编码。单盘可直接传入 `model_root_evaluator(model)`，多盘由 `SelfPlay` 合批建根并复用模型上下文。[模型适配器](../selfplay/README.md) · [调用次数测试](search_move_test.cpp) · [单盘与合批实走对照](../selfplay/selfplay_test.cpp)
 
 ## 自对弈预算与温度
 
@@ -63,7 +63,7 @@ SelfPlaySearchOptions options{.max_depth = max_search_depth, .budget_mode = Sear
 auto result = search_and_play(selfplay, evaluate, options, rng);
 ```
 
-固定模式默认每手 400 次，可用 `fixed_budget` 指定正预算。混合模式在每个真实根独立抽一次，快搜 100 次的概率为 80%，慢搜 400 次的概率为 20%。每手 `result->move.visits` 的次数之和等于 `result->budget`。成功实走时才提交随机数状态。
+固定模式默认每手 400 次，可用 `fixed_budget` 指定正预算。混合模式在每个真实根独立抽一次，`fast_budget=100`、`slow_budget=400`、`slow_probability=0.2`。引擎与单盘入口共用 `draw_search_limits` 和 `finish_search_move`。每手 `result->move.visits` 的次数之和等于实际预算。成功实走时才提交本手的随机数状态。
 
 默认温度为 1，自对弈按原始访问次数采样。温度为 2 时，次数 1、4 对应权重比 1∶2。温度为零时取最大访问数，并列取较小动作编号。棋谱在三种情况下都保留次数 1、4。混合模式的训练窗口传入 `min_policy_visits = kSlowSearchBudget`，固定模式使用门槛 1。 [预算、温度与训练掩码测试](selfplay_search_test.cpp) · [训练窗口](../training_window/README.md)
 

@@ -18,11 +18,21 @@ mini_batch_size = 2
 unroll = 2
 min_policy_visits = 1
 
+[selfplay]
+max_depth = 3
+parallel_games = 2
+fixed_budget = 4
+max_moves = 6
+use_kv_cache = true
+
 [pool]
 target_windows = 8
 min_train_windows = 4
 
 [run]
+mode = "train"
+games_per_round = 2
+train_steps_per_round = 2
 steps = 100
 save_interval = 60
 page_size = 2

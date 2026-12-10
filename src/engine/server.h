@@ -9,6 +9,7 @@ namespace xiaqi::engine {
 /// queued 在输入线程接收命令后调用。观察者自行同步，不写协议 stdout。
 struct ServerObserver {
     std::function<void(int64_t, const MuZeroModel&)> before_update;
+    std::function<void(int64_t)> before_inference;  ///< 已开始处理下一批时同步观察本任务已完局数。
     std::function<void(const std::string&)> queued;
 };
 

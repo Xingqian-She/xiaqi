@@ -31,9 +31,17 @@ Attention::Attention(int width, int heads)
 
 torch::Tensor Attention::forward(const torch::Tensor& query, const torch::Tensor& source,
                                  const RotaryAngles& query_angles, const RotaryAngles& key_angles, bool causal) {
-    auto q = normalized_rotary_heads(q_->forward(query), heads_, query_angles);
-    auto k = normalized_rotary_heads(k_->forward(source), heads_, key_angles);
-    auto values = at::scaled_dot_product_attention(q, k, split_heads(v_->forward(source), heads_), {}, 0., causal);
+    return attend(query, query_angles, project_kv(source, key_angles), causal);
+}
+
+AttentionKV Attention::project_kv(const torch::Tensor& source, const RotaryAngles& angles) {
+    return {normalized_rotary_heads(k_->forward(source), heads_, angles), split_heads(v_->forward(source), heads_)};
+}
+
+torch::Tensor Attention::attend(const torch::Tensor& query, const RotaryAngles& angles, const AttentionKV& kv,
+                                bool causal, const std::optional<torch::Tensor>& visible) {
+    auto q = normalized_rotary_heads(q_->forward(query), heads_, angles);
+    auto values = at::scaled_dot_product_attention(q, kv.k, kv.v, visible, 0., causal);
     return out_->forward(values.transpose(1, 2).flatten(2));
 }
 
@@ -65,8 +73,29 @@ torch::Tensor TransformerLayer::forward(torch::Tensor x, const RotaryAngles& sel
         x = x + cross_scale_ * cross_->forward(rms(x) * cross_norm_, source.memory,
                                                source.query_angles, source.key_angles, false);
     }
-    normalized = rms(x) * ffn_norm_;
+    return feed_forward(x);
+}
+
+torch::Tensor TransformerLayer::feed_forward(torch::Tensor x) {
+    auto normalized = rms(x) * ffn_norm_;
     return x + ffn_scale_ * down_->forward(torch::silu(gate_->forward(normalized)) * up_->forward(normalized));
+}
+
+torch::Tensor TransformerLayer::root_kv(const torch::Tensor& memory, const RotaryAngles& board) {
+    auto kv = cross_->project_kv(memory, board);
+    return torch::stack({kv.k,kv.v},1);
+}
+
+torch::Tensor TransformerLayer::incremental(torch::Tensor x, const RotaryAngles& self_angles, const RotaryAngles& spatial,
+                                            const torch::Tensor& cross, torch::Tensor window, const torch::Tensor& rows,
+                                            const torch::Tensor& depths, const torch::Tensor& visible) {
+    auto normalized = rms(x) * self_norm_;
+    auto kv = self_->project_kv(normalized,self_angles);
+    window.index_put_({rows,depths}, torch::stack({kv.k.squeeze(2),kv.v.squeeze(2)},1));
+    AttentionKV history{window.select(2,0).transpose(1,2), window.select(2,1).transpose(1,2)};
+    x = x + self_scale_ * self_->attend(normalized,self_angles,history,false,visible);
+    x = x + cross_scale_ * cross_->attend(rms(x) * cross_norm_,spatial,{cross.select(1,0),cross.select(1,1)},false);
+    return feed_forward(x);
 }
 
 }  // namespace xiaqi

@@ -23,3 +23,9 @@ xiaqi::TrainMetrics first_update() {
 一整批共享一次梯度清除、全局裁剪和 AdamW 更新。策略 Q/K 矩阵参与衰减，`policy.gain_raw` 为零衰减标量。同一整批缺少某头的监督时，该头的所有专属参数保留未定义梯度，参数值、步数及两阶矩一起暂停。训练器在完整步之间管理设备上的优化器、具名 CPU 暂存或磁盘恢复点。`stage_optimizer_cpu()` 后可借用同一模型推理，下次训练自动接回。[参数分组与迁移](adamw_state.cpp) · [整批和分块对照](trainer_test.cpp) · [衰减和裁剪手算](adamw_state_test.cpp) · [检查点与加载模式](../checkpoint/README.md)
 
 用 CTest 标签 `training` 检查 CPU 更新与故障恢复。标签 `step4_cuda` 需要真实 GPU，运行同批续训比较并核对模型、梯度和 AdamW 矩所在设备。[CPU 恢复用例](trainer_checkpoint_test.cpp) · [CUDA 用例](training_cuda_test.cpp)
+
+## Linear Warmup 与策略门槛
+
+首训每个达标轮更新 6 次，预热取前 5 个达标轮，共 **30 次优化器更新**。每步 4096 个窗口分 128 个 mini-batch，预热共采样 122,880 个窗口。准备采棋、池未就绪和梯度累积期间均保留原步数。令 `t = model_step + 1`，AdamW 在更新前使用 `base_lr × min(t / warmup_steps, 1)`。第 1、15、30 步分别约为 `6.667e-6`、`1e-4`、`2e-4`，此后保持 `2e-4`。配置缺省或显式设为 0 时始终用组内原学习率。指标中的 `learning_rate` 记录本步实际使用的首组学习率。[学习率函数](../checkpoint/checkpoint.h) · [更新及恢复测试](trainer_checkpoint_test.cpp)
+
+混合 100/400 预算下，经验池仍以所有落子前的起点计数。仅访问数之和达到 400 的位置监督策略头。整批有标签时，每个有策略标签的分块使用整批策略计数作分母。某分块没有标签时直接跳过该项。整批均无标签时策略 Q、K 和增益梯度保持 undefined，参数、衰减、AdamW 参数步和两阶矩全部暂停，有监督的胜负、分差及共享参数继续更新。下一次策略标签出现时，参数从自身的 AdamW 步数接续，学习率按当前全局更新取值。[无策略块与全快搜计分批](trainer_test.cpp) · [从真实棋谱逐项核对标签](../../xiaqi/collection_test.py)

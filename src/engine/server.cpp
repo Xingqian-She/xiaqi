@@ -39,9 +39,9 @@ public:
     }
 
     // 空对象表示开始下一步，null 表示命令管道已断开。
-    Json take(bool training) {
+    Json take(bool active) {
         std::unique_lock lock(mutex_);
-        changed_.wait(lock, [&] { return closed_ || !queue_.empty() || training; });
+        changed_.wait(lock, [&] { return closed_ || !queue_.empty() || active; });
         if (queue_.empty()) return closed_ ? Json(nullptr) : Json::object();
         Json next = std::move(queue_.front());
         queue_.pop_front();
@@ -50,7 +50,7 @@ public:
 
     void finished(const std::string& name) {
         std::lock_guard lock(mutex_);
-        if (name == "train") training_ = false;
+        if (name == "train" || name == "selfplay") active_ = false;
         if (name == "save_and_quit") quitting_ = false;
     }
 private:
@@ -67,12 +67,12 @@ private:
                 std::lock_guard lock(mutex_);
                 bool control = name == "status" || name == "save" || name == "save_and_quit" ||
                                name == "list_games" || name == "watch";
-                if (quitting_ || (training_ && !control)) {
+                if (quitting_ || (active_ && !control)) {
                     send(id, failure("busy", "an engine task is active"));
                     return;
                 }
                 queue_.push_back(std::move(request));
-                if (name == "train") training_ = true;
+                if (name == "train" || name == "selfplay") active_ = true;
                 if (name == "save_and_quit") quitting_ = true;
             }
             if (observer_.queued) observer_.queued(name);
@@ -115,13 +115,14 @@ private:
     std::condition_variable changed_;
     std::deque<Json> queue_;
     std::unordered_set<std::string> ids_;
-    bool training_ = false, quitting_ = false, closed_ = false;
+    bool active_ = false, quitting_ = false, closed_ = false;
     int stop_fd_;
     std::thread reader_;
 };
 
-struct TrainJob {
+struct Job {
     Json id;
+    std::string name;
     int64_t requested = 0, completed = 0;
 };
 
@@ -139,11 +140,12 @@ Json engine_error(const std::exception& e, const Session& session) {
 
 int serve(Session& session, const ServerObserver& observer) {
     Channel channel(observer);
-    std::optional<TrainJob> job;
-    auto finish_train = [&](Json reply, bool include_pool = false) {
-        reply["result"] = {{"completed_steps", job->completed}, {"model_step", session.step()}};
+    std::optional<Job> job;
+    auto finish = [&](Json reply, bool include_pool = false) {
+        if (job->name == "selfplay") reply["result"] = session.end_selfplay();
+        else reply["result"] = {{"completed_steps", job->completed}, {"model_step", session.step()}};
         if (include_pool) reply["result"]["pool"] = pool_fields(session.pool_status());
-        channel.finished("train");
+        channel.finished(job->name);
         channel.send(job->id, std::move(reply));
         job.reset();
     };
@@ -152,15 +154,22 @@ int serve(Session& session, const ServerObserver& observer) {
         if (request.is_null()) return 1;
         if (request.empty()) {
             try {
-                if (observer.before_update) observer.before_update(session.step() + 1, session.model());
-                auto metrics = session.update();
-                ++job->completed;
-                auto event = metric_fields(metrics);
-                event["event"] = "train_metrics";
-                channel.send(job->id, std::move(event));
-                if (job->completed == job->requested) finish_train({{"ok", true}});
+                if (job->name == "train") {
+                    if (observer.before_update) observer.before_update(session.step() + 1, session.model());
+                    auto event = metric_fields(session.update());
+                    ++job->completed;
+                    event["event"] = "train_metrics";
+                    channel.send(job->id,std::move(event));
+                } else {
+                    if (observer.before_inference) observer.before_inference(job->completed);
+                    session.advance_selfplay([&](const FinishedGame& game) {
+                        channel.send(job->id,finished_fields(game));
+                        ++job->completed;
+                    });
+                }
+                if (job->completed == job->requested) finish({{"ok", true}});
             } catch (const std::exception& e) {
-                finish_train(engine_error(e, session));
+                finish(engine_error(e, session));
             }
             continue;
         }
@@ -168,20 +177,27 @@ int serve(Session& session, const ServerObserver& observer) {
         const auto& id = request.at("request_id");
         try {
             if (name == "train") {
-                job = TrainJob{id};
+                job = Job{id,name};
                 job->requested = field<int64_t>(request, "steps");
                 if (job->requested < 1) throw std::invalid_argument("steps must be positive");
-                if (!session.can_train()) finish_train({{"ok", true}}, true);
+                if (!session.can_train()) finish({{"ok", true}}, true);
+                continue;
+            }
+            if (name == "selfplay") {
+                job = Job{id,name};
+                int games = field<int>(request,"games");
+                session.begin_selfplay(games);
+                job->requested = games;
                 continue;
             }
             if (name == "save_and_quit" && job)
-                finish_train(failure("interrupted", "训练因退出请求提前结束"));
-            auto result = session.command(name, request, job ? Json("train") : Json(nullptr));
+                finish(failure("interrupted", "任务因退出请求提前结束"));
+            auto result = session.command(name, request, job ? Json(job->name) : Json(nullptr));
             channel.send(id, {{"ok", true}, {"result", std::move(result)}});
             if (name == "save_and_quit") return 0;
         } catch (const std::exception& e) {
             auto error = engine_error(e, session);
-            if (name == "train") finish_train(std::move(error));
+            if (name == "train" || name == "selfplay") finish(std::move(error));
             else {
                 channel.finished(name);
                 channel.send(id, std::move(error));

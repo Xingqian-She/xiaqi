@@ -1,4 +1,5 @@
 #include "engine/session.h"
+#include <ATen/DeviceAccelerator.h>
 #include <iomanip>
 #include <sstream>
 
@@ -7,7 +8,7 @@ namespace fs = std::filesystem;
 
 Session::Session(fs::path root, const Settings& settings)
     : root_(fs::canonical(root)), settings_(settings),
-      trainer_(settings.model, settings.device, settings.optimizer), rng_(settings.seed) {}
+      trainer_(settings.model, settings.device, settings.optimizer), rng_(settings.seed), selfplay_seeds_(settings.selfplay_seed) {}
 
 ReplayBufferStatus Session::pool_status() const {
     return pool_ ? pool_->status() : ReplayBufferStatus{};
@@ -25,6 +26,35 @@ TrainMetrics Session::update() {
     auto metrics = trainer_.sample_and_train(*pool_, rng_, settings_.training);
     current_.reset();
     return metrics;
+}
+
+void Session::begin_selfplay(int games) {
+    if (games < 1) throw std::invalid_argument("games must be positive");
+    trainer_.stage_optimizer_cpu();
+    auto& model = trainer_.model();
+    if (model.device().is_cuda()) at::accelerator::resetPeakStats(model.device().index());
+    collection_ = std::make_unique<SelfPlay>(model,settings_.selfplay,games,step(),next_local_id_,selfplay_seeds_);
+    next_local_id_ += games;
+}
+
+void Session::advance_selfplay(const OnFinishedGame& on_game) { collection_->advance(on_game); }
+
+Json Session::end_selfplay() {
+    Json result{{"completed_games",0},{"model_step",step()}};
+    if (!collection_) return result;
+    result["completed_games"] = collection_->completed();
+    result["simulations"] = collection_->simulations();
+    result["prepared_roots"] = collection_->prepared_roots();
+    result["cache_bytes"] = collection_->cache_bytes();
+    collection_.reset();
+    auto device = trainer_.model().device();
+    if (device.is_cuda()) {
+        auto stats = at::accelerator::getDeviceStats(device.index());
+        result["peak_allocated_bytes"] = stats.allocated_bytes[0].peak;
+        result["peak_reserved_bytes"] = stats.reserved_bytes[0].peak;
+        result["allocated_after_release"] = stats.allocated_bytes[0].current;
+    }
+    return result;
 }
 
 fs::path Session::save_path() const {
@@ -82,9 +112,18 @@ Json Session::unload_optimizer(const Json& args) {
 }
 
 Json Session::command(const std::string& name, const Json& args, const Json& task) {
-    if (name == "status") return {{"task", task}, {"model_step", step()}, {"pool", pool_fields(pool_status())},
+    if (name == "status") {
+        constexpr std::array locations{"fresh","device","cpu","disk","weights_only","failed_update"};
+        return {{"task", task}, {"model_step", step()}, {"pool", pool_fields(pool_status())},
+                                  {"optimizer_location",locations.at(static_cast<size_t>(trainer_.optimizer_location()))},
+                                  {"pool_allocated",pool_.has_value()},{"min_policy_visits",settings_.training.min_policy_visits},
                                   {"last_checkpoint", last_checkpoint()}, {"last_save_error", last_save_error_}};
-    if (name == "list_games") return {{"local_game_ids", Json::array()}};
+    }
+    if (name == "list_games") {
+        auto ids = Json::array();
+        if (collection_) for (auto id : collection_->active_ids()) ids.push_back("g"+std::to_string(id));
+        return {{"local_game_ids",std::move(ids)}};
+    }
     if (name == "add_games") {
         if (!pool_) pool_.emplace(settings_.pool);
         return import_games(*pool_, args.at("games"));

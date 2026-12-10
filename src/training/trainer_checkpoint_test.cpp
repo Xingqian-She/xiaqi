@@ -11,6 +11,27 @@ TEST_CASE("on CPU four recovery paths produce the same next AdamW update") {
     check_recovery_paths(torch::kCPU);
 }
 
+TEST_CASE("linear warmup resumes from completed updates and constant rate files retain their schedule") {
+    test_checkpoint::Directory directory;
+    AdamWSettings options{.warmup_steps=30};
+    auto baseline = fresh(torch::kCPU,41,options), reader = fresh();
+    auto batch = example_batch();
+    for (int t = 1; t <= 31; ++t) {
+        const double expected = options.lr * (std::min(t,30) / 30.);
+        auto metrics = baseline.train_step(batch,2);
+        CHECK(metrics.learning_rate == expected);
+        if (t == 15) reader.load_checkpoint(baseline.save_checkpoint(directory.path / "ramp.pt").path);
+        if (t > 15) same_metrics(metrics,reader.train_step(batch,2));
+        auto history = baseline.optimizer_snapshot();
+        for (const auto& group : history.groups) CHECK(group.actual_lr == expected);
+    }
+    same_progress(baseline,reader);
+    auto legacy = fresh(torch::kCPU,42,{.lr=.001});
+    legacy.train_step(batch,2);
+    reader.load_checkpoint(legacy.save_checkpoint(directory.path / "constant.pt").path);
+    CHECK(reader.train_step(batch,2).learning_rate == .001);
+}
+
 TEST_CASE("a fresh step zero and an inference-only step zero have distinct training rights") {
     test_checkpoint::Directory directory;
     auto path = directory.path / "zero.pt";

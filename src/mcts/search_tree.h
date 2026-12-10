@@ -36,6 +36,11 @@ struct SearchEdgeStats {
 /// 一次叶评估请求。持有从本手根出发的完整动作前缀，拷贝可跨队列共享只读内容。
 using LeafRequest = std::shared_ptr<const std::vector<ActionId>>;
 
+struct LeafNodes {
+    std::vector<int64_t> ancestors;  ///< ROOT (0) 至父节点，每层一个已回填的树内编号。
+    int64_t child;                   ///< 本次成功回填时分配的编号，仅在本手内有效。
+};
+
 /// 一手棋的 CPU 搜索树。每树至多一个在途请求，同一实例的读写由调用方串行组织。
 class SearchTree {
 public:
@@ -49,6 +54,10 @@ public:
     /// 从根按 PUCT 选路。遇到已评估的深度上限节点时直接回传并继续，预算完成时返回空指针。
     /// 否则返回一个新请求，等待 complete_leaf。有请求待回填时再次调用抛 std::logic_error。
     LeafRequest next_leaf();
+
+    /// 取得当前请求的节点路径副本供合批评估使用，错树或过期请求抛 logic_error。
+    LeafNodes pending_nodes(const LeafRequest& request) const;
+    int budget() const { return limits_.budget; }
 
     /// 将本树当前请求及其预测回填一次，建立叶节点并逐层翻转价值、更新路径边的 N 和 Q。
     /// 错树、过期或空请求抛 std::logic_error。无效预测抛 std::invalid_argument，可用原请求重试。

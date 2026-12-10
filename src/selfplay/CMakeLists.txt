@@ -1,0 +1,8 @@
+add_library(selfplay selfplay.cpp)
+target_link_libraries(selfplay PUBLIC model search_move)
+
+if(BUILD_TESTING)
+    add_executable(selfplay_test selfplay_test.cpp)
+    target_link_libraries(selfplay_test PRIVATE selfplay training Catch2::Catch2WithMain)
+    catch_discover_tests(selfplay_test TEST_PREFIX "step6." PROPERTIES LABELS step6 ENVIRONMENT "OMP_NUM_THREADS=1")
+endif()

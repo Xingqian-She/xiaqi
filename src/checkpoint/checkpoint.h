@@ -10,13 +10,17 @@ namespace xiaqi {
 struct AdamWSettings {
     double lr = 2e-4, beta1 = .9, beta2 = .999, eps = 1e-8, weight_decay = .001;
     bool amsgrad = false;
+    int64_t warmup_steps = 0;  ///< lr 为目标值。零表示恒定学习率。
     void validate() const;
+    /// 第 t 次完整更新的实际学习率；t 从 1 起算。非法步数抛 invalid_argument。
+    double learning_rate(int64_t t) const;
     bool operator==(const AdamWSettings&) const = default;
 };
 
 struct AdamWGroup {
     AdamWSettings options;
     std::vector<std::string> names;
+    double actual_lr = options.lr;  ///< 最近更新使用的组学习率，第零步为配置值。
     bool operator==(const AdamWGroup&) const = default;
 };
 

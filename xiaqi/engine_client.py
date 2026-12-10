@@ -22,11 +22,13 @@ class EngineClient:
         self._trace = trace
         self._sequence = 0
         self._pending: dict[str, asyncio.Future] = {}
+        self._events: dict[str, Callable[[Message], None]] = {}
         self._failure: Exception | None = None
         self._reader = asyncio.create_task(self._read_output())
 
-    async def request(self, command: str, **arguments: Any) -> Message:
-        """发送一条命令并返回含 ok 的完整回执，包括业务失败；断管或协议损坏抛异常。"""
+    async def request(self, command: str, *, on_event: Callable[[Message], None] | None = None,
+                      **arguments: Any) -> Message:
+        """返回本请求的最终回执。在同一事件循环按序同步交付中间事件，断管或协议错误抛异常。"""
         if self._failure:
             raise self._failure
         self._sequence += 1
@@ -36,12 +38,15 @@ class EngineClient:
         self._trace("send", message)
         future = asyncio.get_running_loop().create_future()
         self._pending[key] = future
+        if on_event:
+            self._events[key] = on_event
         try:
             self._process.stdin.write(line)
             await self._process.stdin.drain()
             return await future
         finally:
             self._pending.pop(key, None)
+            self._events.pop(key, None)
             if future.done() and not future.cancelled():
                 future.exception()
 
@@ -51,7 +56,11 @@ class EngineClient:
         if future is None or future.done():
             raise ValueError(f"意外的引擎请求 ID：{message}")
         self._trace("receive", message)
-        if "event" not in message:
+        if "event" in message:
+            callback = self._events.get(message["request_id"])
+            if callback:
+                callback(message)
+        else:
             if type(message.get("ok")) is not bool:
                 raise ValueError(f"引擎回执缺少 ok：{message}")
             future.set_result(message)

@@ -31,7 +31,7 @@ std::unique_ptr<torch::optim::AdamW> restore_adamw(MuZeroModel& model, const Ada
     for (const auto& g : snapshot.groups) {
         std::vector<torch::Tensor> members;
         for (const auto& name : g.names) members.push_back(parameters[name]);
-        auto options = std::make_unique<torch::optim::AdamWOptions>(g.options.lr);
+        auto options = std::make_unique<torch::optim::AdamWOptions>(g.actual_lr);
         options->betas({g.options.beta1, g.options.beta2}).weight_decay(g.options.weight_decay)
                .eps(g.options.eps).amsgrad(g.options.amsgrad);
         groups.emplace_back(std::move(members), std::move(options));
@@ -49,7 +49,10 @@ std::unique_ptr<torch::optim::AdamW> restore_adamw(MuZeroModel& model, const Ada
     return optimizer;
 }
 
-AdamWSnapshot snapshot_adamw(const MuZeroModel& model, const torch::optim::AdamW& optimizer) {
+AdamWSnapshot snapshot_adamw(const MuZeroModel& model, const torch::optim::AdamW& optimizer,
+                             std::span<const AdamWSettings> schedules) {
+    if (!schedules.empty() && schedules.size() != optimizer.param_groups().size())
+        throw std::invalid_argument("expected one learning rate schedule per optimizer group");
     std::unordered_map<void*, std::string> names;
     for (const auto& p : model.named_parameters()) names.emplace(p.value().unsafeGetTensorImpl(), p.key());
     AdamWSnapshot result;
@@ -57,6 +60,11 @@ AdamWSnapshot snapshot_adamw(const MuZeroModel& model, const torch::optim::AdamW
         const auto& o = static_cast<const torch::optim::AdamWOptions&>(g.options());
         auto [beta1, beta2] = o.betas();
         AdamWGroup group{{o.lr(), beta1, beta2, o.eps(), o.weight_decay(), o.amsgrad()}, {}};
+        if (!schedules.empty()) {
+            const auto& schedule = schedules[result.groups.size()];
+            group.options.lr = schedule.lr;
+            group.options.warmup_steps = schedule.warmup_steps;
+        }
         for (const auto& p : g.params()) {
             auto key = p.unsafeGetTensorImpl();
             const auto& name = names.at(key);

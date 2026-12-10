@@ -67,7 +67,7 @@ def foreground(args, env):
         proc.stdout.close()
 
 
-class RunTest(unittest.TestCase):
+class ExperimentCase(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -99,6 +99,8 @@ class RunTest(unittest.TestCase):
         runs = [list(group) for _, group in groupby(records, key=lambda r: r["run_id"])]
         return runs[-1]
 
+
+class RunTest(ExperimentCase):
     def test_terminal_interrupt_at_123_and_reopen_at_124(self):
         self.create()
         ids = self.seed(TWO_PASSES, TWO_PASSES)

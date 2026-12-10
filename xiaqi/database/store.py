@@ -75,6 +75,11 @@ class GameStore:
             yield rows
             before = rows[-1]["game_id"]
 
+    def latest_game_id(self) -> int:
+        """在实验写锁内读取最近已提交的主键，空库返回零。"""
+        with self._connection.cursor(row_factory=dict_row) as cursor:
+            return cursor.execute("SELECT coalesce(max(game_id), 0) AS latest FROM games").fetchone()["latest"]
+
 
 @contextmanager
 def open_database(experiment: LockedExperiment, *, create: bool = False) -> Iterator[GameStore]:

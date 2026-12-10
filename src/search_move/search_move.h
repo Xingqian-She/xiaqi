@@ -39,11 +39,25 @@ inline constexpr int kSlowSearchBudget = 400;
 enum class SearchBudgetMode { Fixed, Mixed };
 
 struct SelfPlaySearchOptions {
-    int max_depth = 0;   ///< 须指定正深度，首次模型联调传入训练展开步数 K。
+    int max_depth = 0;   ///< 独立于训练展开 K 的正搜索深度。
     SearchBudgetMode budget_mode = SearchBudgetMode::Fixed;
     int fixed_budget = kSlowSearchBudget;  ///< 固定模式使用的正预算。
     double temperature = 1;  ///< 有限且非负。正温度按 N^(1/τ) 采样，零温度取最大访问数。
+    int fast_budget = kFastSearchBudget, slow_budget = kSlowSearchBudget;
+    double slow_probability = .2;
+    void validate() const;
+    /// 可为一手预留的最大模拟数。固定模式取 fixed_budget，混合模式取 slow_budget。
+    int maximum_budget() const;
+    /// 从预算推导策略标签门槛。固定模式取 1，混合模式取 slow_budget。
+    int64_t policy_visit_threshold() const;
 };
+
+/// 每个非终局真实根调用一次。先校验再抽预算，调用方持有本手的临时 RNG。
+SearchLimits draw_search_limits(const SelfPlaySearchOptions& options, std::mt19937_64& move_rng);
+
+/// 搜满预算后保存非零访问数并实走一手，成功时才推进 env 和 rng。
+/// tree 须属于当前 env，未完成的预算或不能实走的结果抛 logic_error。
+SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double temperature, std::mt19937_64& rng);
 
 /// 自对弈每个真实根确定一次预算。混合模式按 80% 快搜、20% 慢搜独立抽取。
 /// 仅对有访问的合法边选着，move 中保存原始次数。零温度并列取较小 ActionId。

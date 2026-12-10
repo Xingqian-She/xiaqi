@@ -1,6 +1,6 @@
 # xiaqi
 
-9×9 围棋 Transformer MuZero 项目。当前可用 Python 启动只训练实验，向 PostgreSQL 提交棋谱，通过常驻 C++/LibTorch 引擎训练、保存和续训。引擎管理在线模型、优化器和经验池。后续步骤接入自对弈、同机交替运行和浏览器观战。
+9×9 围棋 Transformer MuZero 项目。Python 调度同机自对弈、逐盘提交 PostgreSQL、导入经验池和训练。常驻 C++/LibTorch 引擎在同一在线模型上合批搜索与更新，支持只采集、只训练和混合运行。正式首训配置使用分支 KV Cache 和 30 次优化器更新的线性预热。[自对弈入口](src/selfplay/README.md) · [训练与预热](src/training/README.md) · [首训配置](xiaqi/configs/first_train.toml)
 
 ## 构建和测试
 
@@ -15,7 +15,7 @@ docker compose run --rm -T dev ctest --test-dir build --output-on-failure
 
 Docker Hub 连接超时时，可将第一行换成 `docker compose build --build-arg PYTORCH_REGISTRY=ghcr.io dev`，从 PyTorch 官方 GHCR 获取相同版本。
 
-CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`game_replay`、`training_window`、`replay_buffer`、`mcts`、`search_move`、`model`、`training`、`checkpoint`、`step4_cuda`、`step5` 或 `libtorch`。完整验收包含真实 CUDA 更新与恢复、PostgreSQL 棋谱回填和前台 Ctrl+C 续训。[围棋环境](src/go_env/README.md) · [LibTorch 验证](tests/libtorch/README.md) · [只训练验收](xiaqi/run_test.py)
+CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`game_replay`、`training_window`、`replay_buffer`、`mcts`、`search_move`、`model`、`training`、`checkpoint`、`step4_cuda`、`step5`、`step6`、`step7` 或 `libtorch`。第 6 步覆盖真实对局、PostgreSQL 和中断恢复，第 7 步逐项比较 CPU/CUDA 的完整前缀和增量前向。[闭环验收](xiaqi/collection_test.py) · [分支与掩码对照](src/model/search_inference_test.cpp)
 
 核对训练数据可先读[四手棋的策略、胜负与分差标签](src/training_window/README.md)，再读[经验池的八对称采样与逐行复核](src/replay_buffer/README.md)。
 
@@ -24,6 +24,17 @@ CTest 可用 `-L` 单独运行 `go_env`、`go_observation`、`game_record`、`ga
 ## 只训练与续训
 
 在开发容器的 `/workspace` 运行 `python -m xiaqi new demo --config xiaqi/configs/small.toml` 可新建 CPU 小模型、第 0 步检查点和实验专用 PostgreSQL 库。提交已知棋谱后，`python -m xiaqi resume demo --steps 3` 会从原库回填并新增 3 个更新。第一次前台 Ctrl+C 会完成当前步并保存。配置、正式检查点、数据库和 `events.jsonl` 均保存在 `runs/demo/`。[可复制的双停棋谱与启动示例](xiaqi/README.md) · [C++ 子进程命令](src/engine/README.md) · [第 5 步验收](<MuZero 相关文档/施工顺序.md#5-子进程协议和续训>)
+
+## 自对弈与混合运行
+
+在开发容器中可用小模型从空库跑通两轮，再用最后保存的权重采棋。
+
+```sh
+OMP_NUM_THREADS=1 python -m xiaqi new loop-demo --config xiaqi/configs/small.toml --mode mixed --steps 3
+OMP_NUM_THREADS=1 python -m xiaqi resume loop-demo --mode collect --games 4
+```
+
+首训模板默认按轮混合运行，每轮采 160 盘，池达标后最多更新 6 步。`--steps` 表示本次新增的完整更新数。`--games` 表示只采集模式本次总局数。[模式与计时复现](xiaqi/README.md#采集与混合运行) · [按盘复用的分支缓存](src/model/README.md#分支推理与槽位)
 
 ## 开发文档
 

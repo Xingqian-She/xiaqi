@@ -38,6 +38,8 @@ Settings read_settings(const Json& config) {
     const auto& engine = config.at("engine");
     s.device = torch::Device(field<std::string>(engine, "device"));
     s.seed = field<int64_t>(engine, "seed");
+    s.selfplay_seed = s.seed;
+    option(engine, "selfplay_seed", s.selfplay_seed);
     const auto& m = config.at("model");
     option(m, "width", s.model.width);
     option(m, "heads", s.model.heads);
@@ -49,6 +51,7 @@ Settings read_settings(const Json& config) {
     option(m, "layer_scale", s.model.layer_scale);
     const auto& a = config.at("optimizer");
     option(a, "lr", s.optimizer.lr);
+    option(a, "warmup_steps", s.optimizer.warmup_steps);
     option(a, "beta1", s.optimizer.beta1);
     option(a, "beta2", s.optimizer.beta2);
     option(a, "eps", s.optimizer.eps);
@@ -58,7 +61,28 @@ Settings read_settings(const Json& config) {
     s.training.batch_size = field<int64_t>(t, "batch_size");
     s.training.mini_batch_size = field<int64_t>(t, "mini_batch_size");
     s.training.unroll = field<int>(t, "unroll");
-    s.training.min_policy_visits = field<int64_t>(t, "min_policy_visits");
+    if (config.contains("selfplay")) {
+        const auto& p = config.at("selfplay");
+        if (!p.is_object()) throw std::invalid_argument("expected selfplay object");
+        auto& search = s.selfplay.search;
+        auto mode = p.value("budget_mode",std::string("fixed"));
+        if (mode == "mixed") search.budget_mode = SearchBudgetMode::Mixed;
+        else if (mode != "fixed") throw std::invalid_argument("unknown budget_mode: "+mode);
+        option(p,"max_depth",search.max_depth);
+        option(p,"temperature",search.temperature);
+        option(p,"fixed_budget",search.fixed_budget);
+        option(p,"fast_budget",search.fast_budget);
+        option(p,"slow_budget",search.slow_budget);
+        option(p,"slow_probability",search.slow_probability);
+        option(p,"parallel_games",s.selfplay.parallel_games);
+        option(p,"use_kv_cache",s.selfplay.use_kv_cache);
+        option(p,"max_moves",s.selfplay.rules.max_moves);
+        option(p,"komi",s.selfplay.rules.komi);
+        s.selfplay.validate();
+        s.training.min_policy_visits = search.policy_visit_threshold();
+        if (t.contains("min_policy_visits") && field<int64_t>(t,"min_policy_visits") != s.training.min_policy_visits)
+            throw std::invalid_argument("min_policy_visits conflicts with selfplay budget_mode");
+    } else s.training.min_policy_visits = field<int64_t>(t, "min_policy_visits");
     s.pool = {field<int64_t>(config.at("pool"), "target_windows"),
               field<int64_t>(config.at("pool"), "min_train_windows")};
     s.model.validate();
@@ -84,10 +108,20 @@ Json metric_fields(const TrainMetrics& metrics) {
         for (auto value : h.by_depth) depths.push_back(loss_fields(value));
         heads[names[i]] = {{"full", loss_fields(h.full)}, {"by_depth", std::move(depths)}};
     }
-    Json result{{"model_step", metrics.model_step}, {"total_loss", metrics.total_loss},
+    Json result{{"model_step", metrics.model_step}, {"learning_rate", metrics.learning_rate}, {"total_loss", metrics.total_loss},
                 {"heads", std::move(heads)}, {"gradient_norm", metrics.gradient_norm}, {"clipped", metrics.clipped}};
     if (metrics.score_mae_points) result["score_mae_points"] = *metrics.score_mae_points;
     return result;
+}
+
+Json finished_fields(const FinishedGame& finished) {
+    const auto& g = finished.record;
+    return {{"event","game_finished"},{"local_game_id","g"+std::to_string(finished.local_id)},
+            {"fast_moves",finished.fast_moves},{"slow_moves",finished.slow_moves},
+            {"game",{{"board_size",g.board_size},{"komi",g.rules.komi},{"max_moves",g.rules.max_moves},
+                     {"model_step",g.model_step},{"ko_rule",g.ko_rule},{"black_result",g.black_result},
+                     {"end_reason",g.end_reason == EndReason::TwoPasses ? "two_passes" : "move_limit"},
+                     {"move_count",g.move_count},{"record_text",g.record_text}}}};
 }
 
 Json import_games(ReplayBuffer& pool, const Json& games) {

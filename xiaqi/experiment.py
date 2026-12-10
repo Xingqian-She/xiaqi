@@ -60,6 +60,9 @@ class RunConfig:
     steps: int
     save_interval: int
     page_size: int
+    mode: str = "train"
+    games_per_round: int = 160
+    train_steps_per_round: int = 6
 
 
 def read_config(root: Path, *, new: bool, source: Path | None = None) -> RunConfig:
@@ -79,7 +82,12 @@ def read_config(root: Path, *, new: bool, source: Path | None = None) -> RunConf
         for section in ("engine", "pool", "training", "model", "optimizer"):
             if not isinstance(document[section], dict):
                 raise ValueError(f"缺少配置段 {section}")
-        config = RunConfig(document, *values)
+        mode = run.get("mode", "train")
+        games = run.get("games_per_round", 160)
+        updates = run.get("train_steps_per_round", 6)
+        if mode not in ("train", "mixed", "collect") or any(type(v) is not int or v <= 0 for v in (games, updates)):
+            raise ValueError("无效的运行模式或每轮局数、更新数")
+        config = RunConfig(document, *values, mode, games, updates)
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError(f"配置 {source} 无效：{exc}") from exc
     if install:

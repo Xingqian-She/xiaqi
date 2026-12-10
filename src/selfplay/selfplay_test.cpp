@@ -1,0 +1,179 @@
+#include "selfplay/selfplay.h"
+#include "checkpoint/test_directory.h"
+#include "game_replay/game_replay.h"
+#include "go_observation/root_observation.h"
+#include "model/test_config.h"
+#include "training/trainer.h"
+#include <catch2/catch_test_macros.hpp>
+#include <c10/core/InferenceMode.h>
+#include <algorithm>
+#include <set>
+
+namespace xiaqi {
+namespace {
+
+// CLS 与 ROOT 共线，普通点为零。真实策略头令 pass 排在第一位。
+void prefer_pass(MuZeroModel& model) {
+    torch::NoGradGuard guard;
+    for (auto& p : model.parameters()) p.zero_();
+    auto p = model.named_parameters();
+    p["encoder.cls"].fill_(1);
+    p["decoder.input.root"].fill_(1);
+    auto identity = torch::eye(model.config().width);
+    for (auto name : {"policy.q.weight", "policy.k.weight", "decoder.input.projection.weight",
+                      "value.first.weight", "score.first.weight"}) p[name].copy_(identity);
+    p["policy.gain_raw"].fill_(8);
+    p["value.second.weight"].fill_(.01);
+    p["score.second.weight"].fill_(.1);
+}
+
+TEST_CASE("serial model and batched selfplay yield replayable area-scored games across slot reuse") {
+    MuZeroModel model(test_model::small());
+    prefer_pass(model);
+    auto evaluate = model_root_evaluator(model);
+    SelfPlayOptions options;
+    options.parallel_games = 2;
+    options.search = {.max_depth=3, .fixed_budget=7, .temperature=0};
+    for (int max_moves : {1, 6}) {
+        options.rules.max_moves = max_moves;
+        GoEnv env(options.rules);
+        std::mt19937_64 rng(9);
+        std::vector<RecordedMove> expected;
+        while (auto move = search_and_play(env, evaluate, options.search, rng)) {
+            REQUIRE(move->move.action == kPass);
+            expected.push_back(move->move);
+        }
+        REQUIRE(env.result()->black_margin == -7);
+        REQUIRE(env.result()->reason == (max_moves == 1 ? EndReason::MoveLimit : EndReason::TwoPasses));
+        for (bool cached : {false, true}) {
+            options.use_kv_cache = cached;
+            std::mt19937_64 seeds(9);
+            SelfPlay task(model, options, 5, 12, 40, seeds);
+            std::set<uint64_t> ids;
+            while (task.completed() < 5) {
+                task.advance([&](FinishedGame game) {
+                    REQUIRE(ids.insert(game.local_id).second);
+                    CHECK(game.record.model_step == 12);
+                    CHECK(game.record.game_id == 0);
+                    CHECK(game.record.record_text == serialize_record_text(expected));
+                    game.record.game_id = game.local_id;
+                    auto replay = replay_game(game.record);
+                    CHECK(replay.result().reason == env.result()->reason);
+                    CHECK(replay.result().black_margin == -7);
+                    CHECK(replay.result().black_result == -1);
+                });
+            }
+            CHECK(ids == std::set<uint64_t>{40,41,42,43,44});
+            CHECK(task.active_ids().empty());
+            CHECK(task.prepared_roots() == 5 * env.move_count());
+            CHECK(task.simulations() == task.prepared_roots() * options.search.fixed_budget);
+        }
+    }
+}
+
+TEST_CASE("changing only the score prediction leaves branches priors visits and backed-up values identical") {
+    MuZeroModel model(test_model::small());
+    prefer_pass(model);
+    GoEnv env;
+    auto observation = root_observation(env);
+    auto search = [&] {
+        auto root = model_root_evaluator(model)(observation);
+        SearchTree tree(env.legal_actions(), root.prediction, {18, 3});
+        std::vector<std::vector<ActionId>> paths;
+        while (auto request = tree.next_leaf()) {
+            paths.push_back(*request);
+            tree.complete_leaf(request, root.evaluate_leaf(*request));
+        }
+        return std::pair(paths, tree.root_edges());
+    };
+    auto score = [&] {
+        c10::InferenceMode guard;
+        auto actions = torch::empty({1,0}, torch::kInt64);
+        return model.forward(observation.unsqueeze(0), actions, torch::zeros({1},torch::kInt64)).d.item<float>();
+    };
+    auto [paths, edges] = search();
+    REQUIRE(score() > 0);
+    {
+        torch::NoGradGuard guard;
+        model.named_parameters()["score.second.weight"].neg_();
+    }
+    REQUIRE(score() < 0);
+    auto [changed_paths, changed_edges] = search();
+    CHECK(changed_paths == paths);
+    REQUIRE(changed_edges.size() == edges.size());
+    for (size_t i = 0; i < edges.size(); ++i) {
+        CHECK(edges[i].prior == changed_edges[i].prior);
+        CHECK(edges[i].visits == changed_edges[i].visits);
+        CHECK(edges[i].mean_value == changed_edges[i].mean_value);
+    }
+}
+
+TEST_CASE("batched games draw the configured 100 or 400 visits independently at each real root") {
+    MuZeroModel model(test_model::small());
+    prefer_pass(model);
+    SelfPlayOptions options;
+    options.parallel_games = 3;
+    options.search = {.max_depth=1, .budget_mode=SearchBudgetMode::Mixed, .temperature=0};
+    std::mt19937_64 seeds(76), reference(76);
+    std::vector<std::array<int,2>> expected(12);
+    for (auto& game : expected) {
+        std::mt19937_64 rng(reference());
+        for (auto& budget : game) budget = std::bernoulli_distribution(.2)(rng) ? 400 : 100;
+    }
+    REQUIRE(std::ranges::any_of(expected, [](auto b) { return b[0] != b[1]; }));
+    SelfPlay task(model, options, expected.size(), 0, 1, seeds);
+    while (task.completed() < static_cast<int>(expected.size())) {
+        task.advance([&](FinishedGame game) {
+            auto moves = parse_record_text(game.record.record_text);
+            REQUIRE(moves.size() == 2);
+            const auto& budgets = expected.at(game.local_id-1);
+            for (size_t i = 0; i < moves.size(); ++i) {
+                int visits = 0;
+                for (auto v : moves[i].visits) visits += v.count;
+                CHECK(visits == budgets[i]);
+            }
+            CHECK(game.slow_moves == std::ranges::count(budgets, 400));
+            CHECK(game.fast_moves == 2-game.slow_moves);
+        });
+    }
+    CHECK(seeds == reference);
+}
+
+TEST_CASE("loading distinct weights at the same step invalidates old handles and matches new full prefixes") {
+    test_checkpoint::Directory dir;
+    torch::manual_seed(13);
+    Trainer trainer(test_model::small());
+    auto first = trainer.save_checkpoint(dir.path / "a.pt");
+    torch::manual_seed(14);
+    Trainer other(test_model::small());
+    auto second = other.save_checkpoint(dir.path / "b.pt");
+    REQUIRE(first.model_step == second.model_step);
+    GoEnv env;
+    auto obs = root_observation(env).unsqueeze(0);
+    std::array<int,1> slot{0}, action{kPass};
+    std::array<int64_t,1> parent{0};
+    InferenceRoot stale;
+    torch::Tensor old;
+    for (const auto& file : {first, second}) {
+        trainer.load_checkpoint(file.path, LoadMode::Weights);
+        c10::InferenceMode guard;
+        auto& model = trainer.model();
+        SearchInference arena(model, 9, 1, 4, 3, true);
+        auto roots = arena.prepare(slot, obs);
+        auto root = roots.handles.front();
+        auto branch = arena.evaluate(std::array{BranchInput{root, action, parent, 1}});
+        auto full = model.forward(obs, torch::full({1,1},kPass,torch::kInt64), torch::ones({1},torch::kInt64));
+        for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::d}) {
+            CHECK(torch::allclose(roots.predictions.*field,(full.*field).narrow(1,0,1),1e-4,1e-5));
+            CHECK(torch::allclose(branch.*field,(full.*field).narrow(1,1,1),1e-4,1e-5));
+        }
+        if (old.defined()) {
+            CHECK_FALSE(torch::allclose(old,full.logits));
+            CHECK_THROWS_AS(arena.release(stale),std::invalid_argument);
+        }
+        old = full.logits;
+        stale = root;
+    }
+}
+}  // namespace
+}  // namespace xiaqi

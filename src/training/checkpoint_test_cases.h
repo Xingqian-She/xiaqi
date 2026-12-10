@@ -24,7 +24,9 @@ inline void same_predictions(const ModelOutput& a, const ModelOutput& b) {
 inline void check_recovery_paths(torch::Device device) {
     test_checkpoint::Directory directory;
     auto scored = example_batch(), fast = example_batch(false);
-    auto baseline = fresh(device), staged = fresh(device), disk = fresh(device), resumed = fresh(device,19);
+    AdamWSettings options{.warmup_steps=30};
+    auto baseline = fresh(device,41,options), staged = fresh(device,41,options);
+    auto disk = fresh(device,41,options), resumed = fresh(device,19);
     for (auto* trainer : {&baseline,&staged,&disk}) {
         trainer->train_step(scored,2);
         trainer->train_step(fast,2);
@@ -53,6 +55,7 @@ inline void check_recovery_paths(torch::Device device) {
     same_predictions(expected,infer(resumed,scored));
     auto result = baseline.train_step(scored,2);
     REQUIRE(result.model_step == 3);
+    CHECK(result.learning_rate == options.learning_rate(3));
     for (auto* other : {&staged,&disk,&resumed}) {
         same_metrics(result,other->train_step(scored,2));
         same_progress(baseline,*other);

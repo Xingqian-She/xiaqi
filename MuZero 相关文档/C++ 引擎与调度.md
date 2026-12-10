@@ -13,7 +13,7 @@
 
 ## 实验目录与启动
 
-在开发容器内用 `python -m xiaqi new <实验名>` 或 `python -m xiaqi resume <实验名> [--checkpoint <本地路径>]` 启动只训练流程。`--steps N` 覆盖本次新增更新数。实验名定位 `runs/<实验名>/`，同一实验一次由一个调度器写入。Python 新建或打开这个目录，取得独占写权限后再选检查点和启动数据库。以名为 `go-9x9` 的实验为例。[可运行的小模型示例](../xiaqi/README.md)
+在开发容器内用 `python -m xiaqi new <实验名>` 或 `python -m xiaqi resume <实验名> [--checkpoint <本地路径>]` 启动。首训配置默认混合运行，小配置和旧实验默认只训练。两条命令均支持 `--mode collect|train|mixed`，只采集用 `--games N` 指定本次完局数，只训练或混合用 `--steps N` 指定本次新增完整更新数。实验名定位 `runs/<实验名>/`，Python 取得独占写权限后再选检查点和启动数据库。[可运行的小模型示例](../xiaqi/README.md)
 
 ```text
 runs/go-9x9/
