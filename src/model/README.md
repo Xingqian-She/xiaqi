@@ -1,6 +1,6 @@
-# MuZero 模型
+# 根记忆与前缀解码模型
 
-`MuZeroModel::encode` 将根执子方视角的 FP32 正奇数方盘 `[B,18,N,N]` 编成 `H_0[B,N²+1,D]`。`forward` 串起编码和完整前缀解码。对同一根评估多个前缀时，先调用一次 `prepare_root(H_0)`，再把返回的 `PreparedRoot`、动作和有效长度交给 `decode`。也可以直接传入 `H_0`，两种入口共用解码和读出。[公开契约](model.h) · [前向实现](model.cpp) · [架构与频率](<../../MuZero 相关文档/开发规划.md#模型架构>)
+`MuZeroModel::encode` 将根执子方视角的 FP32 正奇数方盘 `[B,18,N,N]` 编成 `H_0[B,N²+1,D]`。`forward` 串起编码和完整前缀解码。对同一根评估多个前缀时，先调用一次 `prepare_root(H_0)`，再把返回的 `PreparedRoot`、动作和有效长度交给 `decode`。也可以直接传入 `H_0`，两种入口共用解码和读出。[公开契约](model.h) · [前向实现](model.cpp) · [Encoder](encoder.cpp) · [模型架构与设计直觉](../../docs/模型架构.md)
 
 ```cpp
 #include "model/model.h"
@@ -17,9 +17,9 @@ xiaqi::ModelOutput predict_root(const xiaqi::GoEnv& game, xiaqi::MuZeroModel& mo
 }
 ```
 
-Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，pass 读取 CLS（索引 0），两者共用无 bias 的动作投影。每行的有效长度区分 A1 和右填充。因果自注意力按列、行和实际深度做三维旋转。交叉注意力与策略 Q 均使用该行刚输入的动作坐标，根记忆 K 使用自己的坐标。ROOT、CLS 和 pass 的空间平面固定转 π。[动作与前缀](decoder.cpp) · [RoPE](rotary.cpp) · [SDPA 与残差层](attention.cpp)
+Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，pass 读取 CLS（索引 0），两者共用无 bias 的动作投影。每行的有效长度区分 A1 和右填充。因果自注意力按列、行和实际深度做三维旋转。交叉注意力与策略头各自投影 Q 和 K。查询使用该行当前输入的位置，键使用各自根 token 的位置。ROOT、CLS 和 pass 的空间平面固定转 π。[动作与前缀](decoder.cpp) · [RoPE](rotary.cpp) · [SDPA 与残差层](attention.cpp)
 
-根上下文持有根记忆、二维相位和按动作顺序排列的策略 K。K 经逐头 RMSNorm、RoPE，再乘有效初值为 1 的 `softplus(policy.gain_raw)`。返回的 `logits[B,K+1,N²+1]` 是全宽点积除以 `√D`，末项为 pass。胜负 `v` 和分差 `d` 对应每个深度轮到的一方，预测目数为 `10*d`。训练保留至根记忆及增益的计算图。搜索在推理模式下复用同一根和同一份权重的上下文，实走、更新或加载权重后重新准备。[空间策略头](policy.cpp) · [根缓存生命周期](<../../MuZero 相关文档/搜索树与 PUCT.md#同一棵树内的缓存>)
+根上下文持有根记忆、二维相位和按动作顺序排列的策略 K。K 经逐头 RMSNorm、RoPE，再乘有效初值为 1 的 `softplus(policy.gain_raw)`。动作张量有 `U` 列时，返回的 `logits[B,U+1,N²+1]` 是全宽点积除以 `√D`，末项为 pass。胜负 `v` 和分差 `d` 对应每个深度轮到的一方，预测目数为 `10*d`。训练保留至根记忆及增益的计算图。搜索在推理模式下复用同一根和同一份权重的上下文，实走、更新或加载权重后重新准备。[空间策略头](policy.cpp) · [换根与缓存生命周期](../../docs/搜索与训练.md#实走后换根)
 
 首训注册参数共 **65,925,121**。用 CTest 标签 `model` 可核对以下契约。
 

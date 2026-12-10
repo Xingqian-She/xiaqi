@@ -31,11 +31,11 @@ int main() {
 81 81:1
 ```
 
-上例使用固定预测器。GTP、评测或确定性测试可各自传入 `SearchLimits`，取访问数最大的合法边，并列取较小动作编号。[双停、换根与回调生命周期测试](search_move_test.cpp#L21) · [棋谱编解码](../game_record/README.md)
+上例使用固定预测器。确定性调用者传入 `SearchLimits`，取访问数最大的合法边，并列取较小动作编号。[双停、换根与回调生命周期测试](search_move_test.cpp#L21) · [棋谱编解码](../game_record/README.md)
 
 ## 接入真实模型
 
-`RootEvaluator` 每个真实根调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。第 6 步的适配器在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h#L15) · [模型与根上下文](../model/README.md)
+`RootEvaluator` 每个真实根调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。自对弈模块的 `model_root_evaluator`在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h#L23) · [模型与根上下文](../model/README.md)
 
 ```text
 根回调(观测)
@@ -65,6 +65,6 @@ auto result = search_and_play(selfplay, evaluate, options, rng);
 
 固定模式默认每手 400 次，可用 `fixed_budget` 指定正预算。混合模式在每个真实根独立抽一次，`fast_budget=100`、`slow_budget=400`、`slow_probability=0.2`。引擎与单盘入口共用 `draw_search_limits` 和 `finish_search_move`。每手 `result->move.visits` 的次数之和等于实际预算。成功实走时才提交本手的随机数状态。
 
-默认温度为 1，自对弈按原始访问次数采样。温度为 2 时，次数 1、4 对应权重比 1∶2。温度为零时取最大访问数，并列取较小动作编号。棋谱在三种情况下都保留次数 1、4。混合模式的训练窗口传入 `min_policy_visits = kSlowSearchBudget`，固定模式使用门槛 1。 [预算、温度与训练掩码测试](selfplay_search_test.cpp) · [训练窗口](../training_window/README.md)
+默认温度为 1，自对弈按原始访问次数采样。温度为 2 时，次数 1、4 对应权重比 1∶2。温度为零时取最大访问数，并列取较小动作编号。棋谱在三种情况下都保留次数 1、4。混合模式的策略门槛取配置的 `slow_budget`（默认 400），固定模式使用门槛 1。 [预算、温度与训练掩码测试](selfplay_search_test.cpp) · [训练窗口](../training_window/README.md)
 
 按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L search_move --output-on-failure`。

@@ -23,6 +23,6 @@ void save_and_reopen(xiaqi::Trainer& trainer, const std::filesystem::path& path)
 
 写失败抛 `CheckpointSaveError`，包含原因和最近成功保存的路径。旧目标文件仍可读取，训练器可用当前状态继续更新。自动接回按快照标识、步数和配置检查身份，同步数的其他模型须显式加载。经验池和采样随机数由调用方管理。[训练器接口](../training/trainer.h) · [格式与独立读取测试](checkpoint_test.cpp) · [同批恢复和部分写入失败测试](../training/trainer_checkpoint_test.cpp)
 
-首版文件按名保存空间策略的两块投影及零维 FP32 参数 `policy.gain_raw`。权重恢复后从实际根记忆重新计算策略 K。完整续训还恢复增益的零衰减分组、实际步数和两阶矩。按根目录说明构建后，用 CTest 标签 `checkpoint` 运行文件级测试，`training` 和 `step4_cuda` 覆盖同批续训。[CPU 与 CUDA 共用的逐项对照](../training/checkpoint_test_cases.h)
+检查点按名保存空间策略的两块投影及零维 FP32 参数 `policy.gain_raw`。权重恢复后从实际根记忆重新计算策略 K。完整续训还恢复增益的零衰减分组、实际步数和两阶矩。按根目录说明构建后，用 CTest 标签 `checkpoint` 运行文件级测试，`training` 和 `step4_cuda` 覆盖同批续训。[CPU 与 CUDA 共用的逐项对照](../training/checkpoint_test_cases.h)
 
 含预热的 v2 训练段为每个 AdamW 组保存目标学习率、`warmup_steps` 和最近实际学习率，第 0 步记录配置值。读取时核对组学习率与文件内全局步数。第 15 步原档以 30 步预热续训时，下一步使用 `base_lr × 16/30`。CPU 暂存、磁盘卸载和完整重开都沿用文件中的计划。原 v1 文件按原组学习率、零预热解读，恒定学习率的实验仍可写 v1。只读权重加载跳过训练段反序列化。[格式实现](checkpoint.cpp) · [跨预热边界与旧档回归](../training/trainer_checkpoint_test.cpp)

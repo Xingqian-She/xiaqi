@@ -1,6 +1,6 @@
 # 棋谱编解码
 
-`parse_record_text` 将一盘逐手文本读成拥有数据的 `RecordedMove` 序列，`serialize_record_text` 将它写回。`GameRecord` 对应数据库中的一行，`rules` 保存本盘的贴目和最大实走手数。CMake 目标为 `game_record`。[公开契约](game_record.h) · [实现](game_record.cpp) · [往返和错误行号测试](game_record_test.cpp) · [棋谱格式](<../../MuZero 相关文档/棋谱数据库.md>)
+`parse_record_text` 将一盘逐手文本读成拥有数据的 `RecordedMove` 序列，`serialize_record_text` 将它写回。`GameRecord` 对应数据库中的一行，`rules` 保存本盘的贴目和最大实走手数。CMake 目标为 `game_record`。[公开契约](game_record.h) · [实现](game_record.cpp) · [往返和错误行号测试](game_record_test.cpp) · [棋谱格式](../../xiaqi/database/棋谱格式.md#逐手正文)
 
 每行的第一个编号是实走动作，其余条目是落子前的原始访问次数。每个计数范围为 1 到 4294967295。候选的输入顺序会保留，只有实走动作的一行读为空访问列表。写出时行间使用 LF，读取也接受 CRLF 和末尾换行。
 
