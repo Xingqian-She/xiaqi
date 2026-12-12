@@ -77,5 +77,32 @@ TEST_CASE("resignation has no score gradient and a scored draw supervises zero")
     CHECK(summarize_losses(counts,scored.sums).score_mae_points == 0.);
 }
 
+TEST_CASE("two mixed mini-batches of 32 divide score Huber only by scored positions") {
+    ReplayBuffer pool({64,1});
+    std::vector<GameRecord> games;
+    for (int id = 1; id <= 64; ++id) {
+        const bool scored = id % 5 == 0;
+        games.push_back({.game_id=id,.rules={.komi=74,.max_moves=scored ? 1 : 163},
+            .move_count=1,.black_result=1,.end_reason=scored ? EndReason::MoveLimit : EndReason::Resignation,
+            .record_text="0 0:400"});
+    }
+    REQUIRE(pool.add_games(games).accepted.size() == 64);
+    std::mt19937_64 rng(2);
+    auto b = pool.sample_batch(64,1,rng,{.min_policy_visits=400});
+    auto counts = count_labels(b);
+    REQUIRE(counts.total == std::array<int64_t,3>{64,128,24});
+    auto p = zero_predictions(b);
+    torch::Tensor sums;
+    for (int first : {0,32}) {
+        ModelOutput part{{},p.logits.narrow(0,first,32),p.v.narrow(0,first,32),p.d.narrow(0,first,32)};
+        auto block = loss_for_rows(part,b,first,32,counts);
+        block.loss.backward();
+        sums = sums.defined() ? sums + block.sums : block.sums;
+    }
+    CHECK(close(summarize_losses(counts,sums).heads[Score].full.mean,.245));
+    CHECK(p.d.grad().masked_select(~b.score_mask).count_nonzero().item<int>() == 0);
+    CHECK(close(p.d.grad().abs().sum().item<double>(), .1*.7));
+}
+
 }  // namespace
 }  // namespace xiaqi

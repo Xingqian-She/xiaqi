@@ -133,6 +133,36 @@ TEST_CASE("depth one caches one leaf and completes exactly four hundred root bac
     CHECK_FALSE(tree.next_leaf());
 }
 
+TEST_CASE("noise mixes once on normalized real-root edges and terminal visits retain their perspective") {
+    SearchPrediction p;
+    p.priors[0] = 80;
+    p.priors[1] = 3;
+    p.priors[kPass] = 1;
+    std::mt19937_64 rng(89), reference(89);
+    std::gamma_distribution<double> gamma(5);
+    double first = gamma(reference), second = gamma(reference);
+    SearchTree tree(std::array{kPass,1},p,{8,10});
+    tree.mix_root_noise(.25,10,rng);
+    auto edges = tree.root_edges();
+    REQUIRE(edges.size() == 2);
+    CHECK(edges[0].prior == Catch::Approx(.75*.75 + .25*first/(first+second)));
+    CHECK(rng == reference);
+    CHECK_THROWS(tree.mix_root_noise(.25,10,rng));
+    CHECK_THROWS(tree.search_value());
+    while (auto request = tree.next_leaf()) {
+        if (request->size() == 1)
+            tree.complete_leaf(request,single_prior(40),std::array{40});
+        else {
+            REQUIRE(request->size() == 2);
+            CHECK(request->back() == 40);
+            tree.complete_terminal(request,1);
+        }
+    }
+    CHECK(tree.backup_depths()[2] > 0);
+    CHECK(tree.search_value() == Catch::Approx(tree.backup_depths()[2]/8.));
+    CHECK(tree.root_edges()[0].prior == edges[0].prior);
+}
+
 TEST_CASE("only the pending request can be completed and invalid predictions can be retried") {
     const auto policy = single_prior(kPass);
     const SearchLimits limits{.budget = 2, .max_depth = 2};
@@ -170,7 +200,7 @@ TEST_CASE("root construction rejects invalid action sets, limits and predictions
     CHECK_THROWS_AS(SearchTree(std::array{0, 0}, prediction, limits), std::invalid_argument);
     CHECK_THROWS_AS(SearchTree(std::array{-1}, prediction, limits), std::invalid_argument);
     CHECK_THROWS_AS(SearchTree(std::array{kActionCount}, prediction, limits), std::invalid_argument);
-    for (const auto bad : {SearchLimits{0, 1}, SearchLimits{-1, 1}, SearchLimits{1, 0}, SearchLimits{1, -1}}) {
+    for (const auto bad : {SearchLimits{0, 1}, SearchLimits{-1, 1}, SearchLimits{1, -1}}) {
         CHECK_THROWS_AS(SearchTree(actions, prediction, bad), std::invalid_argument);
     }
     for (float bad : {-1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {

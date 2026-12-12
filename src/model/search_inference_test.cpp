@@ -1,6 +1,7 @@
 #include "model/search_inference.h"
 #include "model/test_config.h"
 #include "go_env/go_action.h"
+#include "go_observation/root_observation.h"
 #include <ATen/ops/scaled_dot_product_attention.h>
 #include <c10/core/InferenceMode.h>
 #include <catch2/catch_test_macros.hpp>
@@ -83,5 +84,59 @@ void check_branches(torch::Device device) {
 }
 TEST_CASE("mixed length slots and sibling appends match complete prefixes on CPU") { check_branches(torch::kCPU); }
 TEST_CASE("mixed length slots and sibling appends match complete prefixes on CUDA") { check_branches(torch::kCUDA); }
+
+TEST_CASE("fresh 32-4 segment ROOT and mixed-length siblings agree with full CUDA forwards") {
+    c10::InferenceMode guard;
+    torch::manual_seed(42);
+    MuZeroModel model;
+    model.to(torch::kCUDA);
+    GoEnv black, white;
+    REQUIRE(white.play(40));
+    auto initial = torch::stack({root_observation(black),root_observation(white)}).to(model.device());
+    for (auto a : {0,1,kPass,9,kPass}) REQUIRE(black.play(a));
+    for (auto a : {80,kPass,79,kPass,78}) REQUIRE(white.play(a));
+    auto boundary = torch::stack({root_observation(black),root_observation(white)}).to(model.device());
+    auto reference = [&](const torch::Tensor& obs, int row, std::vector<int64_t> actions) {
+        auto ids = torch::tensor(actions,torch::kInt64).to(model.device()).unsqueeze(0);
+        return model.forward(obs[row].unsqueeze(0),ids,torch::full({1},ids.size(1),ids.options()));
+    };
+    for (auto a : {12,13,14,15,16}) REQUIRE(white.play(a));
+    auto next_boundary = root_observation(white).unsqueeze(0).to(model.device());
+    for (bool cached : {false,true}) {
+        SearchInference arena(model,9,2,20,5,cached,true);
+        auto roots = arena.prepare_encoded(std::array{0,1},arena.encode(initial));
+        auto a = roots.handles[0], b = roots.handles[1];
+        auto h = arena.encode(boundary);
+        auto anchors = arena.evaluate_segment(std::array{BranchInput{a,{},{},5},BranchInput{b,{},{},7}},h);
+        same_last(anchors,0,reference(boundary,0,{}));
+        same_last(anchors,1,reference(boundary,1,{}));
+        std::array pass{kPass};
+        std::array<int64_t,1> parent_a{5}, parent_b{7};
+        std::array one{1};
+        auto child = arena.evaluate_segment(std::array{BranchInput{a,one,parent_a,6}},h.narrow(0,0,1));
+        same_last(child,0,reference(boundary,0,{1}));
+        std::array path{1,kPass};
+        std::array<int64_t,2> ancestors{5,6};
+        auto both = arena.evaluate_segment(std::array{BranchInput{a,path,ancestors,9},BranchInput{b,pass,parent_b,8}},h);
+        same_last(both,0,reference(boundary,0,{1,kPass}));
+        same_last(both,1,reference(boundary,1,{kPass}));
+        auto sibling = arena.evaluate_segment(std::array{BranchInput{a,pass,parent_a,10}},h.narrow(0,0,1));
+        same_last(sibling,0,reference(boundary,0,{kPass}));
+        std::array<int64_t,2> crossed{0,6};
+        CHECK_THROWS(arena.evaluate_segment(std::array{BranchInput{a,path,crossed,11}},h.narrow(0,0,1)));
+        // 第二个局部 ROOT 和深度 11，祖先编号仍属于同一棵树。
+        auto second = arena.encode(next_boundary);
+        auto second_root = arena.evaluate_segment(std::array{BranchInput{b,{},{},13}},second);
+        same_last(second_root,0,reference(next_boundary,0,{}));
+        std::array<int64_t,1> parent_10{13};
+        auto depth_11 = arena.evaluate_segment(std::array{BranchInput{b,pass,parent_10,14}},second);
+        same_last(depth_11,0,reference(next_boundary,0,{kPass}));
+        // 另一分段仍可按原祖先读取。
+        auto older = arena.evaluate_segment(std::array{BranchInput{b,one,parent_b,15}},h.narrow(0,1,1));
+        same_last(older,0,reference(boundary,1,{1}));
+        arena.release(a);
+        CHECK_THROWS(arena.evaluate_segment(std::array{BranchInput{a,one,parent_a,11}},h.narrow(0,0,1)));
+    }
+}
 }  // namespace
 }  // namespace xiaqi

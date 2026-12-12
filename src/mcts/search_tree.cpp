@@ -1,32 +1,66 @@
 #include "mcts/search_tree.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
 
 namespace xiaqi {
+namespace {
+std::bitset<kActionCount> legal_mask(std::span<const ActionId> actions) {
+    if (actions.empty()) throw std::invalid_argument("nonterminal node requires legal actions");
+    std::bitset<kActionCount> mask;
+    for (int a : actions) {
+        if (a < 0 || a >= kActionCount || mask[a]) throw std::invalid_argument("invalid or duplicate legal action");
+        mask.set(a);
+    }
+    return mask;
+}
+}  // namespace
 
 void SearchLimits::validate() const {
-    if (budget <= 0 || max_depth <= 0) {
-        throw std::invalid_argument("search budget and maximum depth must be positive");
+    if (budget <= 0 || max_depth < 0) {
+        throw std::invalid_argument("expected positive budget and nonnegative maximum depth");
     }
+}
+
+size_t SearchLimits::depth_bins() const {
+    validate();
+    return 1 + size_t(max_depth ? std::min(max_depth, budget) : budget);
 }
 
 SearchTree::SearchTree(std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits)
     : limits_(limits) {
-    limits.validate();
-    if (legal_actions.empty()) {
-        throw std::invalid_argument("search root requires a legal action");
-    }
-    std::bitset<kActionCount> legal;
-    for (ActionId action : legal_actions) {
-        if (action < 0 || action >= kActionCount || legal[action]) {
-            throw std::invalid_argument("invalid or duplicate root action");
+    backup_depths_.resize(limits.depth_bins());
+    nodes_.push_back(make_node(root, legal_mask(legal_actions), false));
+}
+
+void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19937_64& rng) {
+    if (!(fraction >= 0 && fraction <= 1 && concentration > 0 && std::isfinite(concentration)))
+        throw std::invalid_argument("invalid root noise parameters");
+    if (mixed_noise_ || pending_ || completed_simulations()) throw std::logic_error("root noise already fixed");
+    auto& edges = nodes_.front().edges;
+    if (fraction > 0 && edges.size() > 1) {
+        std::gamma_distribution<double> gamma(concentration / edges.size());
+        std::vector<double> weights(edges.size());
+        double sum = 0;
+        for (auto& w : weights) { w = gamma(rng); sum += w; }
+        // 极小浓度的 Gamma 样本可能全部下溢；对称极限均匀选一个尖峰。
+        if (sum == 0) { weights[std::uniform_int_distribution<size_t>(0,edges.size()-1)(rng)] = 1; sum = 1; }
+        for (size_t i = 0; i < edges.size(); ++i) {
+            auto& p = edges[i].stats.prior;
+            p = (1-fraction)*p + fraction*(weights[i]/sum);
         }
-        legal.set(action);
     }
-    nodes_.push_back(make_node(root, legal, false));
+    mixed_noise_ = true;
+}
+
+double SearchTree::search_value() const {
+    if (!completed_simulations()) throw std::logic_error("root has no backed-up value");
+    double sum = 0;
+    for (const auto& edge : nodes_.front().edges) sum += edge.stats.visits * edge.stats.mean_value;
+    return sum / completed_simulations();
 }
 
 SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const std::bitset<kActionCount>& candidates,
@@ -90,7 +124,7 @@ LeafRequest SearchTree::next_leaf() {
     while (completed_simulations() < limits_.budget) {
         path_.clear();
         std::size_t node = 0;
-        while (path_.size() < static_cast<std::size_t>(limits_.max_depth)) {
+        while (!nodes_[node].edges.empty()) {
             const auto selected = select_edge(nodes_[node]);
             path_.push_back({node, selected});
             const auto child = nodes_[node].edges[selected].child;
@@ -117,20 +151,41 @@ LeafNodes SearchTree::pending_nodes(const LeafRequest& request) const {
     return result;
 }
 
-void SearchTree::complete_leaf(const LeafRequest& request, const SearchPrediction& prediction) {
+void SearchTree::check_pending(const LeafRequest& request) const {
     if (!pending_ || request != pending_) {
         throw std::logic_error("leaf request does not match this tree's pending request");
     }
-    const bool at_depth_limit = path_.size() == static_cast<std::size_t>(limits_.max_depth);
+}
+
+void SearchTree::complete_leaf(const LeafRequest& request, const SearchPrediction& prediction) {
+    check_pending(request);
+    attach(make_node(prediction, std::bitset<kActionCount>().set(), path_.size() == size_t(limits_.max_depth)));
+}
+
+void SearchTree::complete_leaf(const LeafRequest& request, const SearchPrediction& prediction,
+                               std::span<const ActionId> legal) {
+    check_pending(request);
+    attach(make_node(prediction, legal_mask(legal), path_.size() == size_t(limits_.max_depth)));
+}
+
+void SearchTree::complete_terminal(const LeafRequest& request, int value) {
+    check_pending(request);
+    if (value < -1 || value > 1) throw std::invalid_argument("invalid terminal result");
+    attach(Node{.value=static_cast<float>(value)});
+}
+
+void SearchTree::attach(Node node) {
+    const auto value = node.value;
     const auto child = nodes_.size();
-    nodes_.push_back(make_node(prediction, std::bitset<kActionCount>().set(), at_depth_limit));
+    nodes_.push_back(std::move(node));
     const auto step = path_.back();
     nodes_[step.parent].edges[step.edge].child = child;
-    backup(prediction.value);
+    backup(value);
     pending_.reset();
 }
 
 void SearchTree::backup(double value) {
+    ++backup_depths_[path_.size()];
     for (auto it = path_.rbegin(); it != path_.rend(); ++it) {
         value = -value;
         auto& parent = nodes_[it->parent];

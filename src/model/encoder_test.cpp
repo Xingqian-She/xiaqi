@@ -70,8 +70,8 @@ TEST_CASE("first training configuration has exactly the six registered parameter
             totals[5] += p.value().numel();
         }
     }
-    CHECK(totals == std::array<int64_t,6>{4802560,25706496,34103296,1024,262144,1049601});
-    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 65925121);
+    CHECK(totals == std::array<int64_t,6>{10742784,231309312,38356992,1536,589824,2360833});
+    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 283361281);
 }
 
 }  // namespace

@@ -2,13 +2,15 @@
 
 `model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对完整动作前缀读出末位 logits 和胜负值。策略按动作轴取 softmax，价值采用末位轮到一方的视角。分差头只用于训练和数值对照。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
 
-`SelfPlay` 持有一次采集任务的棋局及推理槽位。每次 `advance` 先合批待建的真实根，否则从每盘取至多一个新叶合批。同一盘的请求按树内编号回写。访问深度上限的旧节点由 PUCT 直接回传已知价值。每手搜满预算后，保存原始非零访问次数，用实走温度选着，再让 `GoEnv` 判终局。双停与达到手数上限均按面积计分。每个真实根的 Encoder、根准备各执行一次。[PUCT](../mcts/README.md) · [分支缓存](../model/README.md#分支推理与槽位) · [双停、手数上限与分差隔离测试](selfplay_test.cpp)
+`SelfPlay` 每轮从各盘收一项请求，分别合批真实根、段起点和段内后缀。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，配合 `segment_length=0` 可复现全动作基线。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)
 
 ```cpp
 std::mt19937_64 seeds(42);
 xiaqi::SelfPlayOptions options;
 options.parallel_games = 2;
 options.search.fixed_budget = 8;
+options.search.max_depth = 0;
+options.search.segment_length = 5;
 xiaqi::SelfPlay task(model, options, 3, model_step, 1, seeds);
 while (task.completed() < 3) {
     task.advance([](xiaqi::FinishedGame game) {
@@ -18,3 +20,13 @@ while (task.completed() < 3) {
 ```
 
 调用方在任务存活期间独占模型及种子源。每盘使用独立 RNG，每手通过 `draw_search_limits` 抽预算，两条推理路径均复用 `finish_search_move`。任务内换根或新局接替时复用同一物理槽，任务结束时整池析构。完成一盘即向同步回调交付棋谱，数据库分配的 `game_id` 在 Python 确认 COMMIT 后才可用于回填。[引擎任务与回执](../engine/README.md) · [逐盘交付](../../xiaqi/collection.py)
+
+## Encoder 缓存与认输
+
+`EncoderCache` 是一次固定权重任务内的按盘缓存。只保留独立的 FP32 `H₀` 行，以完整输入字节判等。每手保护真实根，分额不足一项时直接推理。换局清空，训练或重新加载权重后新建任务。CUDA 在模型与分支 KV 已驻留后，再从空闲显存扣除 `forward_reserve_bytes`（默认 1 GiB）和 2 GiB 运行余量，取剩余空间与 `encoder_cache_bytes`（最多 256 MiB）的较小值，按并发盘数均分。
+
+正式配置每盘最多 33 行，只保留本手，按 FIFO 淘汰。`cache_across_moves` 打开同局跨手保留，`cache_lru` 切换至 LRU，`trace_encoder` 在完局事件附带逐盘输入 ID 轨迹。[缓存契约](encoder_cache.h) · [缓存实现](encoder_cache.cpp) · [命中与上限测试](selfplay_test.cpp) · [容量和淘汰对照](../../docs/实验记录.md#缓存容量与淘汰)
+
+正式自对弈在真实根按合法动作数 n 混入 25% 的对称 Dirichlet 噪声。总浓度 10，空盘 n=82 时每项约 0.122，n=40 时每项 0.25。这样在候选变少时仍保持相同的总浓度，原先验占 75%。树只在首次选边前混合一次。单候选时先验已经是 1。低层确定性测试默认不加噪声。
+
+`resign_enabled` 默认关闭。开启后每局以 `resign_disable_probability`（0.1）抽一次整局豁免。其余对局在当前方搜索均值严格小于 `resign_threshold`（−0.95）的连续 `resign_turns`（3）个己方回合后认输。另一方独立计数，回到阈值即清零。最后这个根计入回传总数，此前实走保留访问标签，分差整盘屏蔽。[完局与回传协议](../engine/协议.md)

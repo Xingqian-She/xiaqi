@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <random>
 #include <span>
 #include <vector>
 
@@ -20,10 +21,12 @@ struct SearchPrediction {
 
 struct SearchLimits {
     int budget = 0;     ///< 正整数，完成到根边的回传次数。
-    int max_depth = 0;  ///< 正整数，根深度为 0，第一手推演到深度 1。
+    int max_depth = 0;  ///< 0 表示不限深度；正数为整树上限。根深度为 0。
 
-    /// 任一限制非正时抛 std::invalid_argument，可在发起根推理前校验。
+    /// 预算非正或深度为负时抛 std::invalid_argument，可在发起根推理前校验。
     void validate() const;
+    /// 每次回传至多增加一层。按实际预算给深度直方图预留空间。
+    size_t depth_bins() const;
 };
 
 struct SearchEdgeStats {
@@ -63,6 +66,18 @@ public:
     /// 错树、过期或空请求抛 std::logic_error。无效预测抛 std::invalid_argument，可用原请求重试。
     /// 以上错误均保留请求与统计。想象节点在完整动作空间上归一化先验。
     void complete_leaf(const LeafRequest& request, const SearchPrediction& prediction);
+    /// 合法搜索回填。legal 是该非终局叶完整、非空的合法集，语义与根相同。
+    void complete_leaf(const LeafRequest& request, const SearchPrediction& prediction,
+                       std::span<const ActionId> legal);
+    /// 提交棋规终局，value 为终局执子方视角的 -1/0/+1。此后抵达只回传。
+    void complete_terminal(const LeafRequest& request, int value);
+    /// 根构造后、首次选边前至多调用一次。对合法先验混入 Dirichlet(total_concentration/n)。
+    /// fraction 属于 [0,1]，总浓度有限且为正。零比例不消耗 rng。
+    void mix_root_noise(double fraction, double total_concentration, std::mt19937_64& rng);
+    /// 已完成回传的根执子方平均回报 sum(NQ)/sum(N)，范围 [-1,1]。零访问抛 logic_error。
+    double search_value() const;
+    /// 每次回传的完整路径深度直方图，索引 0 为真实根。视图有效至树销毁。
+    std::span<const int> backup_depths() const { return backup_depths_; }
 
     /// 根预测时执子方的原始胜负价值。
     float root_value() const { return nodes_.front().value; }
@@ -90,11 +105,15 @@ private:
                           bool at_depth_limit);
     static std::size_t select_edge(const Node& node);
     void backup(double value);
+    void check_pending(const LeafRequest& request) const;
+    void attach(Node node);
 
     SearchLimits limits_;
     std::vector<Node> nodes_;  // 子节点及路径都用下标，扩容后仍有效。
     std::vector<PathEdge> path_;
     LeafRequest pending_;
+    bool mixed_noise_ = false;
+    std::vector<int> backup_depths_;
 };
 
 }  // namespace xiaqi

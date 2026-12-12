@@ -101,4 +101,4 @@ PY
 - `locked_experiment`、`read_config`、`select_checkpoint` 负责实验锁、配置和选档。[公开契约与实现](experiment.py) · [选档用例](experiment_test.py)
 - `EngineClient.request` 关联请求与回执，`GameDelivery` 逐盘交付并核对提交结果。[子进程接口](engine_client.py) · [提交边界](collection.py) · [混合运行与故障用例](collection_test.py)
 - `run_experiment` 组织新建、续训、调度和退出，`refill_from_database` 按页回填，`EventLog` 负责落盘。[调度与日志实现](run.py) · [前台退出用例](run_test.py)
-- 引擎和调度测试的 CTest 标签为 `step5`，真实进程的自对弈闭环用 `step6`。预算、吞吐及显存可用独立的 benchmark 入口复现。[构建和测试](../README.md#构建和测试) · [计时实现](benchmark.py) · [复现命令](../docs/实验记录.md#复现命令)
+- 引擎和调度测试的 CTest 标签为 `step5`，真实进程的自对弈闭环用 `step6`。`xiaqi.search_benchmark` 在独立实验中复用同一份第 0 步权重，分阶段测固定局面、完整采棋、缓存容量和单步训练。[构建和测试](../README.md#构建和测试) · [计时与轨迹回放](search_benchmark.py) · [复现命令](../docs/实验记录.md#复现命令)

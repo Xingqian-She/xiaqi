@@ -33,7 +33,7 @@ TEST_CASE("serial model and batched selfplay yield replayable area-scored games 
     auto evaluate = model_root_evaluator(model);
     SelfPlayOptions options;
     options.parallel_games = 2;
-    options.search = {.max_depth=3, .fixed_budget=7, .temperature=0};
+    options.search = {.max_depth=3, .fixed_budget=7, .temperature=0, .segment_length=0};
     for (int max_moves : {1, 6}) {
         options.rules.max_moves = max_moves;
         GoEnv env(options.rules);
@@ -113,7 +113,7 @@ TEST_CASE("batched games draw the configured 100 or 400 visits independently at 
     prefer_pass(model);
     SelfPlayOptions options;
     options.parallel_games = 3;
-    options.search = {.max_depth=1, .budget_mode=SearchBudgetMode::Mixed, .temperature=0};
+    options.search = {.max_depth=1, .budget_mode=SearchBudgetMode::Mixed, .temperature=0, .segment_length=0};
     std::mt19937_64 seeds(76), reference(76);
     std::vector<std::array<int,2>> expected(12);
     for (auto& game : expected) {
@@ -153,11 +153,19 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
     std::array<int,1> slot{0}, action{kPass};
     std::array<int64_t,1> parent{0};
     InferenceRoot stale;
-    torch::Tensor old;
+    torch::Tensor old, old_memory;
     for (const auto& file : {first, second}) {
         trainer.load_checkpoint(file.path, LoadMode::Weights);
         c10::InferenceMode guard;
         auto& model = trainer.model();
+        SearchInference segmented(model,9,1,4,3,false,true);
+        EncoderCache memo(segmented,model.device(),1,{.across_moves=true});
+        std::array<Anchor,1> anchors{std::make_shared<EncoderInput>(obs[0])};
+        auto memory = memo.resolve(slot,anchors,true,true);
+        CHECK(memo.stats().hits == 0);
+        CHECK(torch::allclose(memory,model.encode(obs)));
+        if (old_memory.defined()) CHECK_FALSE(torch::allclose(memory,old_memory));
+        old_memory = memory;
         SearchInference arena(model, 9, 1, 4, 3, true);
         auto roots = arena.prepare(slot, obs);
         auto root = roots.handles.front();
@@ -174,6 +182,70 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
         old = full.logits;
         stale = root;
     }
+}
+
+TEST_CASE("resignation tracks each player, resets at equality and draws one exemption per game") {
+    ResignOptions opts{.enabled=true,.threshold=-.5,.turns=2,.disable_probability=0};
+    std::mt19937_64 rng(62), reference(62);
+    Resignation rule(opts,rng);
+    std::bernoulli_distribution(0)(reference);
+    CHECK(rng == reference);
+    CHECK_FALSE(rule.observe(Player::Black,-.7));
+    CHECK_FALSE(rule.observe(Player::White,-.8));
+    CHECK_FALSE(rule.observe(Player::Black,-.5));
+    CHECK(rule.observe(Player::White,-.8));
+    CHECK_FALSE(rule.observe(Player::Black,-.9));
+    opts.disable_probability = 1;
+    Resignation exempt(opts,rng);
+    auto after_draw = rng;
+    for (int i = 0; i < 4; ++i) {
+        CHECK_FALSE(exempt.observe(Player::White,-1));
+        CHECK_FALSE(exempt.observe(Player::Black,-1));
+    }
+    CHECK(rng == after_draw);
+}
+
+TEST_CASE("encoder cache compares full inputs, isolates games and keeps live storage within the byte limit") {
+    c10::InferenceMode guard;
+    auto config = test_model::small();
+    MuZeroModel model(config);
+    const int64_t bytes = 82LL*config.width*4;
+    SearchInference inference(model,9,2,8,5,false,true);
+    EncoderCache cache(inference,model.device(),2,{.bytes=4*bytes,.across_moves=true,.trace=true});
+    GoEnv game;
+    auto obs = root_observation(game);
+    auto anchor = std::make_shared<EncoderInput>(obs);
+    auto equal = std::make_shared<EncoderInput>(obs.clone());
+    auto read = [&](int slot, Anchor input, bool real, bool start=false) {
+        return cache.resolve(std::array{slot},std::array<Anchor,1>{std::move(input)},real,start);
+    };
+    auto first = read(0,anchor,true,true);
+    CHECK(torch::equal(read(0,equal,true),first));
+    read(1,equal,true,true);
+    CHECK(cache.stats().hits == 1);
+    REQUIRE(game.play(0));
+    auto second = std::make_shared<EncoderInput>(root_observation(game));
+    read(0,second,false);
+    auto changed_history = root_observation(game);
+    changed_history[2][0][1] = 1;
+    auto third = std::make_shared<EncoderInput>(changed_history);
+    read(0,third,false);
+    CHECK(cache.stats().evictions == 1);
+    REQUIRE(game.play(40));
+    read(1,std::make_shared<EncoderInput>(root_observation(game)),false);
+    CHECK(cache.stats().peak == 4*bytes);
+    CHECK(cache.stats().boundary_hits == 0);
+    cache.end_move(0);
+    read(0,third,true,true);
+    CHECK(cache.stats().hits == 2);
+    REQUIRE_FALSE(cache.end_game(0).empty());
+    read(0,third,true,true);
+    CHECK(cache.stats().hits == 2);
+    EncoderCache tiny(inference,model.device(),2,{.bytes=bytes});
+    auto uncached = tiny.resolve(std::array{0},std::array<Anchor,1>{equal},true,true);
+    CHECK(torch::equal(uncached,first));
+    CHECK(tiny.stats().peak == 0);
+    CHECK_THROWS(EncoderCache(inference,model.device(),2,{.bytes=(256LL<<20)+1}));
 }
 }  // namespace
 }  // namespace xiaqi

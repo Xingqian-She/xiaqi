@@ -1,5 +1,6 @@
 #include "search_move/search_move.h"
 #include "game_replay/game_replay.h"
+#include "go_observation/root_observation.h"
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -42,7 +43,7 @@ TEST_CASE("two searched passes rebuild fresh roots and replay from the exact rec
 
     std::vector<RecordedMove> moves;
     for (const Player player : {Player::Black, Player::White}) {
-        const auto result = search_and_play(env, evaluate, {.budget = 1, .max_depth = 1});
+        const auto result = search_and_play(env, evaluate, {.budget = 1, .max_depth = 1}, 0);
         REQUIRE(result);
         CHECK(result->budget == 1);
         CHECK(result->root_player == player);
@@ -100,6 +101,152 @@ TEST_CASE("one root and one evaluated leaf deliver the full depth-one budget") {
     CHECK(result->move == RecordedMove{kPass, {{kPass, 400}}});
 }
 
+TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root decision") {
+    const std::array<std::vector<int>,2> lines{{{0,1,kPass,9,kPass,kPass}, {80,kPass,79,kPass,78,kPass,kPass}}};
+    std::vector<torch::Tensor> boundaries;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        GoEnv env;
+        for (auto a : lines[i]) {
+            REQUIRE(env.play(a));
+            if (env.move_count() == 5) boundaries.push_back(root_observation(env));
+        }
+        REQUIRE(env.result()->reason == EndReason::TwoPasses);
+        CHECK(env.result()->black_margin == (i == 0 ? -88 : 74));
+    }
+    for (int depth : {5,10,0}) {
+        GoEnv real;
+        int segments = 0;
+        RootEvaluator evaluate = [&](const torch::Tensor& obs) -> RootEvaluation {
+            for (size_t i = 0; i < boundaries.size(); ++i) {
+                if (!torch::equal(obs,boundaries[i])) continue;
+                ++segments;
+                auto predict = [&](int a) { SearchPrediction p; p.priors[a] = 1; return p; };
+                return {predict(lines[i][5]), [&,i,predict](std::span<const int> suffix) {
+                    REQUIRE(i == 1);
+                    REQUIRE(suffix.size() == 1);
+                    CHECK(suffix[0] == kPass);
+                    return predict(lines[i][6]);
+                }};
+            }
+            REQUIRE(torch::equal(obs,root_observation(real)));
+            SearchPrediction root;
+            root.priors[0] = root.priors[80] = .5;
+            return {root,[&](std::span<const int> prefix) {
+                const auto& line = lines[prefix.front() == 0 ? 0 : 1];
+                REQUIRE(std::ranges::equal(prefix,std::span(line).first(prefix.size())));
+                SearchPrediction p;
+                p.priors[line.at(prefix.size())] = 1;
+                return p;
+            }};
+        };
+        auto result = search_and_play(real,evaluate,{13,depth},5);
+        REQUIRE(result);
+        CHECK(real.move_count() == 1);
+        CHECK(segments == 2);
+        if (depth == 5) {
+            CHECK(result->move == RecordedMove{0,{{0,7},{80,6}}});
+        } else {
+            CHECK(result->move == RecordedMove{80,{{0,6},{80,7}}});
+        }
+    }
+}
+
+TEST_CASE("default search re-encodes after five and ten moves and backs up depth thirteen into one real root") {
+    // 左路十子均分后双停，白胜。右路白一直停一手，黑连下六子后双停，黑胜。
+    const std::array<std::vector<int>,2> lines{{
+        {0,80,1,79,2,78,3,77,4,76,kPass,kPass},
+        {80,kPass,79,kPass,78,kPass,77,kPass,76,kPass,75,kPass,kPass}
+    }};
+    std::array<std::vector<torch::Tensor>,2> observations;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        GoEnv branch;
+        for (int action : lines[i]) {
+            REQUIRE(branch.play(action));
+            observations[i].push_back(root_observation(branch));
+        }
+        REQUIRE(branch.result());
+        CHECK(branch.result()->black_result == (i == 0 ? -1 : 1));
+    }
+    for (int limit : {10,0}) {
+        GoEnv game;
+        std::vector<int> anchors, decoded;
+        auto next = [&](size_t i, size_t depth) {
+            SearchPrediction p;
+            p.priors[lines[i].at(depth)] = 1;
+            return p;
+        };
+        RootEvaluator evaluate = [&](const torch::Tensor& obs) -> RootEvaluation {
+            if (torch::equal(obs,root_observation(game))) {
+                anchors.push_back(0);
+                SearchPrediction p;
+                p.priors[0] = p.priors[80] = .5f;
+                return {p,[&](std::span<const int> actions) {
+                    REQUIRE(actions.size() < 5);
+                    return next(actions.front() == 0 ? 0 : 1,actions.size());
+                }};
+            }
+            for (size_t i = 0; i < lines.size(); ++i) {
+                for (int depth : {5,10}) {
+                    if (!torch::equal(obs,observations[i][depth-1])) continue;
+                    anchors.push_back(depth);
+                    return {next(i,depth),[&,i,depth](std::span<const int> actions) {
+                        REQUIRE_FALSE(actions.empty());
+                        REQUIRE(actions.size() < 5);
+                        CHECK(std::ranges::equal(actions,std::span(lines[i]).subspan(depth,actions.size())));
+                        decoded.push_back(depth + int(actions.size()));
+                        return next(i,depth+actions.size());
+                    }};
+                }
+            }
+            throw std::logic_error("unexpected segment observation");
+        };
+        auto result = limit ? search_and_play(game,evaluate,{25,limit}) : search_and_play(game,evaluate,{.budget=25});
+        REQUIRE(result);
+        CHECK(anchors == std::vector<int>{0,5,5,10,10});
+        REQUIRE(game.move_count() == 1);
+        if (limit) {
+            CHECK(std::ranges::max(decoded) == 9);
+            CHECK(result->move == RecordedMove{0,{{0,13},{80,12}}});
+        } else {
+            CHECK(std::ranges::max(decoded) == 12);
+            CHECK(result->move == RecordedMove{80,{{0,12},{80,13}}});
+        }
+    }
+}
+
+TEST_CASE("periodic re-encoding follows arbitrary segment lengths and stops on rule terminals") {
+    GoEnv game({.max_moves=21});
+    std::vector<int> prefix;
+    for (int d = 1; d <= 21; ++d) {
+        prefix.push_back(d % 2 ? d/2 : 81-d/2);
+        for (int period : {3,5}) {
+            auto leaf = replay_search_leaf(game,prefix,0,period);
+            CHECK(leaf.observation.defined() == (d < 21 && d % period == 0));
+            CHECK(leaf.terminal_value.has_value() == (d == 21));
+            if (d < 21) CHECK(leaf.anchor_depth == size_t(d/period*period));
+        }
+    }
+    CHECK_THROWS_AS(replay_search_leaf(game,prefix,10,5),std::invalid_argument);
+}
+
+TEST_CASE("branch replay retains pre-root superko history, last pass and the real move limit") {
+    GoEnv game;
+    for (auto token : {"A2","A1","J2","J1","A9","A8","C9","C1","B8","B2","pass","G1","pass","H2"}) {
+        REQUIRE(game.play(*parse_gtp_vertex(token)));
+    }
+    std::vector<int> line;
+    for (auto token : {"B1","pass","H1","B9","pass","A1","pass","J1"}) line.push_back(*parse_gtp_vertex(token));
+    auto leaf = replay_search_leaf(game,line,10,5);
+    CHECK(std::ranges::find(leaf.legal,*parse_gtp_vertex("A9")) == leaf.legal.end());
+    CHECK(game.move_count() == 14);
+    GoEnv passes;
+    REQUIRE(passes.play(kPass));
+    CHECK(replay_search_leaf(passes,std::array{kPass},10,5).terminal_value == -1);
+    GoEnv limited({.komi=0,.max_moves=2});
+    REQUIRE(limited.play(0));
+    CHECK(replay_search_leaf(limited,std::array{80},10,5).terminal_value == 0);
+}
+
 TEST_CASE("configuration and prediction failures leave the real game available for retry") {
     GoEnv env;
     int roots = 0, leaves = 0;
@@ -116,12 +263,12 @@ TEST_CASE("configuration and prediction failures leave the real game available f
     CHECK_THROWS_AS(search_and_play(env, {}, limits), std::invalid_argument);
     CHECK_THROWS_AS(search_and_play(env, failing, {0, 1}), std::invalid_argument);
     CHECK(roots == 0);
-    CHECK_THROWS_AS(search_and_play(env, failing, limits), std::runtime_error);
+    CHECK_THROWS_AS(search_and_play(env, failing, limits, 0), std::runtime_error);
     CHECK(leaves == 2);
     CHECK(env.move_count() == 0);
     CHECK(env.to_play() == Player::Black);
     CHECK(env.board_history().size() == 1);
-    REQUIRE(search_and_play(env, failing, limits));
+    REQUIRE(search_and_play(env, failing, limits, 0));
     CHECK(env.move_count() == 1);
     CHECK(env.to_play() == Player::White);
 }

@@ -3,11 +3,11 @@ device = "cuda"
 seed = 42
 
 [model]
-width = 512
-heads = 8
-ffn_width = 1408
-encoder_layers = 8
-decoder_layers = 8
+width = 768
+heads = 12
+ffn_width = 2112
+encoder_layers = 32
+decoder_layers = 4
 board_rope_base = 100.0
 depth_rope_base = 256.0
 
@@ -23,7 +23,20 @@ unroll = 5
 # 策略门槛由引擎统一推导，当前混合预算取 slow_budget = 400。
 
 [selfplay]
-max_depth = 5
+# 0 只受棋规终局和根回传预算约束。段长按本手根起算。
+max_depth = 0
+segment_length = 5
+root_noise_fraction = 0.25
+root_noise_concentration = 10.0
+resign_enabled = false
+resign_threshold = -0.95
+resign_turns = 3
+resign_disable_probability = 0.10
+# 32 盘共用 256 MiB 的字节预算，各盘仅保留本手的 H₀，按 FIFO 淘汰并保护真实根。
+encoder_cache_bytes = 268435456
+cache_across_moves = false
+cache_lru = false
+inference_batch_size = 32
 parallel_games = 32
 use_kv_cache = true
 temperature = 1.0
@@ -44,22 +57,3 @@ train_steps_per_round = 6
 steps = 100
 save_interval = 60
 page_size = 64
-
-# 固定每手 400 次的完整对局计时。补池棋谱独立采集，不计入 collection_seconds。
-[benchmark]
-games = 32
-updates = 3
-collection_seconds = 534.0594175360002
-training_seconds = 33.038859092000166
-round_collection_seconds = 2670.297087680001
-round_training_seconds = 66.07771818400033
-fill_budget = 8
-budget_mode = "mixed"
-full_simulations_per_second = 3368.5214452080268
-full_peak_allocated_bytes = 393998336
-full_peak_reserved_bytes = 576716800
-full_allocated_after_release = 277725696
-cached_simulations_per_second = 4083.6626084081136
-cached_peak_allocated_bytes = 979665920
-cached_peak_reserved_bytes = 1170210816
-cached_allocated_after_release = 277725696

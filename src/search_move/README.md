@@ -35,7 +35,7 @@ int main() {
 
 ## 接入真实模型
 
-`RootEvaluator` 每个真实根调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。自对弈模块的 `model_root_evaluator`在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h#L23) · [模型与根上下文](../model/README.md)
+`RootEvaluator` 每个真实根及首次建立的分段起点各调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。自对弈模块的 `model_root_evaluator` 在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h#L23) · [模型与根上下文](../model/README.md)
 
 ```text
 根回调(观测)
@@ -49,11 +49,22 @@ int main() {
     返回 RootEvaluation{评估(空前缀), 评估}
 ```
 
-树请求的是从本根出发的非空动作前缀，只含动作 ID。适配器返回的 82 个先验按 ID 排列，价值取末位执子方视角。实走或异常退出后释放本手回调，下一手重新编码。单盘可直接传入 `model_root_evaluator(model)`，多盘由 `SelfPlay` 合批建根并复用模型上下文。[模型适配器](../selfplay/README.md) · [调用次数测试](search_move_test.cpp) · [单盘与合批实走对照](../selfplay/selfplay_test.cpp)
+## 手算深层回传
+
+从空盘黑先、贴 7 目开始。根的 A1、J9 各占先验一半，之后把先验全部给表中下一手，非终局估值均为零。下表的访问数按 (A1, J9) 排列。同一行只变整树上限，噪声和认输关闭，温度为零。[手算、长历史超级劫与换根测试](search_move_test.cpp)
+
+| 根回传 | A1 路线 | J9 路线 | 有限深度 | 默认不限深度 |
+| --- | --- | --- | --- | --- |
+| 13 | `A1 B1 pass A2 pass pass` | `J9 pass H9 pass G9 pass pass` | 深度 5 得 (7,6) | (6,7) |
+| 25 | `A1 J9 B1 H9 C1 G9 D1 F9 E1 E9 pass pass` | `J9 pass H9 pass G9 pass F9 pass E9 pass D9 pass pass` | 深度 10 得 (13,12) | (12,13) |
+
+第一组黑方分差为 −88 和 +74。第二组两条路线各在深度 5、10 建立新段，深度 12 和 13 双停，分别白胜和黑胜。终局走棋规回传，不调用模型。确定性入口 `search_and_play(env, evaluate, {.budget=25})` 只在真实根实走一次。
+
+树返回从真实根出发的动作，评估回调接收从所属分段起点出发的后缀。适配器返回的 82 个先验按 ID 排列，价值取末位执子方视角。实走或异常退出后释放本手回调，下一手重新编码。单盘可直接传入 `model_root_evaluator(model)`，多盘由 `SelfPlay` 合批建根并复用模型上下文。[模型适配器](../selfplay/README.md) · [调用次数测试](search_move_test.cpp) · [单盘与合批实走对照](../selfplay/selfplay_test.cpp)
 
 ## 自对弈预算与温度
 
-自对弈入口另接收调用方持有的随机数引擎。下面复用双停示例的 `evaluate`，从空盘实走一手。`max_depth` 来自独立的搜索配置，这里取 2。训练窗口允许 `K=0`，搜索深度须为正整数。[搜索限制](../mcts/search_tree.h#L21) · [根窗口测试](../training_window/training_window_test.cpp#L57)
+自对弈入口另接收调用方持有的随机数引擎。下面复用双停示例的 `evaluate`，从空盘实走一手。这里显式限制深度为 2。默认 `max_depth=0` 无硬上限，`segment_length=5` 周期性重编码。训练窗口允许 `K=0`。[搜索限制](../mcts/search_tree.h) · [根窗口测试](../training_window/training_window_test.cpp#L57)
 
 ```cpp
 GoEnv selfplay;

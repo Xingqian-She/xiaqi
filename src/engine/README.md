@@ -21,4 +21,4 @@ Python 启动 `xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON`，在同一进程内�
 | `read_settings` 校验配置和预算门槛，`import_games` 导入已提交棋谱，`metric_fields`、`finished_fields` 转换事件字段 | [配置与字段](protocol.h) | [字段与逐盘回执](protocol.cpp) | [开训门槛与部分导入](protocol_test.py) · [实际标签数和完局提交](../../xiaqi/collection_test.py) |
 | `Session` 持有一轮任务，管理权重、池、优化器和恢复点 | [会话契约](session.h) | [采集、加载和保存](session.cpp) | [只读权重、资源释放与恢复](protocol_test.py) |
 
-`selfplay` 建立采集上下文时自动把已有的设备优化器暂存于主存，结束后释放本轮缓存。回执中的模拟数按已实走各手的根回传次数累计，显存读数的测量边界见[开局缓存对照](../../docs/实验记录.md#开局根与分支缓存)。
+`selfplay` 建立采集上下文时自动把已有的设备优化器暂存于主存，结束后释放本轮缓存。回执的 `simulations` 按已实走各手累计，`root_backups` 还包含认输前最后一手的回传。用 `search_probe` 对同一批实走历史各搜一手，返回相同口径的批数、样本数、深度分布和显存读数。[协议与统计](协议.md#采集与导入) · [新模型对照](../../docs/实验记录.md#完整配对采棋)

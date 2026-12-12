@@ -4,8 +4,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <stdexcept>
 #include <vector>
+#include <map>
 
 namespace xiaqi {
 namespace {
@@ -32,11 +34,11 @@ ActionId sample_action(std::span<const RootVisit> visits, double temperature, st
 }
 
 SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits,
-                                   double temperature, std::mt19937_64& rng) {
+                                   const SelfPlaySearchOptions& options, std::mt19937_64& rng) {
     limits.validate();
-    if (!evaluate_root) {
-        throw std::invalid_argument("root evaluator is empty");
-    }
+    if (!evaluate_root) throw std::invalid_argument("root evaluator is empty");
+    if (options.segment_length < 0 || (!options.segment_length && !limits.max_depth))
+        throw std::invalid_argument("unlimited search requires a positive segment length");
 
     const auto legal = env.legal_actions();
     auto root = evaluate_root(root_observation(env));
@@ -44,19 +46,80 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
         throw std::invalid_argument("root evaluation requires a leaf evaluator");
     }
     SearchTree tree(legal, root.prediction, limits);
+    if (options.noise_fraction > 0) {
+        std::mt19937_64 noise_rng(rng());
+        tree.mix_root_noise(options.noise_fraction, options.noise_concentration, noise_rng);
+    }
+    std::map<int64_t,RootEvaluation> anchors;
+    anchors.emplace(0, std::move(root));
     while (auto request = tree.next_leaf()) {
-        tree.complete_leaf(request, root.evaluate_leaf(*request));
+        if (!options.segment_length) {
+            tree.complete_leaf(request, anchors.at(0).evaluate_leaf(*request));
+            continue;
+        }
+        auto leaf = replay_search_leaf(env, *request, limits.max_depth, options.segment_length);
+        if (leaf.terminal_value) {
+            tree.complete_terminal(request, *leaf.terminal_value);
+            continue;
+        }
+        const auto nodes = tree.pending_nodes(request);
+        SearchPrediction prediction;
+        if (leaf.observation.defined()) {
+            auto context = evaluate_root(leaf.observation);
+            if (!context.evaluate_leaf) throw std::invalid_argument("segment requires a leaf evaluator");
+            prediction = context.prediction;
+            anchors.emplace(nodes.child, std::move(context));
+        } else {
+            auto suffix = std::span<const ActionId>(*request).subspan(leaf.anchor_depth);
+            prediction = anchors.at(nodes.ancestors.at(leaf.anchor_depth)).evaluate_leaf(suffix);
+        }
+        tree.complete_leaf(request, prediction, leaf.legal);
     }
 
-    return finish_search_move(env, tree, temperature, rng);
+    return finish_search_move(env, tree, options.temperature, rng);
 }
 
 }  // namespace
 
+RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment, RuleTiming* timing) {
+    if (segment <= 0 || max_depth < 0 || prefix.empty() || (max_depth && prefix.size() > size_t(max_depth)))
+        throw std::invalid_argument("invalid segment or search depth");
+    using Clock = std::chrono::steady_clock;
+    auto previous = timing ? Clock::now() : Clock::time_point{};
+    auto record = [&](double RuleTiming::*field) {
+        if (timing) {
+            auto now = Clock::now();
+            timing->*field += std::chrono::duration<double,std::milli>(now-previous).count();
+            previous = now;
+        }
+    };
+    GoEnv leaf = root;
+    record(&RuleTiming::copy_ms);
+    for (auto action : prefix) {
+        if (!leaf.play(action)) throw std::logic_error("search prefix violates game rules");
+    }
+    record(&RuleTiming::play_ms);
+    if (auto result = leaf.result()) {
+        return {.terminal_value = leaf.to_play() == Player::Black ? result->black_result : -result->black_result};
+    }
+    const size_t depth = prefix.size();
+    const size_t anchor = depth - depth % segment;
+    RuleLeaf result{.legal=leaf.legal_actions(), .anchor_depth=anchor};
+    record(&RuleTiming::legal_ms);
+    if (anchor == depth) {
+        result.observation = root_observation(leaf);
+        record(&RuleTiming::observation_ms);
+    }
+    return result;
+}
+
 void SelfPlaySearchOptions::validate() const {
     if (budget_mode != SearchBudgetMode::Fixed && budget_mode != SearchBudgetMode::Mixed)
         throw std::invalid_argument("unknown self-play budget mode");
-    if (max_depth < 1 || fixed_budget < 1 || fast_budget < 1 || slow_budget <= fast_budget ||
+    if (max_depth < 0 || segment_length < 0 || (!max_depth && !segment_length) ||
+        !(noise_fraction >= 0 && noise_fraction <= 1) ||
+        !std::isfinite(noise_concentration) || noise_concentration <= 0 ||
+        fixed_budget < 1 || fast_budget < 1 || slow_budget <= fast_budget ||
         !(slow_probability >= 0 && slow_probability <= 1) || !std::isfinite(temperature) || temperature < 0)
         throw std::invalid_argument("invalid self-play search options");
 }
@@ -95,12 +158,13 @@ SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double t
     return result;
 }
 
-std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits) {
+std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits,
+                                                int segment_length) {
     if (env.result()) {
         return std::nullopt;
     }
     std::mt19937_64 rng;
-    return play_current_root(env, evaluate_root, limits, 0, rng);
+    return play_current_root(env, evaluate_root, limits, {.temperature=0, .segment_length=segment_length}, rng);
 }
 
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root,
@@ -110,7 +174,7 @@ std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator&
     }
     auto move_rng = rng;
     const auto limits = draw_search_limits(options, move_rng);
-    auto result = play_current_root(env, evaluate_root, limits, options.temperature, move_rng);
+    auto result = play_current_root(env, evaluate_root, limits, options, move_rng);
     rng = move_rng;
     return result;
 }

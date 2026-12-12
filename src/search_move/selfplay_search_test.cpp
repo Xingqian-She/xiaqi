@@ -33,7 +33,8 @@ TEST_CASE("fixed self-play, GTP and evaluation each use the budget assigned to t
     const SearchLimits gtp{.budget = 7, .max_depth = 1};
     const SearchLimits evaluation{.budget = 13, .max_depth = 2};
     for (const auto limits : {gtp, evaluation}) {
-        GoEnv env;
+        // 空盘双停和棋，与此处固定的零估值相等，单独检查预算和先验。
+        GoEnv env({.komi=0});
         const auto move = search_and_play(env, evaluate, limits);
         REQUIRE(move);
         CHECK(move->budget == limits.budget);
@@ -133,7 +134,8 @@ TEST_CASE("a failed self-play search preserves the game and RNG for the next att
                         std::invalid_argument);
     }
     CHECK_THROWS_AS(search_and_play(env, evaluate, {.max_depth = 1, .fixed_budget = -1}, rng), std::invalid_argument);
-    CHECK_THROWS_AS(search_and_play(env, evaluate, {.budget_mode = SearchBudgetMode::Mixed}, rng), std::invalid_argument);
+    CHECK_THROWS_AS(search_and_play(env, evaluate, {.max_depth = -1}, rng), std::invalid_argument);
+    CHECK_THROWS_AS(search_and_play(env, evaluate, {.segment_length = 0}, rng), std::invalid_argument);
     CHECK_THROWS_AS(search_and_play(env, evaluate, {.max_depth = 1, .budget_mode = static_cast<SearchBudgetMode>(9)}, rng),
                     std::invalid_argument);
     const RootEvaluator fail_on_leaf = [](const torch::Tensor&) {

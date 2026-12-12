@@ -14,11 +14,11 @@ namespace xiaqi {
 
 struct RootEvaluation {
     SearchPrediction prediction;  ///< 本手落子前的真实根预测。
-    /// 同步读取非空的完整动作前缀，返回该深度执子方的预测。按值捕获本手所需的根记忆。
+    /// 同步读取从当前段 ROOT 出发的非空后缀，返回该深度执子方的预测。按值捕获本段根记忆。
     std::function<SearchPrediction(std::span<const ActionId>)> evaluate_leaf;
 };
 
-/// 每个真实根调用一次。输入是本手独立的 CPU float32 [18,9,9] 张量，引用只借给这次调用。
+/// 每个真实根或分段起点调用一次。输入是独立的 CPU float32 [18,9,9]，引用只借给这次调用。
 /// 返回的叶回调由本手独占使用，search_and_play 返回或异常退出时释放该回调及其持有的上下文。
 using RootEvaluator = std::function<RootEvaluation(const torch::Tensor&)>;
 
@@ -29,22 +29,44 @@ struct SearchMoveResult {
     float root_value;   ///< 实走前根模型对 root_player 的胜负预测。
 };
 
+inline constexpr int kDefaultSegmentLength = 5;
+
 /// GTP、评测或确定性调用传入各自的 limits。搜满固定预算，实走最大访问数的合法动作，并列取较小编号。
 /// 已终局返回 nullopt。无效限制、空预测器或无效预测抛 std::invalid_argument。
 /// 预测器异常原样传出，成功实走前的失败保留棋局。调用方独占 env，回调期间也须保持棋局稳定。
-std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits);
+/// segment_length 为正时逐叶复盘并周期性重新编码；0 仅用于有显式深度上限的全动作基线。
+std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits,
+                                                int segment_length = kDefaultSegmentLength);
+
+struct RuleLeaf {
+    std::optional<int> terminal_value;  ///< 终局下一执子方的精确胜负。
+    std::vector<ActionId> legal;
+    size_t anchor_depth = 0;  ///< 该请求依赖的局部 ROOT 在整树的深度。
+    torch::Tensor observation;  ///< 首次建立分段时的独立 CPU FP32 [18,9,9]，其余未定义。
+};
+struct RuleTiming {
+    double copy_ms = 0, play_ms = 0, legal_ms = 0, observation_ms = 0;
+};
+
+/// 在真实根副本上重放完整非空前缀。终局优先，每个非终局段边界返回新观测。
+/// max_depth=0 表示不限深度；timing 非空时向其累加本次 CPU 耗时。
+/// 深度参数或前缀长度无效抛 invalid_argument，非法的树内走法抛 logic_error。
+RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment_length,
+                            RuleTiming* timing = nullptr);
 
 inline constexpr int kFastSearchBudget = 100;
 inline constexpr int kSlowSearchBudget = 400;
 enum class SearchBudgetMode { Fixed, Mixed };
 
 struct SelfPlaySearchOptions {
-    int max_depth = 0;   ///< 独立于训练展开 K 的正搜索深度。
+    int max_depth = 0;   ///< 0 不限整树深度，正数独立于训练展开 K。
     SearchBudgetMode budget_mode = SearchBudgetMode::Fixed;
     int fixed_budget = kSlowSearchBudget;  ///< 固定模式使用的正预算。
     double temperature = 1;  ///< 有限且非负。正温度按 N^(1/τ) 采样，零温度取最大访问数。
     int fast_budget = kFastSearchBudget, slow_budget = kSlowSearchBudget;
     double slow_probability = .2;
+    int segment_length = kDefaultSegmentLength;  ///< 正数为重编码周期，0 只用于定深全动作基线。
+    double noise_fraction = 0, noise_concentration = 10;
     void validate() const;
     /// 可为一手预留的最大模拟数。固定模式取 fixed_budget，混合模式取 slow_budget。
     int maximum_budget() const;

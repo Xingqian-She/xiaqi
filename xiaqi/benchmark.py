@@ -16,6 +16,14 @@ from .experiment import locked_experiment, read_config, select_checkpoint
 from .run import EventLog, _result, refill_from_database
 
 
+async def probe_roots(engine: EngineClient, prefixes: list[list[int]]) -> Message:
+    """各合法历史只搜索一个真实根，返回计数，不消耗正式采棋种子或交付棋谱。
+
+    引擎须空闲，历史从空盘起算且未终局。引擎拒绝请求时抛 RuntimeError。
+    """
+    return _result(await engine.request("search_probe", prefixes=prefixes))
+
+
 def measured_config(original: str, measurement: Message) -> str:
     """保留实验 TOML 其余设置，写入本次预算与实测段。训练门槛交给引擎按预算推导。"""
     result = []
@@ -76,13 +84,15 @@ async def benchmark(name: str, config_file: Path, fill_budget: int = 400) -> Non
                 print(kind, json.dumps(data), flush=True)
 
             comparison = {}
+            empty_boards = [[] for _ in range(concurrency)]
             for cached in (False, True):
-                async with opened(use_kv_cache=cached, max_moves=1) as engine:
-                    _result(await engine.request("selfplay", games=concurrency))
+                # 保持原棋规上限，否则逐叶重放会在深度 1 就终局，无法测量分支推理。
+                async with opened(use_kv_cache=cached) as engine:
+                    await probe_roots(engine, empty_boards)
                     start = monotonic()
-                    result = _result(await engine.request("selfplay", games=concurrency))
+                    result = await probe_roots(engine, empty_boards)
                     seconds = monotonic() - start
-                    rate = result["simulations"] / seconds
+                    rate = result["root_backups"] / seconds
                     report("cache_comparison", {**result, "cached": cached, "seconds": seconds,
                                                 "simulations_per_second": rate})
                     prefix = "cached" if cached else "full"

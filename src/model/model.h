@@ -6,11 +6,11 @@
 namespace xiaqi {
 
 struct ModelConfig {
-    int width = 512;
-    int heads = 8;
-    int ffn_width = 1408;
-    int encoder_layers = 8;
-    int decoder_layers = 8;
+    int width = 768;
+    int heads = 12;
+    int ffn_width = 2112;
+    int encoder_layers = 32;
+    int decoder_layers = 4;
     double board_rope_base = 100;
     double depth_rope_base = 256;
     double layer_scale = 0.1;

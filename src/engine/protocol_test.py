@@ -9,6 +9,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
+from xiaqi.benchmark import probe_roots
 from xiaqi.database.store_test import TWO_PASSES
 from xiaqi.engine_client import open_engine
 
@@ -34,6 +35,32 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
 
     def engine(self, minimum=4):
         return open_engine(self.root, settings(minimum), lambda d, m: self.messages.append((d, m)))
+
+    async def test_probe_replays_real_histories_without_delivering_games_or_changing_collection(self):
+        async def collect(probe):
+            games = []
+            directory = self.root / ("probe" if probe else "direct")
+            directory.mkdir()
+            async with open_engine(directory, settings(), lambda d, m: self.messages.append((d, m))) as engine:
+                if probe:
+                    for invalid in ([], [[0, 0]], [[81, 81]]):
+                        with self.assertRaises(RuntimeError):
+                            await probe_roots(engine, invalid)
+                    result = await probe_roots(engine, [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]])
+                    self.assertEqual((result["prepared_roots"], result["root_backups"]), (2, 8))
+                    # 两盘都只余一手，所有路径直接触发棋规终局。
+                    self.assertEqual(result["forwards"]["decoder_prefix"]["samples"], 0)
+                    self.assertEqual(result["forwards"]["encoder"]["samples"], 2)
+                    result = await probe_roots(engine, [[], []])
+                    self.assertGreater(result["forwards"]["decoder_prefix"]["samples"], 0)
+                    self.assertEqual(result["encoder_cache"]["hits"], result["forwards"]["decoder_prefix"]["samples"])
+                    self.assertFalse(any(m.get("event") == "game_finished" for _, m in self.messages))
+                reply = await engine.request("selfplay", games=2, on_event=games.append)
+                self.assertEqual(reply["result"]["completed_games"], 2)
+                self.assertTrue((await engine.request("save_and_quit"))["ok"])
+            return [(g["local_game_id"], g["game"]["record_text"]) for g in games]
+
+        self.assertEqual(await collect(True), await collect(False))
 
     async def test_both_gates_and_partial_page(self):
         for minimum, games in ((2, [game(1)]), (6, [game(1), game(2)])):

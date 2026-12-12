@@ -17,9 +17,23 @@ from .engine_client import open_engine
 from .experiment import locked_experiment, read_config
 from .run import _result, refill_from_database, run_experiment
 from .run_test import ExperimentCase, foreground
+from .search_benchmark import cache_report, shadow_misses
 
 
 class CollectionTest(ExperimentCase):
+    def test_encoder_trace_pins_each_root_and_separates_hands_and_games(self):
+        # 容量三行时，读 3 要淘汰一个边界。FIFO 淘汰 1，LRU 淘汰 2，根 0 必须保留。
+        traces = [[-1, 0, 1, 2, 1, 3, 1, 0, -1, 1, 0]]
+        self.assertEqual(shadow_misses(traces, 0, False, False), 9)
+        self.assertEqual(shadow_misses(traces, 3, False, False), 7)
+        self.assertEqual(shadow_misses(traces, 3, False, True), 6)
+        self.assertEqual(shadow_misses(traces, 3, True, False), 5)
+        self.assertEqual(shadow_misses(traces, 3, True, True), 4)
+        report = cache_report(traces * 2, slots=32, row_bytes=82 * 768 * 4)
+        self.assertEqual((report["requests"], report["root_only"]), (18, 16))
+        self.assertEqual((report["unique_per_hand"], report["unique_per_game"]), (12, 8))
+        self.assertEqual(report["sweep"][-1]["misses"], 8)
+
     def config(self, replacements):
         text = Path("xiaqi/configs/small.toml").read_text()
         for old, new in replacements.items():
@@ -74,6 +88,18 @@ class CollectionTest(ExperimentCase):
         store.append_game.assert_called_once()
         self.assertEqual((records[-1][1]["received"],records[-1][1]["committed"]), (2,1))
 
+    def test_resignation_is_committed_without_a_move_and_replays_as_resignation(self):
+        cfg = self.config({"max_depth = 3": "max_depth = 3\nsegment_length = 2\nresign_enabled = true\n"
+                           "resign_threshold = 1.0\nresign_turns = 1\nresign_disable_probability = 0.0"})
+        self.run_cli("new", "go", "--config", cfg, "--mode", "collect", "--games", "2")
+        rows = self.rows()
+        self.assertEqual(len(rows), 2)
+        for game in rows:
+            self.assertEqual((game["end_reason"], game["black_result"], game["move_count"], game["record_text"]),
+                             ("resignation", -1, 0, ""))
+        result = next(e for e in self.last_run() if e["kind"] == "collection")
+        self.assertEqual((result["root_backups"], result["simulations"]), (8, 0))
+
     def test_real_mixed_moves_pool_labels_and_new_weight_round(self):
         # 一手一盘，K=0，B 等于池容量；所有落子前起点各抽一次，可精确核对策略标签数。
         cfg = self.config({
@@ -113,7 +139,8 @@ class CollectionTest(ExperimentCase):
                                .0002*3/30)
 
     def test_collect_only_interrupt_drains_second_request_and_uses_no_training_resources(self):
-        cfg = self.config({"parallel_games = 2": "parallel_games = 1", "max_moves = 6": "max_moves = 1"})
+        # 至少两手才能在下一盘的根批结束后仍有在途搜索。一手上限会在根批内直接按棋规完局。
+        cfg = self.config({"parallel_games = 2": "parallel_games = 1", "max_moves = 6": "max_moves = 2"})
         self.run_cli("new", "go", "--config", cfg)
         env = {**self.env, "XIAQI_ENGINE": os.environ["XIAQI_TEST_DRIVER"],
                "XIAQI_TEST_PAUSE_TASK": "2", "XIAQI_TEST_PAUSE_GAMES": "1"}

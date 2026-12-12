@@ -69,12 +69,28 @@ Settings read_settings(const Json& config) {
         if (mode == "mixed") search.budget_mode = SearchBudgetMode::Mixed;
         else if (mode != "fixed") throw std::invalid_argument("unknown budget_mode: "+mode);
         option(p,"max_depth",search.max_depth);
+        option(p,"segment_length",search.segment_length);
+        option(p,"root_noise_fraction",search.noise_fraction);
+        option(p,"root_noise_concentration",search.noise_concentration);
         option(p,"temperature",search.temperature);
         option(p,"fixed_budget",search.fixed_budget);
         option(p,"fast_budget",search.fast_budget);
         option(p,"slow_budget",search.slow_budget);
         option(p,"slow_probability",search.slow_probability);
         option(p,"parallel_games",s.selfplay.parallel_games);
+        option(p,"inference_batch_size",s.selfplay.inference_batch_size);
+        option(p,"profile_search",s.selfplay.profile);
+        auto& cache = s.selfplay.encoder_cache;
+        option(p,"encoder_cache_bytes",cache.bytes);
+        option(p,"forward_reserve_bytes",cache.forward_reserve_bytes);
+        option(p,"cache_across_moves",cache.across_moves);
+        option(p,"cache_lru",cache.lru);
+        option(p,"trace_encoder",cache.trace);
+        auto& resign = s.selfplay.resignation;
+        option(p,"resign_enabled",resign.enabled);
+        option(p,"resign_threshold",resign.threshold);
+        option(p,"resign_turns",resign.turns);
+        option(p,"resign_disable_probability",resign.disable_probability);
         option(p,"use_kv_cache",s.selfplay.use_kv_cache);
         option(p,"max_moves",s.selfplay.rules.max_moves);
         option(p,"komi",s.selfplay.rules.komi);
@@ -116,12 +132,20 @@ Json metric_fields(const TrainMetrics& metrics) {
 
 Json finished_fields(const FinishedGame& finished) {
     const auto& g = finished.record;
-    return {{"event","game_finished"},{"local_game_id","g"+std::to_string(finished.local_id)},
+    std::string ending;
+    switch (g.end_reason) {
+        case EndReason::TwoPasses: ending = "two_passes"; break;
+        case EndReason::MoveLimit: ending = "move_limit"; break;
+        case EndReason::Resignation: ending = "resignation"; break;
+    }
+    Json event{{"event","game_finished"},{"local_game_id","g"+std::to_string(finished.local_id)},
             {"fast_moves",finished.fast_moves},{"slow_moves",finished.slow_moves},
             {"game",{{"board_size",g.board_size},{"komi",g.rules.komi},{"max_moves",g.rules.max_moves},
                      {"model_step",g.model_step},{"ko_rule",g.ko_rule},{"black_result",g.black_result},
-                     {"end_reason",g.end_reason == EndReason::TwoPasses ? "two_passes" : "move_limit"},
+                     {"end_reason",ending},
                      {"move_count",g.move_count},{"record_text",g.record_text}}}};
+    if (!finished.encoder_trace.empty()) event["encoder_trace"] = finished.encoder_trace;
+    return event;
 }
 
 Json import_games(ReplayBuffer& pool, const Json& games) {

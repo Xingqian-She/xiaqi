@@ -106,6 +106,7 @@ async def open_engine(root: Path, settings: Message, trace: Trace, *, writer_fd:
     process = await asyncio.create_subprocess_exec(
         binary, str(root), json.dumps(settings, allow_nan=False), stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, start_new_session=True, pass_fds=() if writer_fd is None else (writer_fd,),
+        limit=4 << 20,  # 一盘可选的 Encoder 请求轨迹随完局事件交付。
     )
     client = EngineClient(process, trace)
     try:

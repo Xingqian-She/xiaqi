@@ -2,6 +2,7 @@
 #include <ATen/DeviceAccelerator.h>
 #include <iomanip>
 #include <sstream>
+#include <numeric>
 
 namespace xiaqi::engine {
 namespace fs = std::filesystem;
@@ -46,6 +47,22 @@ Json Session::end_selfplay() {
     result["simulations"] = collection_->simulations();
     result["prepared_roots"] = collection_->prepared_roots();
     result["cache_bytes"] = collection_->cache_bytes();
+    const auto& c = collection_->encoder_stats();
+    result["encoder_cache"] = {{"limit_bytes",c.limit},{"peak_bytes",c.peak},{"requests",c.requests},{"hits",c.hits},
+        {"boundary_requests",c.boundary_requests},{"boundary_hits",c.boundary_hits},{"evictions",c.evictions}};
+    const auto& stats = collection_->inference_stats();
+    auto forward = [](const ForwardCounts& c) -> Json {
+        return {{"batches",c.batches},{"samples",c.samples},{"milliseconds",c.milliseconds}};
+    };
+    result["forwards"] = {{"encoder",forward(stats.encoder)},{"prepare",forward(stats.preparation)},
+        {"decoder_root",forward(stats.root_decoder)},{"decoder_prefix",forward(stats.prefix_decoder)}};
+    const auto& rules = collection_->rule_timing();
+    result["rules_ms"] = rules.copy_ms + rules.play_ms + rules.legal_ms + rules.observation_ms;
+    result["rule_timing_ms"] = {{"copy",rules.copy_ms},{"play",rules.play_ms},{"legal",rules.legal_ms},{"observation",rules.observation_ms}};
+    auto depths = collection_->backup_depths();
+    while (depths.size() > 1 && depths.back() == 0) depths.pop_back();
+    result["backup_depths"] = depths;
+    result["root_backups"] = std::accumulate(depths.begin(),depths.end(),int64_t{0});
     collection_.reset();
     auto device = trainer_.model().device();
     if (device.is_cuda()) {
@@ -112,6 +129,31 @@ Json Session::unload_optimizer(const Json& args) {
 }
 
 Json Session::command(const std::string& name, const Json& args, const Json& task) {
+    if (name == "search_probe") {
+        if (collection_) throw std::logic_error("selfplay already active");
+        if (!args.at("prefixes").is_array()) throw std::invalid_argument("expected an array of probe histories");
+        std::vector<GoEnv> roots;
+        for (const auto& history : args.at("prefixes")) {
+            auto& env = roots.emplace_back(settings_.selfplay.rules);
+            for (auto action : history.get<std::vector<int>>())
+                if (!env.play(action)) throw std::invalid_argument("invalid probe history");
+        }
+        int games = static_cast<int>(roots.size());
+        if (!games) throw std::invalid_argument("empty probe");
+        auto seed = settings_.selfplay_seed;
+        std::mt19937_64 seeds(seed);
+        trainer_.stage_optimizer_cpu();
+        auto& model = trainer_.model();
+        if (model.device().is_cuda()) at::accelerator::resetPeakStats(model.device().index());
+        collection_ = std::make_unique<SelfPlay>(model,settings_.selfplay,games,step(),0,seeds,std::move(roots));
+        try {
+            while (collection_->completed() < games) collection_->advance({});
+            return end_selfplay();
+        } catch (...) {
+            collection_.reset();
+            throw;
+        }
+    }
     if (name == "status") {
         constexpr std::array locations{"fresh","device","cpu","disk","weights_only","failed_update"};
         return {{"task", task}, {"model_step", step()}, {"pool", pool_fields(pool_status())},
