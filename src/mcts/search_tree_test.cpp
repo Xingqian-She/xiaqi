@@ -53,6 +53,13 @@ TEST_CASE("three simulations select A, B, BB and back up in the parent's perspec
     CHECK(edges[2].action == kPass);
     CHECK(edges[2].visits == 0);
     CHECK(tree.completed_simulations() == 3);
+    CHECK(tree.search_value() == Catch::Approx((-.6f+.8f)/3));
+    const auto chosen = tree.visited_action(0);
+    CHECK(chosen.child_value == .6f);
+    CHECK_FALSE(chosen.terminal);
+    CHECK(chosen.edge.mean_value == Catch::Approx(-.6));
+    CHECK(tree.visited_action(1).child_value == 0);
+    CHECK_THROWS_AS(tree.visited_action(kPass), std::invalid_argument);
     CHECK(initial[1].visits == 0);
 }
 
@@ -142,7 +149,11 @@ TEST_CASE("noise mixes once on normalized real-root edges and terminal visits re
     std::gamma_distribution<double> gamma(5);
     double first = gamma(reference), second = gamma(reference);
     SearchTree tree(std::array{kPass,1},p,{8,10});
-    tree.mix_root_noise(.25,10,rng);
+    RootPolicy policy;
+    tree.mix_root_noise(.25,10,rng,&policy);
+    REQUIRE(policy.noise);
+    CHECK(policy.model[1] == .75);
+    CHECK((*policy.noise)[1] == Catch::Approx(first/(first+second)));
     auto edges = tree.root_edges();
     REQUIRE(edges.size() == 2);
     CHECK(edges[0].prior == Catch::Approx(.75*.75 + .25*first/(first+second)));
@@ -161,6 +172,22 @@ TEST_CASE("noise mixes once on normalized real-root edges and terminal visits re
     CHECK(tree.backup_depths()[2] > 0);
     CHECK(tree.search_value() == Catch::Approx(tree.backup_depths()[2]/8.));
     CHECK(tree.root_edges()[0].prior == edges[0].prior);
+}
+
+TEST_CASE("a terminal root action is exact and a sole candidate has no noise sample") {
+    SearchTree tree(std::array{kPass},single_prior(kPass),{4,0});
+    std::mt19937_64 rng(1), before = rng;
+    RootPolicy policy;
+    tree.mix_root_noise(.25,10,rng,&policy);
+    CHECK_FALSE(policy.noise);
+    CHECK(rng == before);
+    tree.complete_terminal(tree.next_leaf(),1);
+    CHECK_FALSE(tree.next_leaf());
+    auto action = tree.visited_action(kPass);
+    CHECK(action.terminal);
+    CHECK(action.child_value == 1);
+    CHECK(action.edge.mean_value == -1);
+    CHECK(action.edge.visits == 4);
 }
 
 TEST_CASE("only the pending request can be completed and invalid predictions can be retried") {

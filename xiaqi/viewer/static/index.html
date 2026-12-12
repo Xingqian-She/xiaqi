@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>小棋 · 对局复盘</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><div class="bar">
+  <div class="brand"><svg viewBox="0 0 36 36" width="34" height="34" aria-hidden="true">
+    <rect width="36" height="36" rx="9" fill="#17634e"/>
+    <path d="M5 12H31M5 24H31M12 5V31M24 5V31" stroke="#9bc7b6" fill="none"/>
+    <circle cx="12" cy="12" r="5.7" fill="#fff"/><circle cx="24" cy="24" r="5.7" fill="#172a26"/>
+  </svg>小棋</div>
+  <nav><button id="playTab" class="active">对局复盘</button><button id="trialTab">认输试算</button></nav>
+  <span class="grow"></span><span id="experiment"></span><span id="connection" role="status">连接中</span>
+</div></header>
+<main>
+  <div id="notice" role="status" hidden></div>
+  <div id="empty" class="card">正在读取对局…</div>
+  <section id="play" hidden>
+    <div class="workspace">
+      <aside class="card list">
+        <div class="pad">
+          <div class="row"><h2>采棋轮次</h2><button class="link" id="latest" hidden>查看最新</button></div>
+          <select id="round" aria-label="采棋轮次"></select>
+          <div class="hint" id="roundTime"></div>
+        </div>
+        <div class="listTitle row"><h2>本轮对局</h2><span id="amount"></span></div>
+        <div id="games"></div>
+      </aside>
+      <div class="card boardCard">
+        <div class="row"><h2 id="moveTitle">棋盘</h2><div class="switch" id="position">
+          <button data-id="before">落子前</button><button class="active" data-id="after">落子后</button>
+        </div></div>
+        <svg id="board" viewBox="0 0 500 500" role="img" aria-label="九路围棋棋盘"></svg>
+        <div class="controls">
+          <button id="first" aria-label="初始空盘" title="初始空盘 · Home"><svg><path d="M6 5V19M18 5L10 12L18 19"/></svg></button>
+          <button id="prev" aria-label="上一手" title="上一手 · ←"><svg><path d="M15 5L8 12L15 19"/></svg></button>
+          <input id="step" type="range" min="0" max="1" value="0" aria-label="复盘手数">
+          <span id="progress"></span>
+          <button id="next" aria-label="下一手" title="下一手 · →"><svg><path d="M9 5L16 12L9 19"/></svg></button>
+          <button id="last" aria-label="终局" title="终局 · End"><svg><path d="M18 5V19M6 5L14 12L6 19"/></svg></button>
+        </div>
+      </div>
+      <div class="card details">
+        <div class="row"><h2>逐手搜索</h2><div class="switch" id="view">
+          <button class="active" data-id="turn">本手</button><button data-id="B">黑方</button><button data-id="W">白方</button>
+        </div></div>
+        <div class="readout">
+          <div><span>根模型估值 v</span><strong id="value">—</strong><small id="valuePct"></small></div>
+          <div><span>根搜索均值</span><strong id="mean">—</strong><small id="meanPct"></small></div>
+        </div>
+        <div class="row caption"><span id="perspective"></span><span id="budget"></span></div>
+        <table class="numbers">
+          <thead><tr><th>指标</th><th>根节点 <small>ROOT</small></th><th>实走动作 <small>ACTION</small></th></tr></thead>
+          <tbody id="fields"></tbody>
+        </table>
+        <div class="hint" id="raw"></div>
+        <div class="info">
+          <div><span>权重版本</span><b id="model"></b></div>
+          <div><span>搜索时间</span><b id="time"></b></div>
+          <div><span>终局结果</span><b id="result"></b></div>
+        </div>
+        <details><summary>如何理解这些数字</summary>
+        <p>根节点来自落子前的搜索。动作 v 是首次评估子节点时的值，原始视角属于下一方。表中 v 和 mean 已换算到上方所选视角。动作 mean 为实走入边的平均回报。规则终局直接取精确胜负。</p>
+        <p>p_model 是合法动作先验，p 是混入探索噪声后的实际先验。p_logit 为模型原始分数，p_noise 为归一化噪声分量。未抽样、无入边和未建模的即时奖励都显示为 —。</p>
+        <p>百分比按 (1 + 价值) / 2 换算，和棋计半胜，仅供参考。认输依据为本手执子方的根搜索均值。</p></details>
+      </div>
+    </div>
+    <div class="card trend">
+      <div class="row"><h2>逐手估值 <span class="tag">黑方视角</span></h2>
+        <div class="legend"><span>模型 v</span><span>搜索 mean</span><span>认输阈值</span></div>
+      </div>
+      <svg id="plot" viewBox="0 0 1000 156" preserveAspectRatio="none" role="img" aria-label="黑方估值曲线，点击跳转"></svg>
+      <div id="hits"></div>
+    </div>
+  </section>
+  <section id="trial" hidden>
+    <div class="card study">
+      <div class="row"><h1>认输试算</h1><select id="studyRound" aria-label="试算轮次"></select></div>
+      <p id="studyInfo"></p>
+      <div class="switch" id="group"><button data-id="natural" class="active">全部自然完局</button><button data-id="exempt">随机豁免局</button></div>
+      <div id="studyTable"></div>
+      <p>每盘每档只计第一次触发。仅统计按棋规结束的对局，排除实际认输局。若已经开启认输，请优先观察随机豁免局，避免遗漏提前结束的棋局造成偏差。</p>
+      <p>误认输率 = 触发方最终获胜的盘数 ÷ 触发盘数，和棋单列。节省手数从触发手开始估算，含当手。没有触发样本时显示 —。</p>
+    </div>
+    <div class="card study"><h2>历轮对照</h2><div id="history"></div></div>
+  </section>
+</main>
+</body>
+</html>

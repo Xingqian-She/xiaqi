@@ -186,7 +186,7 @@ int serve(Session& session, const ServerObserver& observer) {
             if (name == "selfplay") {
                 job = Job{id,name};
                 int games = field<int>(request,"games");
-                session.begin_selfplay(games);
+                session.begin_selfplay(games,request);
                 job->requested = games;
                 continue;
             }

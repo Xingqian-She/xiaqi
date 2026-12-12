@@ -20,6 +20,7 @@ class GameDelivery:
         self.received = 0
         self.ids: set[str] = set()
         self.committed: list[Message] = []
+        self.reviews: list[tuple[Message, Message]] = []  # 已提交行及其独立诊断，绝不回填到经验池。
         self.errors: list[Message] = []
         self.fast_moves = self.slow_moves = 0
 
@@ -47,6 +48,8 @@ class GameDelivery:
             self.log("commit_error", item)
         else:
             self.committed.append({**game, "game_id": game_id})
+            if "review" in event:
+                self.reviews.append((self.committed[-1], event["review"]))
             self.log("committed", {**identity, "game_id": game_id, "move_count": game["move_count"],
                                    "end_reason": game["end_reason"], "model_step": self.step})
 

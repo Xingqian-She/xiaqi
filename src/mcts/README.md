@@ -40,6 +40,8 @@ int main() {
 
 按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L mcts --output-on-failure`。
 
+抽样时可向 `mix_root_noise` 传入 `RootPolicy*`，取得合法候选的混合前先验和本次实际抽到的噪声。搜满后、销毁树前调用 `visited_action(action)`，得到已访问入边的统计与子节点最初估值的副本。入边 Q 属于根执子方，子节点原值属于下一方。规则终局有单独标志。[公开契约](search_tree.h) · [搜索树实现](search_tree.cpp) · [取值和视角测试](search_tree_test.cpp)
+
 `max_depth=0` 表示整树不限深度。每次回传最多新建一个节点，深度直方图可按回传预算分配。棋规终局和显式正深度上限都可直接复用已保存的叶值。重编码只影响评估上下文，`SearchTree` 始终从同一个真实根选路和回传。[分段和终局示例](../search_move/README.md#手算深层回传)
 
 合批调用方在 `next_leaf()` 返回非空请求后调用 `pending_nodes(request)`，取得独立的祖先编号数组和拟分配子节点编号。ROOT 编号为 0，节点按本手成功回填的顺序编号。传入错树或已回填的请求会抛出异常。树上的编号用来查本盘的 KV 槽，树本身只保存 CPU 搜索状态。[公开声明](search_tree.h) · [合批推理](../selfplay/README.md)

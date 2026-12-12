@@ -8,8 +8,8 @@ heads = 12
 ffn_width = 2112
 encoder_layers = 32
 decoder_layers = 4
-board_rope_base = 100.0
-depth_rope_base = 256.0
+board_rope_base = 24.0
+depth_rope_base = 14.0
 
 [optimizer]
 lr = 0.0002

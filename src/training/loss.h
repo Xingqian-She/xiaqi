@@ -7,6 +7,8 @@
 namespace xiaqi {
 
 enum Head { Policy, Value, Score, HeadCount };
+/// 总损失中每头全批均值的权重，分深度损失贡献也按同一权重分摊。
+inline constexpr std::array<double, HeadCount> kLossWeights{1., 1., .1};
 struct LabelCounts {
     std::array<int64_t, HeadCount> total{};
     std::array<std::vector<int64_t>, HeadCount> by_depth;

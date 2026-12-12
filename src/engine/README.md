@@ -15,6 +15,8 @@ Python 启动 `xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON`，在同一进程内�
 
 ## 入口与代表性测试
 
+轮末展示使用独立的 [xiaqi_replay](replay_main.cpp)。向 stdin 写一次已提交的 `games` 行数组，即可从 stdout 读取对应的棋盘、执子方历史、动作编号与 GTP 坐标、访问计数和分差。复盘错误时整批退出非零并写 stderr。与 `add_games` 共用 [game_from_row](game_json.h) 和[棋谱解码](game_json.cpp)，按 [replay_game](../game_replay/README.md) 核验，无须加载模型。[Python 调用](../../xiaqi/viewer/archive.py) · [提子、停一手与认输用例](../../xiaqi/viewer/viewer_test.py)
+
 | 要核对的行为 | 契约 | 实现 | 测试 |
 | --- | --- | --- | --- |
 | `engine_main` 启动引擎，输入线程收件，执行线程在推理批或完整更新之间处理命令 | [线程与进程入口](server.h) | [派发与回执](server.cpp) | [并发、busy 和退出回执](protocol_test.py) |

@@ -2,21 +2,26 @@
 #include "go_observation/root_observation.h"
 #include <c10/core/InferenceMode.h>
 #include <algorithm>
+#include <chrono>
 
 namespace xiaqi {
 namespace {
 
-std::vector<SearchPrediction> predictions(const ModelOutput& out) {
+std::vector<SearchPrediction> predictions(const ModelOutput& out, torch::Tensor* raw = nullptr) {
     // 单盘完整前缀和多盘已选好的末位均取最后一列，整批先验与胜负一次传回 CPU。
-    auto priors = out.logits.select(1, -1).softmax(-1);
+    auto logits = out.logits.select(1, -1);
+    auto priors = logits.softmax(-1);
     auto values = out.v.narrow(1, out.v.size(1)-1, 1);
-    auto packed = torch::cat({priors, values}, 1).cpu().contiguous();
+    // 只在含抽样盘的真实根批附加 logits，避免逐盘同步 GPU。
+    auto packed = (raw ? torch::cat({priors, values, logits}, 1)
+                       : torch::cat({priors, values}, 1)).cpu().contiguous();
+    if (raw) *raw = packed.narrow(1,kActionCount+1,kActionCount);
     auto data = packed.const_data_ptr<float>();
     std::vector<SearchPrediction> result(packed.size(0));
     for (auto& row : result) {
         std::copy_n(data, kActionCount, row.priors.begin());
         row.value = data[kActionCount];
-        data += kActionCount+1;
+        data += packed.size(1);
     }
     return result;
 }
@@ -36,24 +41,6 @@ RootEvaluator model_root_evaluator(MuZeroModel& model) {
         };
         return RootEvaluation{evaluate({}), evaluate};
     };
-}
-
-void ResignOptions::validate() const {
-    if (!(threshold >= -1 && threshold <= 1) || turns < 1 || !(disable_probability >= 0 && disable_probability <= 1))
-        throw std::invalid_argument("invalid resignation options");
-}
-
-Resignation::Resignation(ResignOptions options, std::mt19937_64& rng) : options_(options) {
-    options.validate();
-    active_ = options.enabled && !std::bernoulli_distribution(options.disable_probability)(rng);
-}
-
-bool Resignation::observe(Player player, double value) {
-    if (!(value >= -1 && value <= 1)) throw std::invalid_argument("invalid root search value");
-    if (!active_) return false;
-    int& count = counts_[player == Player::Black ? 0 : 1];
-    count = value < options_.threshold ? count+1 : 0;
-    return count >= options_.turns;
 }
 
 SelfPlay::Game::Game(GoEnv start, uint64_t id, uint64_t seed, ResignOptions resign)
@@ -78,6 +65,12 @@ SelfPlay::SelfPlay(MuZeroModel& model, SelfPlayOptions options, int games, int64
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
       backup_depths_(SearchLimits{options.search.maximum_budget(),options.search.max_depth}.depth_bins()) {
     options_.validate();
+    auto& indices = options_.review_games;
+    std::ranges::sort(indices);
+    if (indices.size() >= size_t(games) || (!indices.empty() && (indices.front()<0 || indices.back()>=games))
+        || std::ranges::adjacent_find(indices) != indices.end())
+        throw std::invalid_argument("invalid review game indices");
+    if (options_.trial_resign) report_.emplace();
     if (!probe_roots_.empty() && (probe_roots_.size() != size_t(games) ||
         std::ranges::any_of(probe_roots_, [](const GoEnv& env) {return env.result().has_value();})))
         throw std::invalid_argument("expected one nonterminal probe root per game");
@@ -109,10 +102,24 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     }
     auto depths = g.tree->backup_depths();
     for (size_t d = 1; d < depths.size(); ++d) backup_depths_[d] += depths[d];
-    if (g.resignation.observe(g.env.to_play(),g.tree->search_value())) {
+    const auto player = g.env.to_play();
+    const double mean = g.tree->search_value();
+    if (report_) g.trials.observe(player,mean,g.env.move_count()+1,options_.resignation.turns);
+    if (g.review) {
+        auto now = std::chrono::system_clock::now().time_since_epoch();
+        g.review->turns.push_back({std::chrono::duration_cast<std::chrono::milliseconds>(now).count(),
+                                   g.tree->root_value(),mean,g.tree->completed_simulations()});
+    }
+    if (g.resignation.observe(player,mean)) {
         g.env.resign();
     } else {
         auto move = finish_search_move(g.env,*g.tree,options_.search.temperature,g.move_rng);
+        if (g.review) {
+            const auto id = move.move.action;
+            const auto& p = g.review->policy;
+            g.review->turns.back().action = ActionReview{g.tree->visited_action(id), p.model[id],
+                g.review->logits[id], p.noise ? std::optional((*p.noise)[id]) : std::nullopt};
+        }
         simulations_ += move.budget;
         if (options_.search.budget_mode == SearchBudgetMode::Mixed) {
             if (move.budget == options_.search.slow_budget) ++g.slow;
@@ -132,7 +139,16 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
         GameRecord record{.model_step=step_, .rules=options_.rules, .move_count=g.env.move_count(),
                           .black_result=result->black_result, .end_reason=result->reason,
                           .record_text=serialize_record_text(g.moves)};
-        FinishedGame finished{g.id,std::move(record),g.fast,g.slow,cache_.end_game(slot)};
+        FinishedGame finished{.local_id=g.id, .record=std::move(record), .fast_moves=g.fast,
+                              .slow_moves=g.slow, .encoder_trace=cache_.end_game(slot)};
+        if (report_) {
+            report_->natural.add(g.trials,*result,g.env.move_count());
+            if (g.resignation.exempt()) report_->exempt.add(g.trials,*result,g.env.move_count());
+        }
+        if (g.review) {
+            finished.review = GameReview{int(g.id-first_id_),std::move(g.review->turns),
+                report_ ? std::optional(g.trials) : std::nullopt, g.resignation.exempt()};
+        }
         ++completed_;
         games_[slot].reset();
         on_game(std::move(finished));
@@ -153,14 +169,19 @@ void SelfPlay::roots(std::span<const int> slots, const OnFinishedGame& on_game) 
     }
     auto roots = anchors.empty() ? inference_.prepare(slots,torch::stack(observations)) :
                                  inference_.prepare_encoded(slots,cache_.resolve(slots,anchors,true,true));
-    auto rows = predictions(roots.predictions);
+    torch::Tensor logits;
+    bool capture = std::ranges::any_of(slots,[&](int s) { return bool(games_[s]->review); });
+    auto rows = predictions(roots.predictions,capture ? &logits : nullptr);
     for (size_t b = 0; b < slots.size(); ++b) {
         auto& g = *games_[slots[b]];
         const auto limits = draw_search_limits(options_.search,g.budget_rng);
         g.root = roots.handles[b];
         g.tree = std::make_unique<SearchTree>(g.env.legal_actions(),rows[b],limits);
         std::mt19937_64 noise(g.noise_seeds());
-        g.tree->mix_root_noise(options_.search.noise_fraction,options_.search.noise_concentration,noise);
+        if (g.review)
+            std::copy_n(logits[b].const_data_ptr<float>(), kActionCount, g.review->logits.begin());
+        g.tree->mix_root_noise(options_.search.noise_fraction,options_.search.noise_concentration,noise,
+                               g.review ? &g.review->policy : nullptr);
         select_or_play(slots[b],on_game);
     }
 }
@@ -201,6 +222,8 @@ void SelfPlay::advance(const OnFinishedGame& on_game) {
         if (!g && started_ < requested_) {
             GoEnv start = probe_roots_.empty() ? GoEnv(options_.rules) : probe_roots_.at(started_);
             g.emplace(std::move(start),first_id_+started_,seeds_(),options_.resignation);
+            if (std::ranges::binary_search(options_.review_games,started_))
+                g->review = std::make_unique<Game::Review>();
             ++started_;
         }
         if (!g) continue;

@@ -10,5 +10,4 @@
 ## 可选扩展
 
 - **GTP 人机对弈。** 以后可以接入 `play`、`genmove` 等交互命令。已有可复用的坐标转换、真实棋规、固定预算单手搜索和权重加载接口。[动作与坐标](../../src/go_env/README.md) · [单手搜索](../../src/search_move/README.md) · [引擎协议](../../src/engine/协议.md)
-- **浏览器观战。** 引擎已能列出在途对局。若以后加入 `watch` 订阅和逐手快照，可以把落子后的棋盘与落子前的根价值、执子方及访问次数一起展示。快照、浏览器连接与界面均为设想。[当前查询接口](../../src/engine/协议.md#状态查询) · [单手结果](../../src/search_move/search_move.h)
-- **TensorBoard 导出。** 以后可以把已记录的训练指标导出为曲线。目前的读取入口是每个实验的 `events.jsonl`。[训练日志](../../xiaqi/README.md#读取实验日志)
+- **浏览器实时观战。** 现在已有[已完成对局的逐手复盘](../../xiaqi/viewer/README.md)与 [TensorBoard](../../xiaqi/metrics/README.md)。若以后需要观看在途对局，可考虑在[当前查询接口](../../src/engine/协议.md#状态查询)上增加 `watch` 订阅。

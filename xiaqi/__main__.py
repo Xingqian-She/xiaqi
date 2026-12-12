@@ -19,6 +19,7 @@ def main() -> int:
         cmd.add_argument("--steps", type=int, help="本次新增的更新数")
         cmd.add_argument("--mode", choices=["train","collect","mixed"], help="覆盖实验的运行模式")
         cmd.add_argument("--games", type=int, help="只采集模式本次总局数")
+        cmd.add_argument("--show-games", type=int, help="每轮展示盘数，默认至多 8，须小于完整轮局数，0 关闭")
     new.add_argument("--config", type=Path, help="新实验采用的 TOML")
     resume.add_argument("--checkpoint", type=Path, help="显式选择本实验的最新档")
     args = parser.parse_args()
@@ -26,7 +27,7 @@ def main() -> int:
         asyncio.run(run_experiment(args.name, new=args.command == "new",
                                    config_file=getattr(args, "config", None),
                                    checkpoint=getattr(args, "checkpoint", None), steps=args.steps,
-                                   mode=args.mode, games=args.games))
+                                   mode=args.mode, games=args.games, show_games=args.show_games))
     except Exception as exc:
         print(f"xiaqi：{exc}", file=sys.stderr)
         return 1

@@ -31,9 +31,21 @@ struct SearchLimits {
 
 struct SearchEdgeStats {
     ActionId action;
-    double prior;           ///< 候选动作上的归一化模型先验 P。
+    double prior;           ///< 选边用的先验 P，真实根混入噪声后为混合值。
     std::uint32_t visits;   ///< 此边已完成的模拟数 N。
     double mean_value;      ///< 父节点执子方视角的平均回报 Q，未访问时为 0。
+};
+
+/// 可选的真实根诊断，按动作 ID 取值，仅合法边有意义。未实际抽样时 noise 为空。
+struct RootPolicy {
+    std::array<double, kActionCount> model{};
+    std::optional<std::array<double, kActionCount>> noise;
+};
+
+struct VisitedAction {
+    SearchEdgeStats edge;  ///< 入边统计，mean_value 为根执子方视角。
+    float child_value;      ///< 子节点最初的估值，视角为下一执子方。
+    bool terminal;          ///< true 表示 child_value 来自棋规，未做模型推理。
 };
 
 /// 一次叶评估请求。持有从本手根出发的完整动作前缀，拷贝可跨队列共享只读内容。
@@ -73,7 +85,11 @@ public:
     void complete_terminal(const LeafRequest& request, int value);
     /// 根构造后、首次选边前至多调用一次。对合法先验混入 Dirichlet(total_concentration/n)。
     /// fraction 属于 [0,1]，总浓度有限且为正。零比例不消耗 rng。
-    void mix_root_noise(double fraction, double total_concentration, std::mt19937_64& rng);
+    /// snapshot 非空时同步写入混合前合法先验和实际使用的归一化噪声，不额外抽样。
+    void mix_root_noise(double fraction, double total_concentration, std::mt19937_64& rng,
+                        RootPolicy* snapshot = nullptr);
+    /// 复制已回传的真实根边和子节点初值。非法或未访问的动作抛 invalid_argument。
+    VisitedAction visited_action(ActionId action) const;
     /// 已完成回传的根执子方平均回报 sum(NQ)/sum(N)，范围 [-1,1]。零访问抛 logic_error。
     double search_value() const;
     /// 每次回传的完整路径深度直方图，索引 0 为真实根。视图有效至树销毁。
@@ -95,6 +111,7 @@ private:
         float value;
         int visits = 0;  // 从这个节点出发的各边访问数之和。
         std::vector<Edge> edges;
+        bool terminal = false;
     };
     struct PathEdge {
         std::size_t parent;

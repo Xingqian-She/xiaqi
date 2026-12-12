@@ -205,6 +205,76 @@ TEST_CASE("resignation tracks each player, resets at equality and draws one exem
     CHECK(rng == after_draw);
 }
 
+TEST_CASE("review keeps the unmodified root logit and distinguishes terminal values from model values") {
+    c10::InferenceMode guard;
+    MuZeroModel model(test_model::small());
+    prefer_pass(model);
+    model.eval();
+    auto empty = torch::empty({1,0},torch::kInt64);
+    auto root = model.forward(root_observation(GoEnv{}).unsqueeze(0),empty,torch::zeros({1},torch::kInt64));
+    auto child = model.forward(root_observation(GoEnv{}).unsqueeze(0),torch::full({1,1},kPass,torch::kInt64),
+                               torch::ones({1},torch::kInt64));
+    SelfPlayOptions options;
+    options.search = {.fixed_budget=1, .temperature=0};
+    options.parallel_games = 1;
+    options.review_games = {1};
+    options.trial_resign = true;
+    options.resignation = {.enabled=true, .threshold=1, .turns=1, .disable_probability=1};
+    std::mt19937_64 seeds(44);
+    SelfPlay task(model,options,2,0,40,seeds);
+    while (task.completed() < 2) {
+        task.advance([&](FinishedGame game) {
+            if (game.local_id == 40) {
+                CHECK_FALSE(game.review);
+                return;
+            }
+            REQUIRE(game.review);
+            REQUIRE(game.review->exempt);
+            REQUIRE(game.review->turns.size() == 2);
+            const auto& first = game.review->turns[0];
+            REQUIRE(first.action);
+            CHECK(first.action->selected.edge.action == kPass);
+            CHECK(std::abs(first.action->logit - root.logits[0][0][kPass].item<float>()) < 1e-5);
+            CHECK(std::abs(first.value - root.v[0][0].item<float>()) < 1e-5);
+            CHECK(std::abs(first.action->selected.child_value - child.v[0][1].item<float>()) < 1e-5);
+            CHECK_FALSE(first.action->selected.terminal);
+            const auto& last = game.review->turns.back();
+            REQUIRE(last.action);
+            CHECK(last.action->selected.terminal);
+            CHECK(last.action->selected.child_value == -1);
+            CHECK(last.mean == 1);
+        });
+    }
+    REQUIRE(task.trial_report());
+    CHECK(task.trial_report()->natural.games == 2);
+    CHECK(task.trial_report()->exempt.games == 2);
+}
+
+TEST_CASE("shadow resignations count the first crossing only and exclude actual resignations") {
+    ResignTrials trials;
+    trials.observe(Player::Black,-1,1,2);
+    trials.observe(Player::White,-.96,2,2);
+    trials.observe(Player::Black,-.95,3,2);
+    trials.observe(Player::White,-.97,4,2);
+    trials.observe(Player::Black,-1,5,2);
+    trials.observe(Player::White,-1,6,2);
+    REQUIRE(trials.hits[0].turn == 3);
+    REQUIRE(trials.hits[0].player == Player::Black);
+    REQUIRE(trials.hits[1].turn == 4);
+    REQUIRE(trials.hits[1].player == Player::White);
+    REQUIRE(trials.hits[2].turn == 0);
+    TrialGroup group;
+    group.add(trials,{EndReason::MoveLimit,-1},6);
+    group.add(trials,{EndReason::TwoPasses,0},8);
+    group.add(trials,{EndReason::Resignation,1},6);
+    CHECK(group.games == 2);
+    CHECK(group.counts[0].losses == 1);
+    CHECK(group.counts[1].wins == 1);
+    CHECK(group.counts[1].draws == 1);
+    CHECK(group.counts[1].turn_sum == 8);
+    CHECK(group.counts[1].saved_moves == 8);
+}
+
 TEST_CASE("encoder cache compares full inputs, isolates games and keeps live storage within the byte limit") {
     c10::InferenceMode guard;
     auto config = test_model::small();

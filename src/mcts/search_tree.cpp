@@ -36,11 +36,16 @@ SearchTree::SearchTree(std::span<const ActionId> legal_actions, const SearchPred
     nodes_.push_back(make_node(root, legal_mask(legal_actions), false));
 }
 
-void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19937_64& rng) {
+void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19937_64& rng,
+                                RootPolicy* snapshot) {
     if (!(fraction >= 0 && fraction <= 1 && concentration > 0 && std::isfinite(concentration)))
         throw std::invalid_argument("invalid root noise parameters");
     if (mixed_noise_ || pending_ || completed_simulations()) throw std::logic_error("root noise already fixed");
     auto& edges = nodes_.front().edges;
+    if (snapshot) {
+        *snapshot = {};
+        for (const auto& edge : edges) snapshot->model[edge.stats.action] = edge.stats.prior;
+    }
     if (fraction > 0 && edges.size() > 1) {
         std::gamma_distribution<double> gamma(concentration / edges.size());
         std::vector<double> weights(edges.size());
@@ -48,12 +53,25 @@ void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19
         for (auto& w : weights) { w = gamma(rng); sum += w; }
         // 极小浓度的 Gamma 样本可能全部下溢；对称极限均匀选一个尖峰。
         if (sum == 0) { weights[std::uniform_int_distribution<size_t>(0,edges.size()-1)(rng)] = 1; sum = 1; }
+        if (snapshot) snapshot->noise.emplace();
         for (size_t i = 0; i < edges.size(); ++i) {
             auto& p = edges[i].stats.prior;
-            p = (1-fraction)*p + fraction*(weights[i]/sum);
+            const double noise = weights[i]/sum;
+            if (snapshot) (*snapshot->noise)[edges[i].stats.action] = noise;
+            p = (1-fraction)*p + fraction*noise;
         }
     }
     mixed_noise_ = true;
+}
+
+VisitedAction SearchTree::visited_action(ActionId action) const {
+    for (const auto& edge : nodes_.front().edges) {
+        if (edge.stats.action == action && edge.child) {
+            const auto& child = nodes_[*edge.child];
+            return {edge.stats, child.value, child.terminal};
+        }
+    }
+    throw std::invalid_argument("expected a visited root action");
 }
 
 double SearchTree::search_value() const {
@@ -171,7 +189,7 @@ void SearchTree::complete_leaf(const LeafRequest& request, const SearchPredictio
 void SearchTree::complete_terminal(const LeafRequest& request, int value) {
     check_pending(request);
     if (value < -1 || value > 1) throw std::invalid_argument("invalid terminal result");
-    attach(Node{.value=static_cast<float>(value)});
+    attach(Node{.value=static_cast<float>(value), .terminal=true});
 }
 
 void SearchTree::attach(Node node) {

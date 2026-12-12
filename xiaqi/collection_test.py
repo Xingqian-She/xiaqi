@@ -18,6 +18,7 @@ from .experiment import locked_experiment, read_config
 from .run import _result, refill_from_database, run_experiment
 from .run_test import ExperimentCase, foreground
 from .search_benchmark import cache_report, shadow_misses
+from .viewer.archive import Archive
 
 
 class CollectionTest(ExperimentCase):
@@ -99,6 +100,13 @@ class CollectionTest(ExperimentCase):
                              ("resignation", -1, 0, ""))
         result = next(e for e in self.last_run() if e["kind"] == "collection")
         self.assertEqual((result["root_backups"], result["simulations"]), (8, 0))
+        archive = Archive(self.root)
+        item, = archive.rounds()
+        self.assertEqual(item["resignation"]["natural"]["games"], 0)
+        shown = archive.game(item["round_id"], item["games"][0]["game_id"])
+        self.assertEqual(shown["players"], ["B"])
+        self.assertIsNone(shown["turns"][0]["action"])
+        self.assertEqual(shown["turns"][0]["root"]["count"], 4)
 
     def test_real_mixed_moves_pool_labels_and_new_weight_round(self):
         # 一手一盘，K=0，B 等于池容量；所有落子前起点各抽一次，可精确核对策略标签数。
@@ -153,6 +161,10 @@ class CollectionTest(ExperimentCase):
         self.assertEqual((state["optimizer_location"],state["pool_allocated"]), ("weights_only",False))
         rounds = [r for r in log if r["kind"] == "collection"]
         self.assertEqual([(r["model_step"],r["received"],r["committed"]) for r in rounds], [(0,2,2),(0,1,1)])
+        # 中断轮的已提交棋谱仍可回填，但不能当作完整轮发布或纳入试算。
+        archive = Archive(self.root)
+        self.assertEqual([item["round"] for item in archive.rounds()], [1])
+        self.assertEqual([item["collected"] for item in archive.summaries()], [2])
         events = [r for r in log if r.get("event") == "game_finished"]
         self.assertEqual(len({r["local_game_id"] for r in events}), 3)
         self.assertEqual(len(self.rows()), 3)
@@ -294,6 +306,8 @@ class CollectionTest(ExperimentCase):
             else:
                 self.assertEqual(summary["errors"][0]["status"],failure)
                 self.assertIn("local_game_id",summary["errors"][0])
+                self.assertFalse(Archive(self.root).rounds())
+                self.assertFalse(Archive(self.root).summaries())
 
     def test_conflicting_mixed_policy_threshold_is_a_startup_error(self):
         cfg = self.config({"max_depth = 3": 'max_depth = 3\nbudget_mode = "mixed"'})

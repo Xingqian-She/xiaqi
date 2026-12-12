@@ -8,26 +8,31 @@ void option(const Json& object, const char* key, T& value) {
     if (object.contains(key)) value = field<T>(object, key);
 }
 
-GameRecord game_from_row(const Json& row) {
-    GameRecord r;
-    r.game_id = field<GameId>(row, "game_id");
-    r.model_step = field<int64_t>(row, "model_step");
-    r.board_size = field<int>(row, "board_size");
-    r.rules.komi = field<double>(row, "komi");
-    r.ko_rule = field<std::string>(row, "ko_rule");
-    r.rules.max_moves = field<int>(row, "max_moves");
-    r.move_count = field<int>(row, "move_count");
-    r.black_result = field<int>(row, "black_result");
-    auto ending = field<std::string>(row, "end_reason");
-    if (ending == "two_passes") r.end_reason = EndReason::TwoPasses;
-    else if (ending == "move_limit") r.end_reason = EndReason::MoveLimit;
-    else if (ending == "resignation") r.end_reason = EndReason::Resignation;
-    else throw FieldError("end_reason", "unknown ending: " + ending);
-    r.record_text = field<std::string>(row, "record_text");
-    return r;
-}
-
 Json loss_fields(LossMean value) { return {{"count", value.count}, {"mean", value.mean}}; }
+
+Json review_fields(const GameReview& review) {
+    Json turns = Json::array(), hits = Json::array();
+    for (const auto& turn : review.turns) {
+        Json action = nullptr;
+        if (turn.action) {
+            const auto& a = *turn.action;
+            const auto& edge = a.selected.edge;
+            action = {{"id",edge.action},{"p",edge.prior},{"p_model",a.model_prior},{"p_logit",a.logit},
+                      {"p_noise",a.noise ? Json(*a.noise) : Json(nullptr)},{"v",a.selected.child_value},
+                      {"terminal",a.selected.terminal},{"mean",edge.mean_value},{"count",edge.visits}};
+        }
+        turns.push_back({{"time_ms",turn.time_ms},{"action",std::move(action)},
+                         {"root",{{"v",turn.value},{"mean",turn.mean},{"count",turn.visits}}}});
+    }
+    if (review.trials) {
+        for (size_t i = 0; i < kTrialThresholds.size(); ++i) {
+            auto hit = review.trials->hits[i];
+            if (hit.turn) hits.push_back({{"threshold",kTrialThresholds[i]},{"turn",hit.turn},
+                                          {"player",hit.player == Player::Black ? "B" : "W"}});
+        }
+    }
+    return {{"index",review.index},{"turns",std::move(turns)},{"hits",std::move(hits)},{"exempt",review.exempt}};
+}
 
 }  // namespace
 
@@ -122,7 +127,7 @@ Json metric_fields(const TrainMetrics& metrics) {
         const auto& h = metrics.heads[i];
         auto depths = Json::array();
         for (auto value : h.by_depth) depths.push_back(loss_fields(value));
-        heads[names[i]] = {{"full", loss_fields(h.full)}, {"by_depth", std::move(depths)}};
+        heads[names[i]] = {{"weight", kLossWeights[i]}, {"full", loss_fields(h.full)}, {"by_depth", std::move(depths)}};
     }
     Json result{{"model_step", metrics.model_step}, {"learning_rate", metrics.learning_rate}, {"total_loss", metrics.total_loss},
                 {"heads", std::move(heads)}, {"gradient_norm", metrics.gradient_norm}, {"clipped", metrics.clipped}};
@@ -145,7 +150,22 @@ Json finished_fields(const FinishedGame& finished) {
                      {"end_reason",ending},
                      {"move_count",g.move_count},{"record_text",g.record_text}}}};
     if (!finished.encoder_trace.empty()) event["encoder_trace"] = finished.encoder_trace;
+    if (finished.review) event["review"] = review_fields(*finished.review);
     return event;
+}
+
+Json trial_fields(const TrialReport& report, const ResignOptions& options) {
+    auto group = [](const TrialGroup& source) -> Json {
+        auto rows = Json::array();
+        for (size_t i = 0; i < source.counts.size(); ++i) {
+            const auto& c = source.counts[i];
+            rows.push_back({{"threshold",kTrialThresholds[i]},{"wins",c.wins},{"draws",c.draws},
+                            {"losses",c.losses},{"turn_sum",c.turn_sum},{"saved_moves",c.saved_moves}});
+        }
+        return {{"games",source.games},{"rows",std::move(rows)}};
+    };
+    return {{"turns",options.turns},{"enabled",options.enabled},{"threshold",options.threshold},
+            {"natural",group(report.natural)},{"exempt",group(report.exempt)}};
 }
 
 Json import_games(ReplayBuffer& pool, const Json& games) {

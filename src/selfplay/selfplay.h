@@ -1,29 +1,10 @@
 #pragma once
 
 #include "selfplay/encoder_cache.h"
+#include "selfplay/resignation.h"
 #include "search_move/search_move.h"
 
 namespace xiaqi {
-
-struct ResignOptions {
-    bool enabled = false;
-    double threshold = -.95;
-    int turns = 3;
-    double disable_probability = .1;
-    void validate() const;
-};
-
-/// 每局构造一次，独占双方的连续计数。observe 只在搜满的真实回合调用。
-class Resignation {
-public:
-    Resignation(ResignOptions options, std::mt19937_64& game_rng);
-    /// 接收当前方视角的搜索均值 [-1,1]，返回该方本回合是否认输。
-    bool observe(Player player, double search_value);
-private:
-    ResignOptions options_;
-    bool active_;
-    std::array<int,2> counts_{};
-};
 
 struct SelfPlayOptions {
     SelfPlaySearchOptions search;
@@ -34,17 +15,42 @@ struct SelfPlayOptions {
     bool profile = false;
     EncoderCacheOptions encoder_cache;
     ResignOptions resignation;
+    std::vector<int> review_games;  ///< 请求内从 0 起算的开局序号，须唯一、合法且少于总盘数。
+    bool trial_resign = false;      ///< 全轮试算，不改变真实认输或消耗 RNG。
     void validate() const;
 };
 
 /// 单盘完整前缀预测器。借用 model 至本手叶回调释放，期间保持模型权重/设备稳定并串行使用。
 RootEvaluator model_root_evaluator(MuZeroModel& model);
 
+struct ActionReview {
+    VisitedAction selected;
+    double model_prior;           ///< 合法集上的先验，混入噪声前。
+    float logit;                  ///< 根模型输出中该 ActionId 的 softmax 前分数。
+    std::optional<double> noise;  ///< 真实噪声分量，未实际抽样时为空。
+};
+
+struct TurnReview {
+    int64_t time_ms;  ///< 此真实根搜满时的 UTC Unix 毫秒。
+    float value;      ///< 以下两项为实走前执子方视角。
+    double mean;
+    int visits;
+    std::optional<ActionReview> action;  ///< 认输回合无实走。
+};
+
+struct GameReview {
+    int index;  ///< 请求内开局序号。
+    std::vector<TurnReview> turns;  ///< 每手一条，认输额外附最后一次搜索。
+    std::optional<ResignTrials> trials;
+    bool exempt;
+};
+
 struct FinishedGame {
     uint64_t local_id;
     GameRecord record;  ///< 尚待 PostgreSQL 分配 game_id 的完整棋谱。
     int fast_moves, slow_moves;  ///< 混合预算下该盘两类手数；固定模式均为零。
     std::vector<int> encoder_trace;  ///< 仅诊断模式交付，-1 表示一手开始。
+    std::optional<GameReview> review;  ///< 仅指定的棋局持有诊断快照。
 };
 
 using OnFinishedGame = std::function<void(FinishedGame)>;
@@ -59,6 +65,8 @@ public:
     /// 每盘推进至多一个推理请求，按段起点/后缀合批，同步交付完局。已交付的完局仍有效。
     /// 回调和模型异常向外传播，此时调用方结束本任务。返回后可查询、保存或销毁任务。
     void advance(const OnFinishedGame& on_game);
+    /// 只统计已完局，未请求试算时为空；借用至本任务析构。
+    const std::optional<TrialReport>& trial_report() const { return report_; }
     int completed() const { return completed_; }
     int64_t simulations() const { return simulations_; }  ///< 已实走棋手对应的根回传总数。
     int64_t prepared_roots() const { return inference_.prepared_roots(); }
@@ -76,6 +84,13 @@ private:
         uint64_t id;
         std::mt19937_64 budget_rng, move_rng, noise_seeds;
         Resignation resignation;
+        ResignTrials trials;
+        struct Review {
+            RootPolicy policy;
+            std::array<float,kActionCount> logits;
+            std::vector<TurnReview> turns;
+        };
+        std::unique_ptr<Review> review;
         std::unique_ptr<SearchTree> tree;
         InferenceRoot root{};
         LeafRequest pending;
@@ -99,6 +114,7 @@ private:
     std::vector<GoEnv> probe_roots_;
     std::vector<int64_t> backup_depths_;
     RuleTiming rule_timing_;
+    std::optional<TrialReport> report_;
 };
 
 }  // namespace xiaqi

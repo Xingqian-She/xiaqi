@@ -1,4 +1,4 @@
-add_library(selfplay selfplay.cpp encoder_cache.cpp)
+add_library(selfplay selfplay.cpp encoder_cache.cpp resignation.cpp)
 target_link_libraries(selfplay PUBLIC model search_move)
 
 if(BUILD_TESTING)

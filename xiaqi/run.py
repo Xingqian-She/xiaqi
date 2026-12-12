@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import random
 import signal
 import sys
 import uuid
@@ -14,6 +15,8 @@ from .database import GameStore, open_database
 from .collection import GameDelivery
 from .engine_client import EngineClient, Message, open_engine
 from .experiment import RunConfig, locked_experiment, read_config, select_checkpoint
+from .metrics import TrainingWriter
+from .viewer.archive import RoundPublisher, display_count
 
 
 class EventLog:
@@ -29,6 +32,8 @@ class EventLog:
         self.stream.flush()
 
     def trace(self, direction: str, message: Message) -> None:
+        if direction == "receive" and message.get("event") == "game_finished" and "review" in message:
+            message = {k: v for k, v in message.items() if k != "review"}
         if direction == "send" and message.get("command") == "add_games":
             message = {"request_id": message["request_id"], "command": "add_games",
                        "game_ids": [g["game_id"] for g in message["games"]]}
@@ -87,7 +92,12 @@ async def refill_from_database(engine: EngineClient, store: GameStore, config: R
 
 
 async def _schedule(engine: EngineClient, store: GameStore, config: RunConfig, mode: str, count: int,
-                    step: int, loaded: Path | None, stop: asyncio.Event, log: EventLog) -> None:
+                    step: int, loaded: Path | None, stop: asyncio.Event, log: EventLog, root: Path,
+                    show_games: int, current_file: Path | None) -> None:
+    writer = TrainingWriter(root, step if loaded else None)
+    publisher = RoundPublisher(root, log.run_id, config.engine_settings.get("selfplay", {}))
+    sampler = random.Random(log.run_id)
+    round_number = 0
     stopping = asyncio.create_task(stop.wait())
     quit_task = None
     business_error = None
@@ -106,13 +116,21 @@ async def _schedule(engine: EngineClient, store: GameStore, config: RunConfig, m
         while count and not stop.is_set():
             if mode != "train":
                 games = min(count, config.games_per_round) if mode == "collect" else config.games_per_round
+                round_number += 1
+                selected = []
+                if show_games >= games:
+                    print(f"尾轮仅 {games} 盘，展示数 {show_games} 须更小，本轮跳过展示。", flush=True)
+                else:
+                    selected = sorted(sampler.sample(range(games), show_games))
                 delivery = GameDelivery(store, step, log.write)
-                reply = await business("selfplay", games=games, on_event=delivery.receive)
+                reply = await business("selfplay", games=games, on_event=delivery.receive,
+                                       review_games=selected, trial_resign=True)
                 delivery.finish(reply)
                 if stop.is_set() and reply.get("error", {}).get("code") == "interrupted":
                     break
                 if _result(reply)["completed_games"] != games:
                     raise RuntimeError(f"采集回执与请求不符：{reply}")
+                await publisher.submit(round_number, step, reply["result"], selected, delivery.reviews, current_file)
                 if mode == "collect":
                     count -= games
                     continue
@@ -124,7 +142,7 @@ async def _schedule(engine: EngineClient, store: GameStore, config: RunConfig, m
             remaining = min(count, config.train_steps_per_round) if mode == "mixed" else count
             while remaining and not stop.is_set():
                 requested = min(remaining, config.save_interval - step % config.save_interval)
-                reply = await business("train", steps=requested)
+                reply = await business("train", steps=requested, on_event=writer.record)
                 if stop.is_set() and reply.get("error", {}).get("code") == "interrupted":
                     break
                 result = _result(reply)
@@ -139,8 +157,10 @@ async def _schedule(engine: EngineClient, store: GameStore, config: RunConfig, m
                 count -= requested
                 remaining -= requested
                 step = result["model_step"]
+                current_file = None
                 if step % config.save_interval == 0 and not stop.is_set():
-                    await _save(engine, "save", loaded)
+                    current_file = Path((await _save(engine, "save", loaded))["path"])
+                    writer.flush()
     except Exception as exc:
         business_error = exc
         raise
@@ -154,13 +174,17 @@ async def _schedule(engine: EngineClient, store: GameStore, config: RunConfig, m
             if business_error is not None:
                 raise RuntimeError(f"业务失败：{business_error}\n引擎退出失败：{exc}") from exc
             raise
+        finally:
+            await publisher.drain()
+            await asyncio.to_thread(writer.close)
 
 
 async def run_experiment(name: str, *, new: bool, runs: Path | None = None, config_file: Path | None = None,
                          checkpoint: Path | None = None, steps: int | None = None,
-                         mode: str | None = None, games: int | None = None) -> None:
+                         mode: str | None = None, games: int | None = None, show_games: int | None = None) -> None:
     """在 Linux 前台独占实验。collect 按 games 完局数收尾，train/mixed 按 steps 新增更新数收尾。
 
+    show_games 控制每轮抽样盘数，0 关闭，默认至多 8，必须小于完整轮局数。
     新建在业务前写第零步；续训校验文件内步数后回填。库或引擎失败时释放实验锁并抛异常。
     """
     if steps is not None and steps < 1:
@@ -176,6 +200,9 @@ async def run_experiment(name: str, *, new: bool, runs: Path | None = None, conf
             raise ValueError("请选择有效模式，只采集使用 --games")
         if games is not None and (mode != "collect" or games < 1):
             raise ValueError("--games 仅用于只采集模式且须为正数")
+        if mode == "train" and show_games is not None:
+            raise ValueError("--show-games 仅用于 collect 或 mixed")
+        show_games = display_count(show_games, config.games_per_round) if mode != "train" else 0
         total = steps if steps is not None else config.steps
         if mode == "collect":
             total = games or config.games_per_round
@@ -188,7 +215,7 @@ async def run_experiment(name: str, *, new: bool, runs: Path | None = None, conf
             with (root / "events.jsonl").open("a", encoding="utf-8") as stream:
                 log = EventLog(stream)
                 log.write("start", {"root": str(root), "mode": "new" if new else "resume",
-                                    "checkpoint": str(loaded) if loaded else None, "operation": mode,
+                                    "checkpoint": str(loaded) if loaded else None, "operation": mode, "show_games": show_games,
                                     ("games" if mode == "collect" else "steps"): total,
                                     "config": {**config.engine_settings, "run": {"steps": config.steps,
                                         "mode": config.mode, "games_per_round": config.games_per_round,
@@ -221,7 +248,9 @@ async def run_experiment(name: str, *, new: bool, runs: Path | None = None, conf
                                 step = initial["model_step"]
                                 if mode == "collect":
                                     _result(await engine.request("load_checkpoint", mode="weights", path=initial["path"]))
-                            await _schedule(engine, store, config, mode, total, step, loaded, stop, log)
+                            current_file = loaded if selected else Path(initial["path"])
+                            await _schedule(engine, store, config, mode, total, step, loaded, stop, log,
+                                            root, show_games, current_file)
                 except Exception as exc:
                     log.write("failure", {"message": str(exc)})
                     raise

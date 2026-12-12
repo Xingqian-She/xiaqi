@@ -27,6 +27,17 @@ docker compose run --rm -T -e OMP_NUM_THREADS=1 dev python -m xiaqi new loop-dem
 
 这会先保存第 0 步权重，从空库开始采棋，池达标后共完成 3 次更新。正常结束时可在 `runs/loop-demo/` 找到配置、实验棋谱库、`checkpoints/step-000003.pt` 和 `events.jsonl`。继续使用同一实验的方法见[续采、续训和日志](xiaqi/README.md)。
 
+## 查看已完成的棋局和训练曲线
+
+在宿主机仓库根目录另开终端，每个服务各运行一行。按需替换实验名。可以边训练边看，也可以在训练结束后查看。
+
+```sh
+docker compose run --rm -T -p 127.0.0.1:8000:8000 dev python -m xiaqi.viewer loop-demo --host 0.0.0.0
+docker compose run --rm -T -p 127.0.0.1:6006:6006 dev tensorboard --host 0.0.0.0 --logdir runs/loop-demo/tensorboard --load_fast=false
+```
+
+[复盘页](http://127.0.0.1:8000)显示最近 5 轮抽样局和历轮认输试算。打开 [TensorBoard](http://127.0.0.1:6006) 的 **CUSTOM SCALARS** 查看三个头的分深度损失、标签数和损失贡献。关闭页面或查看服务不会中断采棋或训练。[抽样、逐手字段和认输试算](xiaqi/viewer/README.md) · [曲线与续训](xiaqi/metrics/README.md)
+
 ## 从哪里继续读
 
 | 想了解什么 | 入口 |

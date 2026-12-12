@@ -1,6 +1,5 @@
 """实验写锁、原配置与正式检查点的选择。"""
 
-import fcntl
 import os
 import re
 import tempfile
@@ -27,6 +26,17 @@ class LockedExperiment:
     writer_fd: int
 
 
+def experiment_root(name: str, runs: Path | None = None) -> Path:
+    """按实验名解析路径，不建目录或取得锁。空名、非单个目录名或越出 runs 时抛 ValueError。"""
+    if not name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
+        raise ValueError(f"实验名须为单个目录名：{name!r}")
+    runs = (runs if runs is not None else Path(os.environ.get("XIAQI_RUNS_DIR", "runs"))).resolve()
+    root = (runs / name).resolve()
+    if root.parent != runs:
+        raise ValueError(f"实验目录越界：{root}")
+    return root
+
+
 @contextmanager
 def locked_experiment(name: str, *, new: bool = False, runs: Path | None = None) -> Iterator[LockedExperiment]:
     """按单个目录名取得非阻塞独占写锁，返回目录与写锁，退出时关闭本进程持有的描述符。
@@ -34,12 +44,9 @@ def locked_experiment(name: str, *, new: bool = False, runs: Path | None = None)
     runs 省略时取 XIAQI_RUNS_DIR，默认 runs/。new 允许建立目录，续训要求目录已存在。
     第二个写入者在选档、开库前失败。
     """
-    if not name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
-        raise ValueError(f"实验名须为单个目录名：{name!r}")
-    runs = (runs if runs is not None else Path(os.environ.get("XIAQI_RUNS_DIR", "runs"))).resolve()
-    root = (runs / name).resolve()
-    if root.parent != runs:
-        raise ValueError(f"实验目录越界：{root}")
+    import fcntl
+
+    root = experiment_root(name, runs)
     if new:
         root.mkdir(parents=True, exist_ok=True)
     if not root.is_dir():

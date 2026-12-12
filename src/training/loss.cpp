@@ -11,8 +11,6 @@ void check_tensor(const torch::Tensor& tensor, at::IntArrayRef shape, at::Scalar
         throw std::invalid_argument(std::string("unexpected shape, dtype or device: ") + field);
 }
 
-constexpr double score_weight = 0.1;
-
 }  // namespace
 
 LabelCounts count_labels(const TrainingBatch& b) {
@@ -61,7 +59,7 @@ RowLoss loss_for_rows(const ModelOutput& p, const TrainingBatch& b, int64_t firs
         auto row = indices.select(1,0), depth = indices.select(1,1);
         auto losses = compute(row, depth);
         sums[head].index_add_(0, depth, losses.detach().to(torch::kFloat64));
-        auto term = losses.sum() * ((head == Score ? score_weight : 1.) / counts.total[head]);
+        auto term = losses.sum() * (kLossWeights[head] / counts.total[head]);
         result.loss = result.loss.defined() ? result.loss + term : term;
     };
     contribute(Policy, b.policy_mask, [&](const auto& row, const auto& depth) {
@@ -97,7 +95,7 @@ TrainMetrics summarize_losses(const LabelCounts& counts, const torch::Tensor& su
         }
         auto total = counts.total[h];
         head.full = {total, total ? sum / total : 0};
-        metrics.total_loss += head.full.mean * (h == Score ? score_weight : 1.);
+        metrics.total_loss += head.full.mean * kLossWeights[h];
     }
     if (counts.total[Score]) metrics.score_mae_points = sums[3].sum().item<double>() / counts.total[Score];
     return metrics;

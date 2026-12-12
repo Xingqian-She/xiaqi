@@ -15,7 +15,8 @@ public:
     /// 返回一次已提交更新的指标；调用者须已检查 can_train()。
     TrainMetrics update();
     /// 空闲时创建本次采集上下文，自动暂存设备优化器。advance 每次只执行一个推理批。
-    void begin_selfplay(int games);
+    /// 可选 review_games 为本次请求的开局序号数组，trial_resign 控制独立试算，参数无效抛异常。
+    void begin_selfplay(int games, const Json& request = Json::object());
     void advance_selfplay(const OnFinishedGame& on_game);
     /// 先析构所有棋局和缓存，再返回本次实际工作量与适用的 CUDA 显存统计。
     Json end_selfplay();

@@ -26,6 +26,12 @@ python -m xiaqi resume loop-demo --mode train --steps 1
 
 首训模板默认 `mixed`，每轮 160 盘、最多 6 次更新，本次默认 100 次。小配置及缺少 `run.mode` 的旧实验默认 `train`。两份配置分别规定设备、规模、采样与预算。快慢预算的策略门槛由引擎推导，旧的只训练配置沿用自身的门槛。[小模型配置](configs/small.toml) · [首训配置](configs/first_train.toml) · [预算与计时实测](../docs/实验记录.md)
 
+## 复盘与训练曲线
+
+在 `new` 或 `resume` 的 `mixed`、`collect` 模式下加 `--show-games N` 选择本次每轮展示的盘数。省略时取 8 和完整轮盘数减 1 中的较小值，首训每轮抽 8 / 160，小配置抽 1 / 2。0 关闭详情，仍记录全轮认输试算。显式值大于或等于完整轮盘数会报错。尾轮不足时照常采集，提示跳过展示。
+
+两个查看服务均可独立重启。[宿主机启动命令](../README.md#查看已完成的棋局和训练曲线) · [逐手估值、阈值与保留规则](viewer/README.md) · [TensorBoard 指标和续训](metrics/README.md)
+
 ## 实验目录与续训
 
 ```text
@@ -34,6 +40,10 @@ runs/loop-demo/
   checkpoints/step-000003.pt
   postgresql/
   events.jsonl
+  viewer/index.json
+  viewer/<run_id>-<轮号>.json
+  resignation.jsonl
+  tensorboard/
 ```
 
 `new NAME` 安装所选配置，省略 `--config` 时使用首训模板。已有实验内配置时读取原文件。Python 取得实验独占锁后打开该实验的 PostgreSQL，并让引擎在采棋或训练前保存第 0 步。已有正式检查点时使用 `resume NAME`。
@@ -98,6 +108,7 @@ PY
 
 ## 接口与测试
 
+- [RoundPublisher 与 Archive](viewer/archive.py) 负责轮末复盘与保留，[create_app](viewer/server.py) 提供只读 API。[TrainingWriter](metrics/writer.py) 将 `train_metrics` 写到 TensorBoard。[采棋与页面测试](viewer/viewer_test.py) · [曲线回读测试](metrics/writer_test.py)
 - `locked_experiment`、`read_config`、`select_checkpoint` 负责实验锁、配置和选档。[公开契约与实现](experiment.py) · [选档用例](experiment_test.py)
 - `EngineClient.request` 关联请求与回执，`GameDelivery` 逐盘交付并核对提交结果。[子进程接口](engine_client.py) · [提交边界](collection.py) · [混合运行与故障用例](collection_test.py)
 - `run_experiment` 组织新建、续训、调度和退出，`refill_from_database` 按页回填，`EventLog` 负责落盘。[调度与日志实现](run.py) · [前台退出用例](run_test.py)

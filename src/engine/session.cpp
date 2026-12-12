@@ -29,12 +29,23 @@ TrainMetrics Session::update() {
     return metrics;
 }
 
-void Session::begin_selfplay(int games) {
+void Session::begin_selfplay(int games, const Json& request) {
     if (games < 1) throw std::invalid_argument("games must be positive");
+    auto options = settings_.selfplay;
+    if (request.contains("trial_resign")) options.trial_resign = field<bool>(request,"trial_resign");
+    if (request.contains("review_games")) {
+        const auto& indices = request.at("review_games");
+        if (!indices.is_array()) throw FieldError("review_games","expected array");
+        for (const auto& index : indices) {
+            if (!index.is_number_integer() || index < 0 || index >= games)
+                throw FieldError("review_games","expected integer in [0,games)");
+            options.review_games.push_back(index.get<int>());
+        }
+    }
     trainer_.stage_optimizer_cpu();
     auto& model = trainer_.model();
     if (model.device().is_cuda()) at::accelerator::resetPeakStats(model.device().index());
-    collection_ = std::make_unique<SelfPlay>(model,settings_.selfplay,games,step(),next_local_id_,selfplay_seeds_);
+    collection_ = std::make_unique<SelfPlay>(model,options,games,step(),next_local_id_,selfplay_seeds_);
     next_local_id_ += games;
 }
 
@@ -44,6 +55,8 @@ Json Session::end_selfplay() {
     Json result{{"completed_games",0},{"model_step",step()}};
     if (!collection_) return result;
     result["completed_games"] = collection_->completed();
+    if (const auto& report = collection_->trial_report())
+        result["resignation"] = trial_fields(*report,settings_.selfplay.resignation);
     result["simulations"] = collection_->simulations();
     result["prepared_roots"] = collection_->prepared_roots();
     result["cache_bytes"] = collection_->cache_bytes();

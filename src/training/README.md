@@ -20,6 +20,8 @@ xiaqi::TrainMetrics first_update() {
 
 真实采样的每行至少有 ROOT 的胜负标签。固定批次入口也允许某个头整批无监督。手工构造的批次若三项掩码全空，训练器抛出 `invalid_argument`。
 
+损失计算、整批统计及传给 Python 的 `weight` 共用 [kLossWeights](loss.h)。[TensorBoard 写入器](../../xiaqi/metrics/README.md) 复用 `full` 和 `by_depth`。当某个深度缺少有效标签时，保留计数 0、跳过均值，避免误读为损失降到了 0。[事件编码](../engine/protocol.cpp) · [权重和空项回读](../../xiaqi/metrics/writer_test.py)
+
 一整批共享一次梯度清除、全局裁剪和 AdamW 更新。策略 Q/K 矩阵参与衰减，`policy.gain_raw` 为零衰减标量。同一整批缺少某头的监督时，该头的所有专属参数保留未定义梯度，参数值、步数及两阶矩一起暂停。训练器在完整步之间管理设备上的优化器、具名 CPU 暂存或磁盘恢复点。`stage_optimizer_cpu()` 后可借用同一模型推理，下次训练自动接回。[参数分组与迁移](adamw_state.cpp) · [整批和分块对照](trainer_test.cpp) · [衰减和裁剪手算](adamw_state_test.cpp) · [检查点与加载模式](../checkpoint/README.md)
 
 用 CTest 标签 `training` 检查 CPU 更新与故障恢复。标签 `step4_cuda` 需要真实 GPU，运行同批续训比较并核对模型、梯度和 AdamW 矩所在设备。[CPU 恢复用例](trainer_checkpoint_test.cpp) · [CUDA 用例](training_cuda_test.cpp)

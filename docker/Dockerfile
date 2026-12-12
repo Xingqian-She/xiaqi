@@ -11,4 +11,9 @@ RUN mkdir -p /etc/postgresql-common/createcluster.d \
     && python -c 'import psycopg, tomllib' \
     && rm -rf /var/lib/apt/lists/*
 
+# Ubuntu 的 posix_local 会在 prefix 下追加 local，将包安装至 /usr/local。
+RUN --mount=type=cache,target=/root/.cache/pip \
+    python -m pip install --prefix /usr tensorboard fastapi uvicorn httpx
+RUN python -c 'from torch.utils.tensorboard import SummaryWriter; import fastapi, uvicorn, httpx'
+
 WORKDIR /workspace
