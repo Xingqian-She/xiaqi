@@ -11,13 +11,13 @@ TEST_CASE("one full backward and row accumulation agree on gradients metrics and
     SECTION("sampled row order") {}
     SECTION("reversed row order") {
         for (auto field : {&TrainingBatch::root_observation, &TrainingBatch::actions, &TrainingBatch::action_lengths,
-                           &TrainingBatch::policy_target, &TrainingBatch::value_target, &TrainingBatch::score_target,
+                           &TrainingBatch::policy_target, &TrainingBatch::value_target, &TrainingBatch::score_target, &TrainingBatch::score_offset,
                            &TrainingBatch::policy_mask, &TrainingBatch::value_mask, &TrainingBatch::score_mask})
             batch.*field = (batch.*field).flip({0});
         std::ranges::reverse(batch.starts);
         std::ranges::reverse(batch.symmetries);
     }
-    REQUIRE(count_labels(batch).total == std::array<int64_t,3>{1,8,2});
+    REQUIRE(count_labels(batch).total == std::array<int64_t,HeadCount>{1,8,2,2,2,2});
     auto a = backward_batch(whole.model(), batch, 4);
     auto b = backward_batch(split.model(), batch, 2);
     same_metrics(a,b);
@@ -36,18 +36,18 @@ TEST_CASE("one pool draw is exactly the fixed-batch entry including RNG and augm
     std::mt19937_64 right;
     auto a = fresh(), b = fresh();
     const auto& left = a.sampler();
-    auto x = a.sample_and_train(pool,{4,2,2,400});
-    auto batch = pool.sample_batch(4,2,right,{.augment_symmetries=true,.min_policy_visits=400});
+    auto x = a.sample_and_train(pool,{4,2,2,600});
+    auto batch = pool.sample_batch(4,2,right,{.augment_symmetries=true,.min_policy_visits=600});
     auto y = b.train_step(batch,2);
     CHECK(left == right);
     same_metrics(x,y);
     same_progress(a,b);
 
     auto before = left;
-    CHECK_THROWS_AS(a.sample_and_train(pool,{4,2,3,400}), std::invalid_argument);
-    CHECK_THROWS_AS(a.sample_and_train(pool,{8,2,2,400}), std::invalid_argument);
+    CHECK_THROWS_AS(a.sample_and_train(pool,{4,2,3,600}), std::invalid_argument);
+    CHECK_THROWS_AS(a.sample_and_train(pool,{8,2,2,600}), std::invalid_argument);
     ReplayBuffer unready({8,8});
-    CHECK_THROWS_AS(a.sample_and_train(unready,{4,2,2,400}), std::logic_error);
+    CHECK_THROWS_AS(a.sample_and_train(unready,{4,2,2,600}), std::logic_error);
     CHECK(left == before);
     CHECK(a.model_step() == 1);
 }
@@ -80,7 +80,7 @@ TEST_CASE("a fully masked head pauses AdamW decay steps and both moments and res
         CAPTURE(p.key());
         auto& a = first.moments.at(p.key());
         auto& b = paused.moments.at(p.key());
-        if (p.key().starts_with("policy.") || p.key().starts_with("score.")) {
+        if (p.key().starts_with("policy.") || p.key().starts_with("score.") || p.key().starts_with("belief.")) {
             CHECK_FALSE(p.value().grad().defined());
             CHECK(torch::equal(p.value(),before.at(p.key())));
             CHECK(b.step == a.step);
@@ -107,7 +107,7 @@ TEST_CASE("fast scored starts fill the pool and pause only the policy history du
         REQUIRE(pool.add_games(std::array{fast}).status.ready == (id == 4));
     }
     auto cold = fresh();
-    cold.sample_and_train(pool, {4,1,2,400});
+    cold.sample_and_train(pool, {4,1,2,600});
     auto cold_state = cold.optimizer_snapshot();
     for (const auto& p : cold.model().named_parameters()) {
         if (p.key().starts_with("policy.")) {
@@ -122,11 +122,11 @@ TEST_CASE("fast scored starts fill the pool and pause only the policy history du
     for (const auto& p : trainer.model().named_parameters())
         if (p.key().starts_with("policy.")) policy[p.key()] = p.value().detach().clone();
     auto before = trainer.optimizer_snapshot();
-    auto step = trainer.sample_and_train(pool,{4,1,2,400});
+    auto step = trainer.sample_and_train(pool,{4,1,2,600});
     CHECK(step.learning_rate == 2e-4 * (2./30));
     CHECK(step.heads[Policy].full.count == 0);
     CHECK(step.heads[Policy].full.mean == 0);
-    CHECK(step.heads[Score].full.count == 8);
+    CHECK(step.heads[ScoreMean].full.count == 8);
     CHECK(step.heads[Value].full.count == 8);
     auto after = trainer.optimizer_snapshot();
     for (const auto& p : trainer.model().named_parameters()) {

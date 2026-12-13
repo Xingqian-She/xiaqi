@@ -92,9 +92,9 @@ TEST_CASE("terminal supervision follows the resigning player and includes draws"
 
 TEST_CASE("only policy supervision depends on the sum of root visits") {
     const auto game = replay_game({.game_id = 6, .move_count = 4, .black_result = -1,
-                                   .record_text = "40 40:70 31:30\n41 41:100 22:300\n81\n81 81:401"});
+                                   .record_text = "40 40:70 31:30\n41 41:150 22:450\n81\n81 81:601"});
     const auto fixed = make_training_window(game, 0, 5);
-    const auto mixed = make_training_window(game, 0, 5, {.min_policy_visits = 400});
+    const auto mixed = make_training_window(game, 0, 5, {.min_policy_visits = 600});
     CHECK(torch::equal(fixed.policy_mask, torch::tensor({true, true, false, true, false, false})));
     CHECK(torch::equal(mixed.policy_mask, torch::tensor({false, true, false, true, false, false})));
     auto policies = torch::zeros({6, kActionCount}, torch::kFloat32);
@@ -104,6 +104,7 @@ TEST_CASE("only policy supervision depends on the sum of root visits") {
     CHECK(torch::equal(mixed.policy_target, policies));
     CHECK(torch::equal(mixed.actions, torch::tensor({40, 41, 81, 81, 0}, torch::kInt64)));
     CHECK(torch::equal(mixed.value_target, torch::tensor({-1.f, 1.f, -1.f, 1.f, -1.f, 0.f})));
+    CHECK(torch::equal(mixed.score_offset,mixed.score_target));
     CHECK(torch::equal(mixed.score_target, torch::tensor({-7., 7., -7., 7., -7., 0.}, torch::kFloat64)));
     const auto real = torch::tensor({true, true, true, true, true, false});
     CHECK(torch::equal(mixed.value_mask, real));

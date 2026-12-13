@@ -1,22 +1,85 @@
-"""在独立实验里复现首训配置的分支缓存对照和每轮耗时选型。"""
+"""用指定配置测量完整采棋、训练、阶段切换与恢复。每个参数组合使用独立新实验。"""
 
 import argparse
 import asyncio
-import copy
 import json
-from contextlib import asynccontextmanager
+from collections import OrderedDict
 from pathlib import Path
 from time import monotonic
 
 import tomllib
 
+from .checkpoints import Snapshot, latest, load, publish
 from .collection import GameDelivery
 from .database import open_database
 from .engine_client import EngineClient, Message, open_engine
 from .engine_client import result as _result
 from .events import EventLog
-from .experiment import locked_experiment, read_config
+from .experiment import DEFAULT_CONFIG, locked_experiment, read_config
 from .pool import refill_from_database
+from .viewer.archive import replay
+
+
+def shadow_misses(traces: list[list[int]], capacity: int, across: bool, lru: bool) -> int:
+    """每盘单独重放输入 ID，返回总编码行数。-1 分手，每手第一项为受保护的真实根。
+
+    capacity 是每盘可容纳的 H₀ 行数，零表示不缓存。across 控制跨手保留，lru 为假时按 FIFO 淘汰。
+    """
+    if capacity < 0:
+        raise ValueError("缓存行数不能为负")
+    misses = 0
+    for trace in traces:
+        cache = OrderedDict()
+        root = None
+        for key in trace:
+            if key == -1:
+                root = None
+                if not across:
+                    cache.clear()
+                continue
+            if root is None:
+                root = key
+            if key in cache:
+                if lru:
+                    cache.move_to_end(key)
+                continue
+            misses += 1
+            if len(cache) == capacity:
+                victim = next((k for k in cache if k != root), None)
+                if victim is None:
+                    continue
+                del cache[victim]
+            cache[key] = True
+    return misses
+
+
+def cache_report(traces: list[list[int]], slots: int, row_bytes: int) -> Message:
+    """按并发槽均分字节，计算手内、盘内去重下界、单手最多不同输入数及各档模拟编码行数。"""
+    if slots < 1 or row_bytes < 1:
+        raise ValueError("并发槽数与单行字节数必须为正")
+    per_hand = per_game = requests = max_hand = 0
+    for trace in traces:
+        hand = set()
+        for k in trace:
+            if k == -1:
+                per_hand += len(hand)
+                max_hand = max(max_hand, len(hand))
+                hand.clear()
+            else:
+                hand.add(k)
+                requests += 1
+        per_hand += len(hand)
+        max_hand = max(max_hand, len(hand))
+        per_game += len(set(trace) - {-1})
+    sweep = []
+    for mb in (16, 32, 64, 128, 256, 512, 1024, 2048):
+        capacity = (mb << 20) // slots // row_bytes
+        for across in (False, True):
+            for lru in (False, True):
+                misses = shadow_misses(traces, capacity, across, lru)
+                sweep.append(dict(mib=mb, rows_per_game=capacity, across=across, lru=lru, misses=misses))
+    return dict(requests=requests, unique_per_hand=per_hand, unique_per_game=per_game, sweep=sweep,
+                max_unique_per_hand=max_hand, root_only=shadow_misses(traces, 1, False, False))
 
 
 async def probe_roots(engine: EngineClient, prefixes: list[list[int]]) -> Message:
@@ -24,128 +87,141 @@ async def probe_roots(engine: EngineClient, prefixes: list[list[int]]) -> Messag
 
     引擎须空闲，历史从空盘起算且未终局。引擎拒绝请求时抛 RuntimeError。
     """
-    return _result(await engine.request("search_probe", prefixes=prefixes))
+    result = _result(await engine.request("search_probe", prefixes=prefixes))
+    check_cache(result)
+    return result
+
+
+def check_cache(result: Message) -> None:
+    """Encoder 每次未命中恰好计算一行。允许在字节上限内淘汰。"""
+    cache = result["encoder_cache"]
+    if (result["forwards"]["encoder"]["samples"] != cache["requests"] - cache["hits"]
+            or cache["peak_bytes"] > cache["limit_bytes"]):
+        raise RuntimeError("Encoder 前向行数或缓存字节计数不符")
 
 
 def measured_config(original: str, measurement: Message) -> str:
-    """保留实验 TOML 其余设置，写入本次预算与实测段。训练门槛交给引擎按预算推导。"""
-    result = []
-    section = ""
-    for line in original.splitlines():
-        setting = line.partition("#")[0].strip()
-        if setting.startswith("["):
-            section = setting
-            if section == "[selfplay]":
-                result.extend((line, f'budget_mode = "{measurement["budget_mode"]}"'))
-                continue
-        key = setting.partition("=")[0].strip()
-        if (section == "[benchmark]" or (section == "[selfplay]" and key == "budget_mode")
-                or (section == "[training]" and key == "min_policy_visits")):
-            continue
-        result.append(line)
-    result.extend(("", "[benchmark]"))
-    result.extend(f"{key} = {json.dumps(value, allow_nan=False)}" for key, value in measurement.items())
-    text = "\n".join(result) + "\n"
-    if tomllib.loads(text)["selfplay"]["budget_mode"] != measurement["budget_mode"]:
-        raise ValueError("measured selfplay budget did not match timing result")
-    return text
+    """在原配置后附上实测数据。已有报告或预算模式不符时拒绝写入。"""
+    doc = tomllib.loads(original)
+    if "benchmark" in doc or doc["selfplay"].get("budget_mode", "fixed") != measurement["budget_mode"]:
+        raise ValueError("实测预算不符或已有计时报告")
+    lines = [original.rstrip(), "", "[benchmark]"]
+    lines.extend(f"{key} = {json.dumps(value, allow_nan=False)}" for key, value in measurement.items())
+    return "\n".join(lines) + "\n"
 
 
-async def benchmark(name: str, config_file: Path, fill_budget: int = 400) -> None:
-    """用同一第零步档、32 盘并发配置分别测等量根搜索、完整对局和三个更新。
+def sample_counts(frames: list[Message], threshold: int, unroll: int) -> dict[str, int]:
+    """基于 xiaqi_replay 的结果，核算所有起点各取一次时的有效标签数。策略只统计实走，终局仅为胜负和有计分的分差提供监督。"""
+    visits = policy = value = scored = 0
+    for game in frames:
+        moves = game["moves"]
+        for i, move in enumerate(moves):
+            count = move["total"]
+            visits += count
+            if count >= threshold:
+                policy += min(i + 1, unroll + 1)
+            targets = min(unroll + 1, len(moves) - i + 1)
+            value += targets
+            if game["black_margin"] is not None:
+                scored += targets
+    return dict(visits=visits, policy_labels=policy, value_labels=value, scored_labels=scored)
 
-    fill_budget 仅用于独立库中额外的开训样本，不计入采棋折算。新实验独占运行，失败保留日志。
+
+async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int = 3) -> None:
+    """连续采集至少 groups 组。需要训练时用同一配置补足池，再测更新、切换和恢复。
+
+    每组为 parallel_games 盘。独立新实验保留事件、棋谱和完整快照，失败不覆盖原实验。
     """
-    if fill_budget < 1:
-        raise ValueError("fill_budget must be positive")
+    if groups < 1 or updates < 0:
+        raise ValueError("groups 须为正，updates 不能为负")
     with locked_experiment(name, new=True) as exp:
         if (exp.root / "config.toml").exists():
             raise ValueError("请使用新基准实验名")
         cfg = read_config(exp.root, new=True, source=config_file)
-        settings = copy.deepcopy(cfg.engine_settings)
-        # 对照实验需要覆盖预算、深度等配置，不可作为正式实验恢复点。
-        for key in cfg.identity:
-            settings["engine"].pop(key)
-        settings.pop("benchmark", None)
-        settings["selfplay"].update(budget_mode="fixed", fixed_budget=400)
-        settings["training"]["min_policy_visits"] = 1
-        concurrency = settings["selfplay"]["parallel_games"]
+        settings = cfg.engine_settings
+        search = settings["selfplay"]
+        n = search["parallel_games"]
         with open_database(exp, create=True) as store, EventLog(exp.root / "events.jsonl") as log:
-            async with open_engine(exp.root, settings, log.trace, writer_fd=exp.writer_fd) as engine:
-                source = _result(await engine.request("save"))["path"]
-                _result(await engine.request("save_and_quit"))
-
-            @asynccontextmanager
-            async def opened(mode="weights", **options):
-                chosen = copy.deepcopy(settings)
-                chosen["selfplay"].update(options)
-                log.write("benchmark_engine", {"mode": mode, "config": chosen})
-                async with open_engine(exp.root, chosen, log.trace, writer_fd=exp.writer_fd) as client:
-                    _result(await client.request("load_checkpoint", path=source, mode=mode))
-                    yield client
-                    _result(await client.request("save_and_quit"))
-
-            def report(kind: str, data: Message) -> None:
+            def report(kind: str, **data: object) -> None:
                 log.write(kind, data)
-                print(kind, json.dumps(data), flush=True)
+                print(kind, json.dumps(data, allow_nan=False), flush=True)
 
-            comparison = {}
-            empty_boards = [[] for _ in range(concurrency)]
-            for cached in (False, True):
-                # 保持原棋规上限，否则逐叶重放会在深度 1 就终局，无法测量分支推理。
-                async with opened(use_kv_cache=cached) as engine:
-                    await probe_roots(engine, empty_boards)
+            async with open_engine(exp.root, settings, log.trace, writer_fd=exp.writer_fd) as engine:
+                status = _result(await engine.request("status"))
+                report("warmup", policy_threshold=status["min_policy_visits"],
+                       **await probe_roots(engine, [[] for _ in range(n)]))
+                windows = slow = count = policy_labels = 0
+                seconds = train_seconds = 0.0
+                while count < groups or (updates and windows < cfg.required_windows):
+                    delivery = GameDelivery(store, 0, log.write)
+                    traces = []
+
+                    def receive(event: Message) -> None:
+                        delivery.receive(event)
+                        if "encoder_trace" in event:
+                            traces.append(event["encoder_trace"])
+
                     start = monotonic()
-                    result = await probe_roots(engine, empty_boards)
-                    seconds = monotonic() - start
-                    rate = result["root_backups"] / seconds
-                    report("cache_comparison", {**result, "cached": cached, "seconds": seconds,
-                                                "simulations_per_second": rate})
-                    prefix = "cached" if cached else "full"
-                    comparison[f"{prefix}_simulations_per_second"] = rate
-                    for key in ("peak_allocated_bytes", "peak_reserved_bytes", "allocated_after_release"):
-                        if key in result:
-                            comparison[f"{prefix}_{key}"] = result[key]
-
-            async def collect(engine: EngineClient) -> int:
-                delivery = GameDelivery(store, 0, log.write)
-                reply = await engine.request("selfplay", games=concurrency, on_event=delivery.receive)
-                delivery.finish(reply)
-                if _result(reply)["completed_games"] != concurrency:
-                    raise RuntimeError("incomplete timing batch")
-                return sum(g["move_count"] for g in delivery.committed)
-
-            async with opened(use_kv_cache=True) as engine:
-                start = monotonic()
-                windows = await collect(engine)
-                collect_seconds = monotonic() - start
-                report("timed_games", {"windows": windows, "games": concurrency, "seconds": collect_seconds})
-            required = cfg.required_windows
-            if windows < required:
-                # 使用不同的子进程序列起点，补池棋谱不会重新播放已计时的批次。
-                settings["engine"]["seed"] += 1
-                if "selfplay_seed" in settings["engine"]:
-                    settings["engine"]["selfplay_seed"] += 1
-                async with opened(use_kv_cache=True, fixed_budget=fill_budget) as engine:
-                    while windows < required:
-                        windows += await collect(engine)
-                        report("pool_fill", {"windows": windows, "fixed_budget": fill_budget})
-            async with opened("resume", use_kv_cache=True) as engine:
-                await refill_from_database(engine, store, cfg)
-                start = monotonic()
-                result = _result(await engine.request("train", steps=3))
-                train_seconds = monotonic() - start
-                if result["completed_steps"] != 3:
-                    raise RuntimeError(f"incomplete training timing: {result}")
-            collect_round = collect_seconds / concurrency * cfg.games_per_round
-            train_round = train_seconds / 3 * cfg.train_steps_per_round
-            budget = "mixed" if collect_round > train_round else "fixed"
-            measurement = {"games": concurrency, "updates": 3, "collection_seconds": collect_seconds,
-                           "training_seconds": train_seconds, "round_collection_seconds": collect_round,
-                           "round_training_seconds": train_round, "fill_budget": fill_budget, "budget_mode": budget,
-                           **comparison}
-            report("budget_selection", measurement)
-            # 计时实验保留原始配置；独立输出供正式 new --config 使用的实测配置。
+                    reply = await engine.request("selfplay", games=n, collection_id=count + 1,
+                                                 trial_resign=True, on_event=receive)
+                    delivery.finish(reply)
+                    elapsed = monotonic() - start
+                    info = _result(reply)
+                    if info["completed_games"] != n:
+                        raise RuntimeError("未完成整组采棋")
+                    moves = sum(g["move_count"] for g in delivery.committed)
+                    check_cache(info)
+                    # 认输前的最后一次搜索没有实际落子，故只核对落子对应的 simulations。
+                    counts = sample_counts(replay(delivery.committed), status["min_policy_visits"],
+                                           settings["training"]["unroll"])
+                    policy_labels += counts["policy_labels"]
+                    mixed = search.get("budget_mode") == "mixed"
+                    if counts["visits"] != info["simulations"] or (
+                        mixed and delivery.fast_moves + delivery.slow_moves != moves
+                    ):
+                        raise RuntimeError("棋谱手数或访问计数与实际搜索不符")
+                    if search.get("trace_encoder"):
+                        if len(traces) != n:
+                            raise RuntimeError("缺少整盘 Encoder 轨迹")
+                        row_bytes = (settings["model"]["width"] * 4) * (1 + delivery.committed[0]["board_size"]**2)
+                        report("cache_report", **cache_report(traces, n, row_bytes))
+                    windows += moves
+                    seconds += elapsed
+                    slow += delivery.slow_moves
+                    count += 1
+                    report("timed_games", group=count, seconds=elapsed, windows=moves, **counts,
+                           slow_moves=delivery.slow_moves, fast_moves=delivery.fast_moves,
+                           backups_per_second=info["root_backups"] / elapsed, **info)
+                if updates:
+                    pool = await refill_from_database(engine, store, cfg)
+                    report("timed_pool", **pool)
+                    for step in range(1, updates + 1):
+                        start = monotonic()
+                        trained = _result(await engine.request("train", steps=1))
+                        elapsed = monotonic() - start
+                        if trained["model_step"] != step:
+                            raise RuntimeError(f"训练未完成 {trained}")
+                        train_seconds += elapsed
+                        report("timed_update", step=step, seconds=elapsed)
+                        if step == 1:
+                            report("after_update_probe", **await probe_roots(engine, [[] for _ in range(n)]))
+                saved = _result(await engine.request("save_and_quit"))
+                publish(exp.root, cfg, Snapshot.check(exp.root, cfg, saved), None)
+            if updates:
+                async with open_engine(exp.root, settings, log.trace, writer_fd=exp.writer_fd) as engine:
+                    await load(engine, exp.root, cfg, latest(exp.root, cfg), collect=False)
+                    restored = await refill_from_database(engine, store, cfg)
+                    if restored != pool:
+                        raise RuntimeError("恢复后经验池状态不一致")
+                    report("restored", **_result(await engine.request("save_and_quit")))
+            measurement = dict(games=n * count, updates=updates, collection_seconds=seconds,
+                               training_seconds=train_seconds, windows_per_second=windows / seconds,
+                               slow_moves_per_second=slow / seconds, policy_labels_per_second=policy_labels / seconds,
+                               round_collection_seconds=seconds * cfg.games_per_round / (n * count),
+                               budget_mode=search.get("budget_mode", "fixed"))
+            if updates:
+                measurement["round_training_seconds"] = train_seconds * cfg.train_steps_per_round / updates
+            report("benchmark_summary", **measurement)
             original = (exp.root / "config.toml").read_text(encoding="utf8")
             (exp.root / "measured.toml").write_text(measured_config(original, measurement), encoding="utf8")
 
@@ -153,7 +229,8 @@ async def benchmark(name: str, config_file: Path, fill_budget: int = 400) -> Non
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("name")
-    parser.add_argument("--config", type=Path, default=Path("xiaqi/configs/first_train.toml"))
-    parser.add_argument("--fill-budget", type=int, default=400)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--groups", type=int, default=3)
+    parser.add_argument("--updates", type=int, default=3)
     args = parser.parse_args()
-    asyncio.run(benchmark(args.name, args.config, args.fill_budget))
+    asyncio.run(benchmark(args.name, args.config, args.groups, args.updates))

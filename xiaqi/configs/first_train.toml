@@ -20,7 +20,7 @@ weight_decay = 0.001
 batch_size = 4096
 mini_batch_size = 32
 unroll = 5
-# 策略门槛由引擎统一推导，当前混合预算取 slow_budget = 400。
+# 策略门槛由引擎统一推导，当前混合预算取 slow_budget = 600。
 
 [selfplay]
 # 0 只受棋规终局和根回传预算约束。段长按本手根起算。
@@ -32,19 +32,20 @@ resign_enabled = false
 resign_threshold = -0.95
 resign_turns = 3
 resign_disable_probability = 0.10
-# 32 盘共用 256 MiB 的字节预算，各盘仅保留本手的 H₀，按 FIFO 淘汰并保护真实根。
-encoder_cache_bytes = 268435456
+# 采棋时按需缓存本手 H₀。总上限 2 GiB，32 盘均分时每盘最多 266 行，显存不足自动缩减。
+encoder_cache_bytes = 2147483648
 cache_across_moves = false
 cache_lru = false
 inference_batch_size = 32
 parallel_games = 32
 use_kv_cache = true
+dynamic_score_utility_factor = 0.20
 temperature = 1.0
+temperature_end = 0.5
 budget_mode = "mixed"
-fixed_budget = 400
 fast_budget = 100
-slow_budget = 400
-slow_probability = 0.2
+slow_budget = 600
+slow_probability = 0.25
 
 [pool]
 target_windows = 1000000

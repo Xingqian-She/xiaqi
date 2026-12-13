@@ -43,7 +43,7 @@ TEST_CASE("two searched passes rebuild fresh roots and replay from the exact rec
 
     std::vector<RecordedMove> moves;
     for (const Player player : {Player::Black, Player::White}) {
-        const auto result = search_and_play(env, evaluate, {.budget = 1, .max_depth = 1}, 0);
+        const auto result = search_and_play(env, evaluate, {.budget = 1, .max_depth = 1});
         REQUIRE(result);
         CHECK(result->budget == 1);
         CHECK(result->root_player == player);
@@ -53,7 +53,7 @@ TEST_CASE("two searched passes rebuild fresh roots and replay from the exact rec
     }
     CHECK_FALSE(search_and_play(env, evaluate, {.budget = 1, .max_depth = 1}));
     CHECK(std::ranges::equal(roots, std::array{Player::Black, Player::White}));
-    CHECK(std::ranges::equal(leaves, roots));
+    CHECK(std::ranges::equal(leaves, std::array{Player::Black}));
     const auto text = serialize_record_text(moves);
     CHECK(text == "81 81:1\n81 81:1");
     const auto game = replay_game({.game_id = 1, .move_count = 2, .black_result = -1, .record_text = text});
@@ -94,11 +94,11 @@ TEST_CASE("one root and one evaluated leaf deliver the full depth-one budget") {
             return pass_prediction();
         }};
     };
-    const auto result = search_and_play(env, evaluate, {.budget = 400, .max_depth = 1});
+    const auto result = search_and_play(env, evaluate, {.budget = 600, .max_depth = 1});
     REQUIRE(result);
     CHECK(roots == 1);
     CHECK(leaves == 1);
-    CHECK(result->move == RecordedMove{kPass, {{kPass, 400}}});
+    CHECK(result->move == RecordedMove{kPass, {{kPass, 600}}});
 }
 
 TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root decision") {
@@ -222,7 +222,7 @@ TEST_CASE("periodic re-encoding follows arbitrary segment lengths and stops on r
         for (int period : {3,5}) {
             auto leaf = replay_search_leaf(game,prefix,0,period);
             CHECK(leaf.observation.defined() == (d < 21 && d % period == 0));
-            CHECK(leaf.terminal_value.has_value() == (d == 21));
+            CHECK(leaf.terminal.has_value() == (d == 21));
             if (d < 21) CHECK(leaf.anchor_depth == size_t(d/period*period));
         }
     }
@@ -241,10 +241,20 @@ TEST_CASE("branch replay retains pre-root superko history, last pass and the rea
     CHECK(game.move_count() == 14);
     GoEnv passes;
     REQUIRE(passes.play(kPass));
-    CHECK(replay_search_leaf(passes,std::array{kPass},10,5).terminal_value == -1);
+    auto terminal = replay_search_leaf(passes,std::array{kPass},10,5).terminal;
+    REQUIRE(terminal);
+    CHECK(terminal->value == -1);
+    CHECK(terminal->margin == -7);
     GoEnv limited({.komi=0,.max_moves=2});
     REQUIRE(limited.play(0));
-    CHECK(replay_search_leaf(limited,std::array{80},10,5).terminal_value == 0);
+    auto draw = replay_search_leaf(limited,std::array{80},10,5).terminal;
+    REQUIRE(draw);
+    CHECK(draw->value == 0);
+    CHECK(draw->margin == 0);
+    auto white = replay_search_leaf(GoEnv({.komi=7.5,.max_moves=1}),std::array{0},10,5).terminal;
+    REQUIRE(white);
+    CHECK(white->margin == -73.5);
+    CHECK(white->value == -1);
 }
 
 TEST_CASE("configuration and prediction failures leave the real game available for retry") {
@@ -256,19 +266,21 @@ TEST_CASE("configuration and prediction failures leave the real game available f
             if (++leaves == 2) {
                 throw std::runtime_error("leaf evaluation failed");
             }
-            return pass_prediction();
+            SearchPrediction next;
+            next.priors[0] = 1;  // 避开双停，让第二次回调确实发生。
+            return next;
         }};
     };
     const SearchLimits limits{.budget = 2, .max_depth = 2};
     CHECK_THROWS_AS(search_and_play(env, {}, limits), std::invalid_argument);
     CHECK_THROWS_AS(search_and_play(env, failing, {0, 1}), std::invalid_argument);
     CHECK(roots == 0);
-    CHECK_THROWS_AS(search_and_play(env, failing, limits, 0), std::runtime_error);
+    CHECK_THROWS_AS(search_and_play(env, failing, limits), std::runtime_error);
     CHECK(leaves == 2);
     CHECK(env.move_count() == 0);
     CHECK(env.to_play() == Player::Black);
     CHECK(env.board_history().size() == 1);
-    REQUIRE(search_and_play(env, failing, limits, 0));
+    REQUIRE(search_and_play(env, failing, limits));
     CHECK(env.move_count() == 1);
     CHECK(env.to_play() == Player::White);
 }

@@ -23,6 +23,7 @@ struct TrainingWindow {
     torch::Tensor policy_mask;       ///< bool [K+1]，落子前访问总数达到门槛为真。
     torch::Tensor value_mask;        ///< bool [K+1]，含终局在内的真实局面为真。
     torch::Tensor score_target;      ///< float64 [K+1]，各局面执子方视角的终局净分差，单位为目。
+    torch::Tensor score_offset;  ///< float64 [K+1]，有计分时黑为负贴目、白为正贴目，其余为零。
     torch::Tensor score_mask;        ///< bool [K+1]，有终局计分的真实局面为真，含零分差。
 };
 

@@ -88,11 +88,9 @@ Settings read_settings(const Json& config) {
         option(p,"use_kv_cache",s.selfplay.use_kv_cache);
         option(p,"max_moves",s.selfplay.rules.max_moves);
         option(p,"komi",s.selfplay.rules.komi);
-        bool baseline = false;
-        option(p,"benchmark_baseline",baseline);
+        option(p,"dynamic_score_utility_factor",search.dynamic_score_utility_factor);
+        if (p.contains("temperature_end")) search.temperature_end = take<double>(p,"temperature_end");
         checked(p,"selfplay");
-        if (!search.segment_length && (!baseline || s.origin.experiment != "-"))
-            throw std::invalid_argument("segment_length=0 is restricted to isolated benchmarks");
         s.selfplay.validate();
         s.training.min_policy_visits = search.policy_visit_threshold();
         if (t.contains("min_policy_visits") && take<int64_t>(t,"min_policy_visits") != s.training.min_policy_visits)

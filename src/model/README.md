@@ -19,9 +19,11 @@ xiaqi::ModelOutput predict_root(const xiaqi::GoEnv& game, xiaqi::MuZeroModel& mo
 
 Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，pass 读取 CLS（索引 0），两者共用无 bias 的动作投影。每行的有效长度区分 A1 和右填充。因果自注意力按列、行和实际深度做三维旋转。交叉注意力与策略头各自投影 Q 和 K。查询使用该行当前输入的位置，键使用各自根 token 的位置。ROOT、CLS 和 pass 的空间平面固定转 π。[动作与前缀](decoder.cpp) · [RoPE](rotary.cpp) · [SDPA 与残差层](attention.cpp)
 
-根上下文持有根记忆、二维相位和按动作顺序排列的策略 K。K 经逐头 RMSNorm、RoPE，再乘有效初值为 1 的 `softplus(policy.gain_raw)`。动作张量有 `U` 列时，返回的 `logits[B,U+1,N²+1]` 是全宽点积除以 `√D`，末项为 pass。胜负 `v` 和分差 `d` 对应每个深度轮到的一方，预测目数为 `10*d`。训练保留至根记忆及增益的计算图。搜索在推理模式下复用同一根和同一份权重的上下文，实走、更新或加载权重后重新准备。[空间策略头](policy.cpp) · [换根与缓存生命周期](../../docs/搜索与训练.md#实走后换根)
+根上下文持有根记忆、二维相位和按动作顺序排列的策略 K。K 经逐头 RMSNorm、RoPE，再乘有效初值为 1 的 `softplus(policy.gain_raw)`。动作张量有 `U` 列时，返回的 `logits[B,U+1,N²+1]` 是全宽点积除以 `√D`，末项为 pass。胜负 `v`、净分差均值 `score_mean` 和标准差 `score_stdev` 对应每个深度轮到的一方，分差统计量直接以目表示。训练另用 `model.score_logits(output.hidden,N)` 得到 `[B,U+1,2N²+1]` 的面积差 logits。[分布格点与计算开销](../../docs/模型架构.md#分差分布与快速读出) · [分布头](score_belief.cpp)
 
-首训注册参数共 **283,361,281**。用 CTest 标签 `model` 可核对以下契约。
+训练保留至根记忆及增益的计算图。搜索在推理模式下复用同一根和同一份权重的上下文，实走、更新或加载权重后重新准备。[空间策略头](policy.cpp) · [换根与缓存生命周期](../../docs/搜索与训练.md#实走后换根)
+
+首训注册参数共 **283,411,457**。用 CTest 标签 `model` 可核对以下契约。
 
 | 契约 | 测试 |
 | --- | --- |
@@ -34,15 +36,15 @@ Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，
 
 ## 分支推理与槽位
 
-`SearchInference` 在一次 `selfplay` 中绑定同一模型。真实根通过 `prepare(slots, observations)` 合批编码，每盘返回带任务、槽号和代次的句柄。叶批传入各行自己的动作、从 ROOT 到父节点的编号，以及待扩展节点的编号。`evaluate` 按输入行序返回 FP32 末位隐状态、logits、胜负和分差，序列维均保留为 1。关闭 `use_kv_cache` 时通过同一个接口运行完整前缀作为参照。[公开契约](search_inference.h) · [槽位实现](search_inference.cpp) · [合批调用方](../selfplay/README.md)
+`SearchInference` 在一次 `selfplay` 中绑定同一模型。真实根通过 `encode(observations)` 和 `prepare_encoded(slots, memory)` 合批编码与准备，每盘返回带任务、槽号和代次的句柄。叶批传入各行自己的动作、从 ROOT 到父节点的编号，以及待扩展节点的编号。`evaluate_segment` 按输入行序返回 FP32 末位隐状态、logits、胜负和两项分差统计，序列维均保留为 1。关闭 `use_kv_cache` 时通过同一个接口运行完整前缀作为参照。[公开契约](search_inference.h) · [槽位实现](search_inference.cpp) · [合批调用方](../selfplay/README.md)
 
-| 预分配区 | 物理布局 | 32/4 模型 32 盘、预算上限 400 |
+| 预分配区 | 物理布局 | 32/4 模型 32 盘、预算上限 600 |
 | --- | --- | --- |
-| 分支自注意力 K/V | `[盘数 × (1+最大预算), 层, 2, 头, 头维]` | 300.75 MiB。每盘第 0 格为 ROOT，每次新扩展最多占一格 |
+| 分支自注意力 K/V | `[盘数 × (1+最大预算), 层, 2, 头, 头维]` | 450.75 MiB。每盘第 0 格为 ROOT，每次新扩展最多占一格 |
 | 根交叉注意力 K/V | `[盘数, 层, 2, 头, 1+N², 头维]` | 61.5 MiB。每层根 K 已完成二维旋转 |
 
-分段路径用 `prepare_encoded` 建真实根，`evaluate_segment` 只读所属段的祖先编号和局部后缀。真实根的交叉 KV 按盘持有，其他段按批准备，自注意力 KV 按树内编号写入。棋规终局无需写入 KV。每批叶按整批祖先编号一次 Gather 全部层，当前 token 按段内深度计算三维旋转，完成后将新节点 K/V 合批写回。段长 5 时最长可见路径为 ROOT 加 4 手，第 5 手读新段 ROOT。定深 5 的原始基线读取 ROOT 加 5 手。
+分段路径用 `prepare_encoded` 建真实根，`evaluate_segment` 只读所属段的祖先编号和局部后缀。真实根的交叉 KV 按盘持有，其他段按批准备，自注意力 KV 按树内编号写入。棋规终局无需写入 KV。每批叶按整批祖先编号一次 Gather 全部层，当前 token 按段内深度计算三维旋转，完成后将新节点 K/V 合批写回。段长 5 时最长可见路径为 ROOT 加 4 手，第 5 手读新段 ROOT。
 
-一次根搜索跨所有分支至多扩展与预算等量的子节点，最多 400 个。实走或同槽新局使旧根句柄失效，其他棋局可继续推理。采集请求结束即析构根记忆和两块 KV 池，再训练时 CUDA 分配器可复用显存。初始化 32/4 的 CUDA 测试核对两次换段、深度 11 与另一段兄弟分支的完整前缀输出。[增量 Decoder](decoder.cpp) · [逐层 SDPA](attention.cpp) · [跨段测试](search_inference_test.cpp)
+一次根搜索跨所有分支至多扩展与预算等量的子节点，最多 600 个。实走或同槽新局使旧根句柄失效，其他棋局可继续推理。采集请求结束即析构根记忆和两块 KV 池，再训练时 CUDA 分配器可复用显存。初始化 32/4 的 CUDA 测试核对两次换段、深度 11 与另一段兄弟分支的完整前缀输出。[增量 Decoder](decoder.cpp) · [逐层 SDPA](attention.cpp) · [跨段测试](search_inference_test.cpp)
 
 单 token 自注意力使用 `is_causal=false` 和布尔掩码 `[B,1,1,T]`，仅 `j <= depth[b]` 的键为 true。CPU 和 CUDA 用完整前缀逐项核对 ROOT、A1、pass、重复动作、深度 5、兄弟及后继。对长度 2 和 6 的两行，以零 QK 点积、奇数 V 得到均值 2 和 6。放大短行的补齐 K/V 后两值不变，改变短行最后一个可见 V 后得到 4 和 6。另有测试加载步数相同的两份不同权重，逐项核对新根和新分支。[缓存与掩码测试](search_inference_test.cpp) · [换权重测试](../selfplay/selfplay_test.cpp)

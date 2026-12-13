@@ -124,6 +124,15 @@ class ReviewIntegrationTest(ExperimentCase):
                 self.assertEqual(web.get(f'/api/rounds/{first["run_id"]}-1/games/1').status_code,404)
                 game = web.get(url).json()
                 self.assertEqual(len(game["turns"]),game["move_count"])
+                for turn in game["turns"]:
+                    root = turn["root"]
+                    self.assertIn("score_center", root)
+                    self.assertGreaterEqual(root["model_score_stdev"], 0)
+                    for row in (root, turn["action"]):
+                        self.assertLessEqual(abs(row["mean"]), 1)
+                        self.assertLessEqual(abs(row["utility"] - row["mean"]), .200001)
+                        self.assertGreaterEqual(row["score_stdev"], 0)
+                        self.assertIn("score_mean", row)
                 self.assertEqual(len(game["boards"]),game["move_count"]+1)
                 self.assertTrue(all(t["action"]["p_noise"] is None for t in game["turns"]))
         with patch("xiaqi.viewer.archive.replay", side_effect=ValueError("bad snapshot")):
@@ -142,7 +151,7 @@ class ReviewIntegrationTest(ExperimentCase):
         self.run_cli("resume","go","--mode","train","--steps","1")
         events = EventAccumulator(str(self.root/"tensorboard")).Reload()
         self.assertEqual([x.step for x in events.Scalars("loss/total")],[1,2,3,4])
-        for head in ("policy","value","score"):
+        for head in ("policy","value","score_pdf","score_cdf","score_mean","score_stdev"):
             for level in ("d00_ROOT","d01","d02"):
                 self.assertEqual([x.step for x in events.Scalars(f"labels/{head}/{level}")],[1,2,3,4])
         total = events.Scalars("loss/total")[-1].value

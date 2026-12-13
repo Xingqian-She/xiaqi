@@ -45,7 +45,7 @@ int main() {
         输出 = model.decode(root, actions, lengths)
         priors = softmax(输出.logits 的末位, 动作轴)
         value = 输出.v 的末位（已含 tanh）
-        返回 SearchPrediction{priors, value}
+        返回 SearchPrediction{priors, value, 输出.score_mean 末位, 输出.score_stdev 末位}
     返回 RootEvaluation{评估(空前缀), 评估}
 ```
 
@@ -74,8 +74,8 @@ SelfPlaySearchOptions options{.max_depth = max_search_depth, .budget_mode = Sear
 auto result = search_and_play(selfplay, evaluate, options, rng);
 ```
 
-固定模式默认每手 400 次，可用 `fixed_budget` 指定正预算。混合模式在每个真实根独立抽一次，`fast_budget=100`、`slow_budget=400`、`slow_probability=0.2`。引擎与单盘入口共用 `draw_search_limits` 和 `finish_search_move`。每手 `result->move.visits` 的次数之和等于实际预算。成功实走时才提交本手的随机数状态。
+固定模式默认每手 600 次，可用 `fixed_budget` 指定正预算。混合模式在每个真实根独立抽一次，`fast_budget=100`、`slow_budget=600`、`slow_probability=0.25`。引擎与单盘入口共用 `draw_search_limits` 和 `finish_search_move`。每手 `result->move.visits` 的次数之和等于实际预算。成功实走时才提交本手的随机数状态。
 
-默认温度为 1，自对弈按原始访问次数采样。温度为 2 时，次数 1、4 对应权重比 1∶2。温度为零时取最大访问数，并列取较小动作编号。棋谱在三种情况下都保留次数 1、4。混合模式的策略门槛取配置的 `slow_budget`（默认 400），固定模式使用门槛 1。 [预算、温度与训练掩码测试](selfplay_search_test.cpp) · [训练窗口](../training_window/README.md)
+`move_temperature(t)` 按本盘已实走手数计算温度。未设置 `temperature_end` 时保持初温，正式模板从 1 向 0.5 衰减，半衰期 18 手。温度为 2 时，次数 1、4 对应权重比 1∶2。温度为零时取最大访问数，并列取较小动作编号。棋谱在三种情况下都保留次数 1、4。混合模式的策略门槛取配置的 `slow_budget`（默认 600），固定模式使用门槛 1。 [预算、温度与训练掩码测试](selfplay_search_test.cpp) · [训练窗口](../training_window/README.md)
 
 按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L search_move --output-on-failure`。

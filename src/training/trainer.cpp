@@ -55,12 +55,13 @@ TrainMetrics backward_batch(MuZeroModel& model, const TrainingBatch& batch, int6
         const auto B = batch.actions.size(0);
         check_chunk(B, mini_batch_size);
         if (counts.total == std::array<int64_t, HeadCount>{}) throw std::invalid_argument("batch has no supervision");
-        auto sums = torch::zeros({4, batch.actions.size(1) + 1}, torch::kFloat64);
+        auto sums = torch::zeros({SumRows, batch.actions.size(1) + 1}, torch::kFloat64);
         model.train();
         for (int64_t first = 0; first < B; first += mini_batch_size) {
             auto rows = [&](const torch::Tensor& t) { return t.narrow(0, first, mini_batch_size).to(model.device()); };
             auto predictions = model.forward(rows(batch.root_observation), rows(batch.actions), rows(batch.action_lengths));
-            auto block = loss_for_rows(predictions, batch, first, mini_batch_size, counts);
+            auto belief = model.score_logits(predictions.hidden, batch.root_observation.size(-1));
+            auto block = loss_for_rows(predictions, belief, batch, first, mini_batch_size, counts);
             if (block.loss.defined()) block.loss.backward();
             sums += block.sums;
         }

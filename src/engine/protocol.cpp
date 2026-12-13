@@ -14,10 +14,14 @@ Json review_fields(const GameReview& review) {
             const auto& edge = a.selected.edge;
             action = {{"id",edge.action},{"p",edge.prior},{"p_model",a.model_prior},{"p_logit",a.logit},
                       {"p_noise",a.noise ? Json(*a.noise) : Json(nullptr)},{"v",a.selected.child_value},
-                      {"terminal",a.selected.terminal},{"mean",edge.mean_value},{"count",edge.visits}};
+                      {"terminal",a.selected.terminal},{"mean",edge.mean_value},{"count",edge.visits},
+                      {"utility",edge.mean_utility},{"score_mean",edge.score_mean},{"score_stdev",edge.score_stdev()}};
         }
         turns.push_back({{"time_ms",turn.time_ms},{"action",std::move(action)},
-                         {"root",{{"v",turn.value},{"mean",turn.mean},{"count",turn.visits}}}});
+                         {"root",{{"v",turn.initial.mean_value},{"mean",turn.backed.mean_value},{"count",turn.visits},
+                                  {"utility",turn.backed.mean_utility},{"score_mean",turn.backed.score_mean},
+                                  {"score_stdev",turn.backed.score_stdev()},{"score_center",turn.center},
+                                  {"model_score_mean",turn.initial.score_mean},{"model_score_stdev",turn.initial.score_stdev()}}}});
     }
     if (review.trials) {
         for (size_t i = 0; i < kTrialThresholds.size(); ++i) {
@@ -37,7 +41,7 @@ Json pool_fields(ReplayBufferStatus s) {
 
 Json metric_fields(const TrainMetrics& metrics) {
     Json heads = Json::object();
-    constexpr std::array names{"policy", "value", "score"};
+    const auto& names = kLossNames;
     for (size_t i = 0; i < names.size(); ++i) {
         const auto& h = metrics.heads[i];
         auto depths = Json::array();
@@ -46,7 +50,17 @@ Json metric_fields(const TrainMetrics& metrics) {
     }
     Json result{{"model_step", metrics.model_step}, {"learning_rate", metrics.learning_rate}, {"total_loss", metrics.total_loss},
                 {"heads", std::move(heads)}, {"gradient_norm", metrics.gradient_norm}, {"clipped", metrics.clipped}};
-    if (metrics.score_mae_points) result["score_mae_points"] = *metrics.score_mae_points;
+    if (metrics.peak_allocated_bytes) {
+        result["peak_allocated_bytes"] = *metrics.peak_allocated_bytes;
+        result["peak_reserved_bytes"] = *metrics.peak_reserved_bytes;
+    }
+    if (metrics.score_mae_points) {
+        result["score_mae_points"] = *metrics.score_mae_points;
+        result["score_rmse_points"] = *metrics.score_rmse_points;
+        result["mean_gap_points"] = *metrics.mean_gap_points;
+        result["stdev_gap_points"] = *metrics.stdev_gap_points;
+        result["predicted_stdev_points"] = *metrics.predicted_stdev_points;
+    }
     return result;
 }
 

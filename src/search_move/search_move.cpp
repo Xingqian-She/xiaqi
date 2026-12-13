@@ -37,8 +37,8 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
                                    const SelfPlaySearchOptions& options, std::mt19937_64& rng) {
     limits.validate();
     if (!evaluate_root) throw std::invalid_argument("root evaluator is empty");
-    if (options.segment_length < 0 || (!options.segment_length && !limits.max_depth))
-        throw std::invalid_argument("unlimited search requires a positive segment length");
+    if (options.segment_length <= 0)
+        throw std::invalid_argument("search requires a positive segment length");
 
     const auto legal = env.legal_actions();
     auto root = evaluate_root(root_observation(env));
@@ -53,13 +53,9 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
     std::map<int64_t,RootEvaluation> anchors;
     anchors.emplace(0, std::move(root));
     while (auto request = tree.next_leaf()) {
-        if (!options.segment_length) {
-            tree.complete_leaf(request, anchors.at(0).evaluate_leaf(*request));
-            continue;
-        }
         auto leaf = replay_search_leaf(env, *request, limits.max_depth, options.segment_length);
-        if (leaf.terminal_value) {
-            tree.complete_terminal(request, *leaf.terminal_value);
+        if (leaf.terminal) {
+            tree.complete_terminal(request, *leaf.terminal);
             continue;
         }
         const auto nodes = tree.pending_nodes(request);
@@ -76,7 +72,7 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
         tree.complete_leaf(request, prediction, leaf.legal);
     }
 
-    return finish_search_move(env, tree, options.temperature, rng);
+    return finish_search_move(env, tree, options.move_temperature(env.move_count()), rng);
 }
 
 }  // namespace
@@ -100,7 +96,8 @@ RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix,
     }
     record(&RuleTiming::play_ms);
     if (auto result = leaf.result()) {
-        return {.terminal_value = leaf.to_play() == Player::Black ? result->black_result : -result->black_result};
+        const int sign = leaf.to_play()==Player::Black ? 1 : -1;
+        return {.terminal = TerminalScore{sign*result->black_result,sign*result->black_margin.value()}};
     }
     const size_t depth = prefix.size();
     const size_t anchor = depth - depth % segment;
@@ -113,10 +110,18 @@ RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix,
     return result;
 }
 
+double SelfPlaySearchOptions::move_temperature(int played) const {
+    if (played < 0) throw std::invalid_argument("negative move count");
+    const auto end = temperature_end.value_or(temperature);
+    return end + (temperature-end)*std::exp2(-played/(2.*kBoardSize));
+}
+
 void SelfPlaySearchOptions::validate() const {
     if (budget_mode != SearchBudgetMode::Fixed && budget_mode != SearchBudgetMode::Mixed)
         throw std::invalid_argument("unknown self-play budget mode");
-    if (max_depth < 0 || segment_length < 0 || (!max_depth && !segment_length) ||
+    if (max_depth < 0 || segment_length <= 0 ||
+        (temperature_end && !(*temperature_end >= 0 && *temperature_end <= temperature)) ||
+        !(dynamic_score_utility_factor >= 0 && dynamic_score_utility_factor <= 1) ||
         !(noise_fraction >= 0 && noise_fraction <= 1) ||
         !std::isfinite(noise_concentration) || noise_concentration <= 0 ||
         fixed_budget < 1 || fast_budget < 1 || slow_budget <= fast_budget ||
@@ -137,7 +142,7 @@ SearchLimits draw_search_limits(const SelfPlaySearchOptions& options, std::mt199
     int budget = options.fixed_budget;
     if (options.budget_mode == SearchBudgetMode::Mixed)
         budget = std::bernoulli_distribution(options.slow_probability)(rng) ? options.slow_budget : options.fast_budget;
-    return {budget, options.max_depth};
+    return {budget, options.max_depth, options.dynamic_score_utility_factor};
 }
 
 SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double temperature, std::mt19937_64& rng) {

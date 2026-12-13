@@ -8,19 +8,21 @@ namespace xiaqi {
 namespace {
 
 std::vector<SearchPrediction> predictions(const ModelOutput& out, torch::Tensor* raw = nullptr) {
-    // 单盘完整前缀和多盘已选好的末位均取最后一列，整批先验与胜负一次传回 CPU。
+    // 单盘完整前缀和多盘已选好的末位均取最后一列，整批先验、胜负及分差统计量一次传回 CPU。
     auto logits = out.logits.select(1, -1);
     auto priors = logits.softmax(-1);
-    auto values = out.v.narrow(1, out.v.size(1)-1, 1);
-    // 只在含抽样盘的真实根批附加 logits，避免逐盘同步 GPU。
-    auto packed = (raw ? torch::cat({priors, values, logits}, 1)
-                       : torch::cat({priors, values}, 1)).cpu().contiguous();
-    if (raw) *raw = packed.narrow(1,kActionCount+1,kActionCount);
+    auto last = [](const torch::Tensor& t) { return t.narrow(1,t.size(1)-1,1); };
+    std::vector<torch::Tensor> fields{priors,last(out.v),last(out.score_mean),last(out.score_stdev)};
+    if (raw) fields.push_back(logits);
+    auto packed = torch::cat(fields,1).cpu().contiguous();
+    if (raw) *raw = packed.narrow(1,kActionCount+3,kActionCount);
     auto data = packed.const_data_ptr<float>();
     std::vector<SearchPrediction> result(packed.size(0));
     for (auto& row : result) {
         std::copy_n(data, kActionCount, row.priors.begin());
         row.value = data[kActionCount];
+        row.score_mean = data[kActionCount+1];
+        row.score_stdev = data[kActionCount+2];
         data += packed.size(1);
     }
     return result;
@@ -59,8 +61,7 @@ SelfPlay::SelfPlay(MuZeroModel& model, SelfPlayOptions options, int games, int64
                    uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots)
     : options_(options), requested_(games), step_(step), first_id_(first_id), seeds_(seeds),
       inference_(model,kBoardSize,std::min(options.parallel_games,games),options.search.maximum_budget(),
-                 options.search.segment_length ? options.search.segment_length : options.search.max_depth,
-                 options.use_kv_cache,options.search.segment_length > 0,options.profile),
+                 options.search.segment_length,options.use_kv_cache,options.profile),
       cache_(inference_,model.device(),std::min(options.parallel_games,games),options.encoder_cache),
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
       backup_depths_(SearchLimits{options.search.maximum_budget(),options.search.max_depth}.depth_bins()) {
@@ -83,22 +84,17 @@ std::vector<uint64_t> SelfPlay::active_ids() const {
 }
 
 EncoderCacheStats SelfPlay::encoder_stats() const {
-    if (options_.search.segment_length) return cache_.stats();
-    const auto& forwards = inference_.stats();
-    const auto bytes = inference_.real_memory_bytes();
-    return {.limit=bytes, .live=bytes, .peak=bytes,
-            .requests=forwards.encoder.samples + forwards.prefix_decoder.samples, .hits=forwards.prefix_decoder.samples};
+    return cache_.stats();
 }
 
 void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     auto& g = *games_[slot];
     while ((g.pending = g.tree->next_leaf())) {
         g.nodes = g.tree->pending_nodes(g.pending);
-        if (!options_.search.segment_length) return;
         g.leaf = replay_search_leaf(g.env,*g.pending,options_.search.max_depth,options_.search.segment_length,
                                     options_.profile ? &rule_timing_ : nullptr);
-        if (!g.leaf.terminal_value) return;
-        g.tree->complete_terminal(g.pending,*g.leaf.terminal_value);
+        if (!g.leaf.terminal) return;
+        g.tree->complete_terminal(g.pending,*g.leaf.terminal);
     }
     auto depths = g.tree->backup_depths();
     for (size_t d = 1; d < depths.size(); ++d) backup_depths_[d] += depths[d];
@@ -108,12 +104,12 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     if (g.review) {
         auto now = std::chrono::system_clock::now().time_since_epoch();
         g.review->turns.push_back({std::chrono::duration_cast<std::chrono::milliseconds>(now).count(),
-                                   g.tree->root_value(),mean,g.tree->completed_simulations()});
+                                   g.tree->root_prediction(),g.tree->search_stats(),g.tree->center(),g.tree->completed_simulations()});
     }
     if (g.resignation.observe(player,mean)) {
         g.env.resign();
     } else {
-        auto move = finish_search_move(g.env,*g.tree,options_.search.temperature,g.move_rng);
+        auto move = finish_search_move(g.env,*g.tree,options_.search.move_temperature(g.env.move_count()),g.move_rng);
         if (g.review) {
             const auto id = move.move.action;
             const auto& p = g.review->policy;
@@ -156,19 +152,14 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
 }
 
 void SelfPlay::roots(std::span<const int> slots, const OnFinishedGame& on_game) {
-    std::vector<torch::Tensor> observations;
     std::vector<Anchor> anchors;
     for (int s : slots) {
         auto& g = *games_[s];
-        auto obs = root_observation(g.env);
-        if (options_.search.segment_length) {
-            auto anchor = std::make_shared<EncoderInput>(obs);
-            g.anchors.emplace(0,anchor);
-            anchors.push_back(std::move(anchor));
-        } else observations.push_back(std::move(obs));
+        auto anchor = std::make_shared<EncoderInput>(root_observation(g.env));
+        g.anchors.emplace(0,anchor);
+        anchors.push_back(std::move(anchor));
     }
-    auto roots = anchors.empty() ? inference_.prepare(slots,torch::stack(observations)) :
-                                 inference_.prepare_encoded(slots,cache_.resolve(slots,anchors,true,true));
+    auto roots = inference_.prepare_encoded(slots,cache_.resolve(slots,anchors,true,true));
     torch::Tensor logits;
     bool capture = std::ranges::any_of(slots,[&](int s) { return bool(games_[s]->review); });
     auto rows = predictions(roots.predictions,capture ? &logits : nullptr);
@@ -189,26 +180,21 @@ void SelfPlay::roots(std::span<const int> slots, const OnFinishedGame& on_game) 
 void SelfPlay::leaves(std::span<const int> slots, const OnFinishedGame& on_game) {
     std::vector<BranchInput> inputs;
     std::vector<Anchor> anchors;
-    bool real_anchor = true;
+    const bool real_anchor = games_[slots.front()]->leaf.anchor_depth == 0;
     for (int s : slots) {
         auto& g = *games_[s];
-        const auto offset = options_.search.segment_length ? g.leaf.anchor_depth : 0;
+        const auto offset = g.leaf.anchor_depth;
         auto actions = std::span<const ActionId>(*g.pending).subspan(offset);
         auto parents = std::span<const int64_t>(g.nodes.ancestors).subspan(offset);
         inputs.push_back({g.root,actions,parents,g.nodes.child});
-        if (options_.search.segment_length) {
-            if (g.leaf.observation.defined())
-                g.anchors.emplace(g.nodes.child,std::make_shared<EncoderInput>(g.leaf.observation));
-            anchors.push_back(g.anchors.at(actions.empty() ? g.nodes.child : parents.front()));
-            real_anchor = offset == 0;
-        }
+        if (g.leaf.observation.defined())
+            g.anchors.emplace(g.nodes.child,std::make_shared<EncoderInput>(g.leaf.observation));
+        anchors.push_back(g.anchors.at(actions.empty() ? g.nodes.child : parents.front()));
     }
-    auto rows = predictions(anchors.empty() ? inference_.evaluate(inputs) :
-        inference_.evaluate_segment(inputs,cache_.resolve(slots,anchors,real_anchor,false)));
+    auto rows = predictions(inference_.evaluate_segment(inputs,cache_.resolve(slots,anchors,real_anchor,false)));
     for (size_t b = 0; b < slots.size(); ++b) {
         auto& g = *games_[slots[b]];
-        if (options_.search.segment_length) g.tree->complete_leaf(g.pending,rows[b],g.leaf.legal);
-        else g.tree->complete_leaf(g.pending,rows[b]);
+        g.tree->complete_leaf(g.pending,rows[b],g.leaf.legal);
         select_or_play(slots[b],on_game);
     }
 }

@@ -14,6 +14,8 @@ public:
     std::span<const RecordedMove> moves() const { return moves_; }
     std::span<const Board> board_history() const { return env_.board_history(); }
     std::span<const Player> to_play_history() const { return to_play_; }
+    /// 复盘所用规则，贴目与 result() 中净分差一致。
+    GoRules rules() const { return env_.rules(); }
     GameResult result() const { return env_.result().value(); }
 
 private:

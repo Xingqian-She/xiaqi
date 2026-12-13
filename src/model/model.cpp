@@ -11,9 +11,12 @@ void ModelConfig::validate() const {
     }
 }
 
-PredictionHead::PredictionHead(int width, int output)
+PredictionHead::PredictionHead(int width, int output, double initial_scale)
     : first_(register_module("first", linear_without_bias(width, width))),
-      second_(register_module("second", linear_without_bias(width, output))) {}
+      second_(register_module("second", linear_without_bias(width, output))) {
+    torch::NoGradGuard guard;
+    second_->weight.mul_(initial_scale);
+}
 
 torch::Tensor PredictionHead::forward(const torch::Tensor& hidden) {
     return second_->forward(torch::silu(first_->forward(hidden)));
@@ -25,7 +28,8 @@ MuZeroModel::MuZeroModel(ModelConfig config) : config_(config) {
     decoder_ = register_module("decoder", std::make_shared<CausalDecoder>(config));
     policy_ = register_module("policy", std::make_shared<SpatialPolicyHead>(config));
     value_ = register_module("value", std::make_shared<PredictionHead>(config.width, 1));
-    score_ = register_module("score", std::make_shared<PredictionHead>(config.width, 1));
+    score_ = register_module("score", std::make_shared<PredictionHead>(config.width, 2, .01));
+    belief_ = register_module("belief", std::make_shared<ScoreBelief>(config.width));
 }
 
 torch::Device MuZeroModel::device() const { return encoder_->device(); }
@@ -66,8 +70,10 @@ ModelOutput MuZeroModel::decode(const PreparedRoot& root, const torch::Tensor& a
 }
 
 ModelOutput MuZeroModel::readout(const torch::Tensor& hidden, const RotaryAngles& spatial, const torch::Tensor& keys) {
+    const auto scale = 2. * std::sqrt(double(keys.size(1)-1));
+    auto stats = score_->forward(hidden);
     return {hidden, policy_->forward({hidden,spatial}, keys), value_->forward(hidden).squeeze(-1).tanh(),
-            score_->forward(hidden).squeeze(-1)};
+            scale * stats.select(-1,0), scale * torch::softplus(stats.select(-1,1))};
 }
 
 ModelOutput MuZeroModel::forward(const torch::Tensor& observation, const torch::Tensor& actions,

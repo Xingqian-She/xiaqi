@@ -9,17 +9,20 @@ from unittest.mock import Mock, patch
 import psycopg
 import tomllib
 
-from .benchmark import measured_config
+from .benchmark import benchmark as benchmark_games
+from .benchmark import cache_report, measured_config, sample_counts, shadow_misses
 from .collection import GameDelivery
 from .database import GameStore, open_database
 from .database.store_test import TWO_PASSES
 from .engine_client import open_engine
 from .engine_client import result as _result
+from .evaluate import evaluate
 from .experiment import locked_experiment, read_config
+from .match import match
+from .search_benchmark import benchmark as benchmark_roots
 from .pool import refill_from_database
 from .run import run_experiment
 from .run_test import ExperimentCase, foreground
-from .search_benchmark import cache_report, shadow_misses
 from .viewer.archive import Archive
 
 
@@ -36,6 +39,19 @@ class CollectionTest(ExperimentCase):
         self.assertEqual((report["requests"], report["root_only"]), (18, 16))
         self.assertEqual((report["unique_per_hand"], report["unique_per_game"]), (12, 8))
         self.assertEqual(report["sweep"][-1]["misses"], 8)
+        self.assertEqual(report["max_unique_per_hand"], 4)
+
+    def test_encoder_sweep_includes_large_per_game_budgets_and_keeps_the_root(self):
+        # 末尾再次读取最早的边界与真实根。容量不足时只需重算被淘汰的边界。
+        trace = [-1, *range(150), 1, 0]
+        report = cache_report([trace], slots=32, row_bytes=82 * 768 * 4)
+        self.assertEqual(report["max_unique_per_hand"], 150)
+        fifo = {r["mib"]: (r["rows_per_game"], r["misses"]) for r in report["sweep"]
+                if not r["across"] and not r["lru"]}
+        self.assertEqual(fifo[256], (33, 151))
+        self.assertEqual(fifo[512], (66, 151))
+        self.assertEqual(fifo[1024], (133, 151))
+        self.assertEqual(fifo[2048], (266, 150))
 
     def config(self, replacements):
         text = Path("xiaqi/configs/small.toml").read_text()
@@ -50,19 +66,48 @@ class CollectionTest(ExperimentCase):
         with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
             return [row for page in store.pages(10) for row in page]
 
-    def test_measured_config_carries_the_selected_budget_for_both_templates(self):
+    def test_label_rates_count_overlapping_windows_and_censoring(self):
+        game = dict(moves=[{"total": n} for n in (600, 100, 600, 100)], black_margin=-7)
+        resign = dict(moves=[{"total": 100}], black_margin=None)
+        self.assertEqual(sample_counts([game, resign], 600, 5),
+                         dict(visits=1500, policy_labels=4, value_labels=16, scored_labels=14))
+
+    def test_benchmarks_and_paired_evaluation_use_immutable_independent_experiments(self):
+        config = Path("xiaqi/configs/small.toml")
+        self.create()
+        self.seed(TWO_PASSES)
+        with patch.dict(os.environ, XIAQI_RUNS_DIR=str(self.runs)):
+            asyncio.run(benchmark_games("left", config, groups=1, updates=0))
+            asyncio.run(benchmark_roots("right", config, prefixes=None, repeats=1))
+            before = (self.runs / "left/checkpoints/latest.json").read_bytes()
+            scores = asyncio.run(evaluate("left", "go", games=1))
+            self.assertEqual((scores["step"], scores["roots"], scores["scored"]), (0, 2, 2))
+            paired = asyncio.run(match("left", "right", "go", pairs=1, plies=1, budget=2))
+            self.assertEqual(paired["games"][0]["moves"], paired["games"][1]["moves"])
+            self.assertEqual((paired["win_half"], paired["mean_margin"]), (.5, 0.))
+            self.assertEqual((self.runs / "left/checkpoints/latest.json").read_bytes(), before)
+            for name in ("left", "right"):
+                self.assertEqual((self.runs / name / "config.toml").read_bytes(), config.read_bytes())
+            with self.assertRaises(ValueError):
+                asyncio.run(benchmark_roots("left", config, prefixes=None, repeats=1))
+
+    def test_measured_config_preserves_the_exact_search_and_training_settings(self):
         for filename in ("small.toml", "first_train.toml"):
             source = (Path("xiaqi/configs") / filename).read_text()
-            for mode in ("fixed", "mixed"):
-                timing = {"budget_mode": mode, "games": 32}
-                selected = tomllib.loads(measured_config(source,timing))
-                self.assertEqual(selected["selfplay"]["budget_mode"], mode)
-                self.assertEqual(selected["benchmark"], timing)
-                self.assertNotIn("min_policy_visits", selected["training"])
-                self.assertEqual(selected["run"], tomllib.loads(source)["run"])
+            original = tomllib.loads(source)
+            mode = original["selfplay"].get("budget_mode", "fixed")
+            timing = {"budget_mode": mode, "games": 32}
+            selected = tomllib.loads(measured_config(source, timing))
+            self.assertEqual(selected.pop("benchmark"), timing)
+            self.assertEqual(selected, original)
+            with self.assertRaises(ValueError):
+                measured_config(source, {"budget_mode": "other"})
 
     def test_invalid_engine_options_fail_before_creating_database(self):
         for old, bad in (("fixed_budget = 4","fixed_budgte = 4"), ("target_windows = 8", "target_windows = 3"),
+                         ("max_depth = 3", "max_depth = 3\nencoder_cache_bytes = -1"),
+                          ("max_depth = 3", "max_depth = 3\ndynamic_score_utility_factor = -0.1"),
+                         ("max_depth = 3", "max_depth = 3\ntemperature_end = 1.1"),
                          ("max_depth = 3", "max_depth = 3\nsegment_length = 0")):
             cfg = self.config({old: bad})
             self.run_cli("new", "go", "--config", cfg, "--init-only", ok=False)
@@ -118,25 +163,25 @@ class CollectionTest(ExperimentCase):
         self.assertEqual([(r["model_step"], r["committed"]) for r in rounds], [(0,8), (0,8), (1,8)])
         rows = sorted(self.rows(), key=lambda r: r["game_id"])
         budgets = [sum(int(v.split(":")[1]) for v in g["record_text"].split()[1:]) for g in rows]
-        self.assertEqual(set(budgets), {100, 400})
+        self.assertEqual(set(budgets), {100, 600})
         self.assertEqual([r["model_step"] for r in rows], [0]*16+[1]*8)
         for i, r in enumerate(rounds):
             moves = budgets[i*8:(i+1)*8]
-            self.assertEqual((r["fast_moves"], r["slow_moves"]), (moves.count(100), moves.count(400)))
+            self.assertEqual((r["fast_moves"], r["slow_moves"]), (moves.count(100), moves.count(600)))
             self.assertEqual((r["simulations"], r["prepared_roots"]), (sum(moves), 8))
         metrics = [r for r in log if r.get("event") == "train_metrics"]
         self.assertEqual(len(metrics), 2)
         for i, metric in enumerate(metrics):
             self.assertAlmostEqual(metric["learning_rate"], .0002*(i+1)/30)
             heads = metric["heads"]
-            self.assertEqual(heads["policy"]["full"]["count"], budgets[i*8:i*8+16].count(400))
-            for head in ("value", "score"):
+            self.assertEqual(heads["policy"]["full"]["count"], budgets[i*8:i*8+16].count(600))
+            for head in ("value", "score_pdf", "score_cdf", "score_mean", "score_stdev"):
                 self.assertEqual(heads[head]["full"]["count"], 16)
         imported = [r["result"]["status"] for r in log if "accepted" in r.get("result", {})]
         self.assertEqual([(p["window_count"],p["ready"]) for p in imported], [(8,False),(16,True),(16,True)])
         self.run_cli("resume", "go", "--mode", "train", "--steps", "1")
         state = next(r["result"] for r in self.last_run() if "optimizer_location" in r.get("result", {}))
-        self.assertEqual(state["min_policy_visits"], 400)
+        self.assertEqual(state["min_policy_visits"], 600)
         self.assertAlmostEqual(next(r["learning_rate"] for r in self.last_run() if r.get("event") == "train_metrics"),
                                .0002*3/30)
 

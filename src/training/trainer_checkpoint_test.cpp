@@ -12,11 +12,11 @@ TEST_CASE("sampling and symmetry resume at the next draw across warmup and stagi
     auto pool = example_pool();
     AdamWSettings options{.warmup_steps=3};
     auto a = fresh(torch::kCPU,41,options), b = fresh(torch::kCPU,41,options);
-    const StepOptions spec{3,2,1,400};
+    const StepOptions spec{3,2,1,600};
     for (int t=1; t<=5; ++t) {
         auto left = a.sampler(), right = b.sampler();
-        auto l = pool.sample_batch(3,2,left,{true,400});
-        auto r = pool.sample_batch(3,2,right,{true,400});
+        auto l = pool.sample_batch(3,2,left,{true,600});
+        auto r = pool.sample_batch(3,2,right,{true,600});
         CHECK((l.starts == r.starts));
         CHECK((l.symmetries == r.symmetries));
         CHECK(torch::equal(l.root_observation,r.root_observation));
@@ -42,7 +42,7 @@ TEST_CASE("failure during AdamW never publishes a damaged update") {
     auto trainer = fresh(torch::kCPU,41,{.lr=1e100});
     auto saved = trainer.save_checkpoint(directory.path / "good.pt");
     auto pool = example_pool();
-    CHECK_THROWS(trainer.sample_and_train(pool,{4,2,2,400}));
+    CHECK_THROWS(trainer.sample_and_train(pool,{4,2,2,600}));
     REQUIRE(trainer.optimizer_location() == OptimizerLocation::FailedUpdate);
     CHECK(trainer.model_step() == 0);
     CHECK_THROWS(trainer.model());

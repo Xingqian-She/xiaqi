@@ -120,10 +120,8 @@ def parse_config(data: bytes, experiment_id: str) -> RunConfig:
         isinstance(v, dict) for v in document.values()
     ):
         raise ValueError("需要 engine/model/optimizer/training/selfplay/pool 六个配置段")
-    if {"experiment_id", "config_hash"} & document["engine"].keys() or "benchmark_baseline" in document[
-        "selfplay"
-    ]:
-        raise ValueError("实验身份及基线路径由程序管理")
+    if {"experiment_id", "config_hash"} & document["engine"].keys():
+        raise ValueError("实验身份由程序管理")
     positive = ("steps", "checkpoint_interval_seconds", "page_size", "games_per_round", "train_steps_per_round")
     if not isinstance(run, dict) or set(run) != {*positive, "mode", "archive_interval_steps"}:
         raise ValueError(f"run 字段不完整或含未知项：{run}")

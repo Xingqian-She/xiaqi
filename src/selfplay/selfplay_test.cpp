@@ -33,7 +33,7 @@ TEST_CASE("serial model and batched selfplay yield replayable area-scored games 
     auto evaluate = model_root_evaluator(model);
     SelfPlayOptions options;
     options.parallel_games = 2;
-    options.search = {.max_depth=3, .fixed_budget=7, .temperature=0, .segment_length=0};
+    options.search = {.max_depth=3, .fixed_budget=7, .temperature=0};
     for (int max_moves : {1, 6}) {
         options.rules.max_moves = max_moves;
         GoEnv env(options.rules);
@@ -71,54 +71,105 @@ TEST_CASE("serial model and batched selfplay yield replayable area-scored games 
     }
 }
 
-TEST_CASE("changing only the score prediction leaves branches priors visits and backed-up values identical") {
+TEST_CASE("score readout breaks a policy and win-loss tie, belief weights stay off the search path") {
     MuZeroModel model(test_model::small());
     prefer_pass(model);
+    torch::NoGradGuard guard;
+    auto parameters = model.named_parameters();
+    parameters["policy.q.weight"].zero_();
+    parameters["value.second.weight"].zero_();
+    parameters["score.second.weight"][1].zero_();
     GoEnv env;
-    auto observation = root_observation(env);
     auto search = [&] {
-        auto root = model_root_evaluator(model)(observation);
-        SearchTree tree(env.legal_actions(), root.prediction, {18, 3});
-        std::vector<std::vector<ActionId>> paths;
+        auto root = model_root_evaluator(model)(root_observation(env));
+        SearchTree tree(std::array{0,kPass}, root.prediction, {600,1});
         while (auto request = tree.next_leaf()) {
-            paths.push_back(*request);
-            tree.complete_leaf(request, root.evaluate_leaf(*request));
+            auto child = root.evaluate_leaf(*request);
+            REQUIRE(child.value == 0);
+            tree.complete_leaf(request,child,std::array{kPass});
         }
-        return std::pair(paths, tree.root_edges());
+        CHECK(tree.search_value() == 0);
+        auto edges = tree.root_edges();
+        for (auto& edge : edges) {
+            CHECK(edge.prior == .5);
+            CHECK(edge.mean_value == 0);
+        }
+        return edges;
     };
-    auto score = [&] {
-        c10::InferenceMode guard;
-        auto actions = torch::empty({1,0}, torch::kInt64);
-        return model.forward(observation.unsqueeze(0), actions, torch::zeros({1},torch::kInt64)).d.item<float>();
-    };
-    auto [paths, edges] = search();
-    REQUIRE(score() > 0);
-    {
+    auto before = search();
+    REQUIRE(before[0].mean_utility > before[1].mean_utility);
+    CHECK(before[0].visits > before[1].visits);
+    parameters["score.second.weight"][0].neg_();
+    auto after = search();
+    REQUIRE(after[0].mean_utility < after[1].mean_utility);
+    CHECK(after[0].visits < after[1].visits);
+    parameters["belief.readout.weight"].fill_(std::numeric_limits<float>::quiet_NaN());
+    auto isolated = search();
+    CHECK(isolated[0].visits == after[0].visits);
+    CHECK(isolated[0].mean_utility == after[0].mean_utility);
+
+    // 两着在中心下方。均值固定时，方差增大会减轻负效用，暴露近似的风险偏好。
+    parameters["score.second.weight"][0].fill_(.01);
+    auto narrow = search();
+    parameters["score.second.weight"][1].fill_(.15);
+    auto wide = search();
+    CHECK(narrow[0].score_mean == wide[0].score_mean);
+    CHECK(narrow[1].score_mean == wide[1].score_mean);
+    CHECK(narrow[1].score_stdev() < wide[1].score_stdev());
+    CHECK(narrow[0].visits > narrow[1].visits);
+    CHECK(wide[0].visits < wide[1].visits);
+}
+
+TEST_CASE("resignation and trials read win-loss even when the terminal utility crosses a threshold") {
+    MuZeroModel model(test_model::small());
+    prefer_pass(model);
+    SelfPlayOptions options;
+    options.rules.max_moves = 1;
+    options.search = {.fixed_budget=1, .temperature=0};
+    options.review_games = {0};
+    options.trial_resign = true;
+    // 同一手 pass 后黑负 7 目。只改变根预测的分差均值，让综合效用分居试算阈值两侧。
+    for (bool predicts_loss : {false, true}) {
         torch::NoGradGuard guard;
-        model.named_parameters()["score.second.weight"].neg_();
-    }
-    REQUIRE(score() < 0);
-    auto [changed_paths, changed_edges] = search();
-    CHECK(changed_paths == paths);
-    REQUIRE(changed_edges.size() == edges.size());
-    for (size_t i = 0; i < edges.size(); ++i) {
-        CHECK(edges[i].prior == changed_edges[i].prior);
-        CHECK(edges[i].visits == changed_edges[i].visits);
-        CHECK(edges[i].mean_value == changed_edges[i].mean_value);
+        model.named_parameters()["score.second.weight"][0].fill_(predicts_loss ? -.1 : .1);
+        options.resignation = {.enabled=true,.threshold=predicts_loss ? -.90 : -1.,.turns=1,.disable_probability=0};
+        std::mt19937_64 seeds(42);
+        SelfPlay task(model,options,2,0,0,seeds);
+        bool reviewed = false;
+        while (task.completed() < 2) {
+            task.advance([&](FinishedGame game) {
+                CHECK(game.record.end_reason == (predicts_loss ? EndReason::Resignation : EndReason::MoveLimit));
+                if (!game.review) return;
+                reviewed = true;
+                const auto& turn = game.review->turns.front();
+                CHECK(turn.backed.mean_value == -1);
+                CHECK(turn.backed.score_mean == -7);
+                if (predicts_loss) {
+                    CHECK(turn.backed.mean_utility > -.90);
+                    CHECK_FALSE(turn.action);
+                } else {
+                    CHECK(turn.backed.mean_utility < -1);
+                    CHECK(turn.action.has_value());
+                }
+                REQUIRE(game.review->trials);
+                for (const auto& hit : game.review->trials->hits) CHECK(hit.turn == 1);
+            });
+        }
+        CHECK(reviewed);
     }
 }
 
-TEST_CASE("batched games draw the configured 100 or 400 visits independently at each real root") {
+TEST_CASE("batched games draw the configured 100 or 600 visits independently at each real root") {
     MuZeroModel model(test_model::small());
     prefer_pass(model);
     SelfPlayOptions options;
     options.parallel_games = 3;
-    options.search = {.max_depth=1, .budget_mode=SearchBudgetMode::Mixed, .temperature=0, .segment_length=0};
+    options.search = {.max_depth=1, .budget_mode=SearchBudgetMode::Mixed, .temperature=0};
     std::mt19937_64 seeds(76), reference(76);
     std::vector<std::array<int,2>> expected(12);
     for (auto& game : expected) {
         std::mt19937_64 rng(reference());
-        for (auto& budget : game) budget = std::bernoulli_distribution(.2)(rng) ? 400 : 100;
+        for (auto& budget : game) budget = std::bernoulli_distribution(.25)(rng) ? 600 : 100;
     }
     REQUIRE(std::ranges::any_of(expected, [](auto b) { return b[0] != b[1]; }));
     SelfPlay task(model, options, expected.size(), 0, 1, seeds);
@@ -132,7 +183,7 @@ TEST_CASE("batched games draw the configured 100 or 400 visits independently at 
                 for (auto v : moves[i].visits) visits += v.count;
                 CHECK(visits == budgets[i]);
             }
-            CHECK(game.slow_moves == std::ranges::count(budgets, 400));
+            CHECK(game.slow_moves == std::ranges::count(budgets, 600));
             CHECK(game.fast_moves == 2-game.slow_moves);
         });
     }
@@ -158,20 +209,19 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
         trainer.load_checkpoint(file.path, LoadMode::Weights);
         c10::InferenceMode guard;
         auto& model = trainer.model();
-        SearchInference segmented(model,9,1,4,3,false,true);
-        EncoderCache memo(segmented,model.device(),1,{.across_moves=true});
+        SearchInference arena(model,9,1,4,3,true);
+        EncoderCache memo(arena,model.device(),1,{.across_moves=true});
         std::array<Anchor,1> anchors{std::make_shared<EncoderInput>(obs[0])};
         auto memory = memo.resolve(slot,anchors,true,true);
         CHECK(memo.stats().hits == 0);
         CHECK(torch::allclose(memory,model.encode(obs)));
         if (old_memory.defined()) CHECK_FALSE(torch::allclose(memory,old_memory));
         old_memory = memory;
-        SearchInference arena(model, 9, 1, 4, 3, true);
-        auto roots = arena.prepare(slot, obs);
+        auto roots = arena.prepare_encoded(slot,memory);
         auto root = roots.handles.front();
-        auto branch = arena.evaluate(std::array{BranchInput{root, action, parent, 1}});
+        auto branch = arena.evaluate_segment(std::array{BranchInput{root, action, parent, 1}},memory);
         auto full = model.forward(obs, torch::full({1,1},kPass,torch::kInt64), torch::ones({1},torch::kInt64));
-        for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::d}) {
+        for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::score_mean, &ModelOutput::score_stdev}) {
             CHECK(torch::allclose(roots.predictions.*field,(full.*field).narrow(1,0,1),1e-4,1e-5));
             CHECK(torch::allclose(branch.*field,(full.*field).narrow(1,1,1),1e-4,1e-5));
         }
@@ -235,14 +285,17 @@ TEST_CASE("review keeps the unmodified root logit and distinguishes terminal val
             REQUIRE(first.action);
             CHECK(first.action->selected.edge.action == kPass);
             CHECK(std::abs(first.action->logit - root.logits[0][0][kPass].item<float>()) < 1e-5);
-            CHECK(std::abs(first.value - root.v[0][0].item<float>()) < 1e-5);
+            CHECK(std::abs(first.initial.mean_value - root.v[0][0].item<float>()) < 1e-5);
             CHECK(std::abs(first.action->selected.child_value - child.v[0][1].item<float>()) < 1e-5);
             CHECK_FALSE(first.action->selected.terminal);
             const auto& last = game.review->turns.back();
             REQUIRE(last.action);
             CHECK(last.action->selected.terminal);
             CHECK(last.action->selected.child_value == -1);
-            CHECK(last.mean == 1);
+            CHECK(last.backed.mean_value == 1);
+            CHECK(last.backed.mean_utility != last.backed.mean_value);
+            CHECK(last.backed.score_mean == 7);
+            CHECK(last.backed.score_stdev() == 0);
         });
     }
     REQUIRE(task.trial_report());
@@ -280,7 +333,7 @@ TEST_CASE("encoder cache compares full inputs, isolates games and keeps live sto
     auto config = test_model::small();
     MuZeroModel model(config);
     const int64_t bytes = 82LL*config.width*4;
-    SearchInference inference(model,9,2,8,5,false,true);
+    SearchInference inference(model,9,2,8,5,false);
     EncoderCache cache(inference,model.device(),2,{.bytes=4*bytes,.across_moves=true,.trace=true});
     GoEnv game;
     auto obs = root_observation(game);
@@ -315,7 +368,19 @@ TEST_CASE("encoder cache compares full inputs, isolates games and keeps live sto
     auto uncached = tiny.resolve(std::array{0},std::array<Anchor,1>{equal},true,true);
     CHECK(torch::equal(uncached,first));
     CHECK(tiny.stats().peak == 0);
-    CHECK_THROWS(EncoderCache(inference,model.device(),2,{.bytes=(256LL<<20)+1}));
+    // 大额预算按实际访问分配，缓存命中与手末释放仍遵守原有时序。
+    constexpr int64_t budget = 2LL << 30;
+    EncoderCache expanded(inference,model.device(),2,{.bytes=budget});
+    CHECK(expanded.stats().limit == budget);
+    CHECK(expanded.stats().live == 0);
+    CHECK(torch::equal(expanded.resolve(std::array{0},std::array<Anchor,1>{anchor},true,true),first));
+    CHECK(torch::equal(expanded.resolve(std::array{0},std::array<Anchor,1>{equal},true,false),first));
+    CHECK(expanded.stats().hits == 1);
+    CHECK(expanded.stats().peak == bytes);
+    expanded.end_move(0);
+    CHECK(expanded.stats().live == 0);
+    CHECK_THROWS_AS(EncoderCache(inference,model.device(),2,{.bytes=-1}),std::invalid_argument);
+    CHECK_THROWS_AS(EncoderCache(inference,model.device(),2,{.forward_reserve_bytes=-1}),std::invalid_argument);
 }
 }  // namespace
 }  // namespace xiaqi

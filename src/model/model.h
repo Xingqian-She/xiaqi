@@ -25,12 +25,14 @@ struct ModelOutput {
     torch::Tensor hidden;  ///< FP32 [B,L,D]，L=K+1。
     torch::Tensor logits;  ///< FP32 [B,L,N²+1]，行优先落点，末项为 pass 的原始分数。
     torch::Tensor v;       ///< FP32 [B,L]，各深度轮到一方的胜负预测，范围 [-1,1]。
-    torch::Tensor d;       ///< FP32 [B,L]，同一视角的终局净分差除以 10。
+    torch::Tensor score_mean;   ///< FP32 [B,L]，各深度轮到一方的终局净分差均值，目。
+    torch::Tensor score_stdev;  ///< FP32 [B,L]，同一分差的非负标准差，目。
 };
 
 class RootEncoder;
 class CausalDecoder;
 class PredictionHead;
+class ScoreBelief;
 class SpatialPolicyHead;
 
 /// 持有一批同尺寸的根记忆、二维相位及已融合策略增益的 K。复制只读上下文共享张量。
@@ -77,6 +79,11 @@ public:
     ModelOutput forward(const torch::Tensor& observation, const torch::Tensor& actions,
                         const torch::Tensor& action_lengths);
 
+    /// 仅供训练和离线评估。输入本模型同设备 FP32 hidden[B,L,D] 和正奇数边长 N。
+    /// 返回 [B,L,2N²+1] 原始 logits，索引 j 表示当前方面积差 j-N²，净分差还需加
+    /// 对应位置的有符号贴目。保留至 hidden 的梯度。形状、类型、设备或边长有误抛 invalid_argument。
+    torch::Tensor score_logits(const torch::Tensor& hidden, int64_t board_size);
+
 private:
     friend class SearchInference;
     ModelOutput readout(const torch::Tensor& hidden, const RotaryAngles& spatial, const torch::Tensor& keys);
@@ -85,6 +92,7 @@ private:
     std::shared_ptr<CausalDecoder> decoder_;
     std::shared_ptr<SpatialPolicyHead> policy_;
     std::shared_ptr<PredictionHead> value_, score_;
+    std::shared_ptr<ScoreBelief> belief_;
 };
 
 }  // namespace xiaqi

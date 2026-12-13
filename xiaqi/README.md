@@ -86,3 +86,20 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 | [选档和发布](checkpoints.py) · [离线维护](maintenance.py) · [事件日志](events.py) | [真实恢复与磁盘故障](run_test.py) · [协议故障](../src/engine/protocol_test.py) |
 | [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [混合闭环](collection_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
 | [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
+
+## 离线校准与换色对弈
+
+先用独立实验采集并冻结留出棋谱。测试集按整盘划分，使用不同的采棋种子。以下命令在容器的 `/workspace` 运行，`model-a` 和 `model-b` 表示有完整最新快照的训练实验，`test-games` 是另一次采集的实验。评测期间各实验须空闲。
+
+```sh
+python -m xiaqi.evaluate model-a test-games --games 32
+python -m xiaqi.match model-a model-b test-games --pairs 8 --plies 6 --budget 64
+```
+
+[校准](evaluate.py) 核对实验身份后加载最新快照的模型段，从留出库取最近的完整对局。按所有实走前局面等权汇总，长局占比会更高。`value_brier` 和 `belief_win_brier` 以和棋半胜计算。`nll` 与 `cdf` 沿用训练定义。`coverage_90` 是真实分差落入预测 5% 至 95% 分位区间的比例，离散端点可使覆盖偏高。按预测标准差每 5 目分组，比较组内 RMSE 与标准差的均方根，并检查均值偏差。认输盘只参与纯胜负评估。
+
+在同一根中心下，`approximation_mae` 比较按完整分布直接加权与只用分布矩求期望，`statistics_mae` 比较用分布矩与用统计头，`combined_mae` 比较最终近似与完整分布。各项为未乘权重的平均绝对差，不能直接相加。留出集的结果来自采集策略，换策略后需另做对局验证。
+
+[换色对弈](match.py) 同时加载两份权重，取留出棋谱前若干手，开局去重后每个开局换色两局。两方统一用确定性 `search_and_play`，分差权重 0.20，段长 5，关闭根噪声、认输和温度采样，规则与手数上限设置须一致。返回左方折算胜率、平均净分、快照身份及逐盘实走序列。小样本用来发现异常，评估棋力还需要多种子和更多配对开局。
+
+改变模型、预算、效用或训练字段会影响 `config_hash`，直接改 `runs/<实验名>/config.toml` 会被一致性校验拒绝。对照实验在创建前生成各自配置，保留原始实验目录和快照。

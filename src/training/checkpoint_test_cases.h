@@ -17,7 +17,8 @@ inline ModelOutput infer(Trainer& trainer, const TrainingBatch& batch) {
 inline void same_predictions(const ModelOutput& a, const ModelOutput& b) {
     same_tensor(a.logits,b.logits);
     same_tensor(a.v,b.v);
-    same_tensor(a.d,b.d);
+    same_tensor(a.score_mean,b.score_mean);
+    same_tensor(a.score_stdev,b.score_stdev);
 }
 
 // 同一个已采批次供四条路径共同使用，连续训练基线直接保留设备上的活优化器。

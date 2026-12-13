@@ -40,21 +40,17 @@ class SearchInference {
 public:
     /// max_prefix_length 是单段最多解码的动作数，须为正；整树可跨越任意多个段。
     SearchInference(MuZeroModel& model, int board_size, int slots, int max_budget, int max_prefix_length, bool cached,
-                    bool segmented = false, bool profile = false);
+                    bool profile = false);
     SearchInference(const SearchInference&) = delete;
     SearchInference& operator=(const SearchInference&) = delete;
 
-    /// 同槽换根使旧句柄失效。obs 为 FP32 [B,18,N,N]，第 b 行对应 slots[b]。
-    /// 每行只编码、准备一次。无效槽号、重复或形状错误抛 invalid_argument。
-    InferenceRoots prepare(std::span<const int> slots, const torch::Tensor& obs);
-    /// 同步借用当前 MCTS 请求的路径及 pending_nodes 编号，返回末位隐状态和三头结果。
-    /// 调用者负责将同一请求的动作与祖先配对。错任务、过期、越界或新节点编号不连续抛异常。
-    ModelOutput evaluate(std::span<const BranchInput> leaves);
-    /// 对缺失的观测行合批编码。输入与 prepare 同形，返回设备 FP32 [B,N²+1,D]。
+    /// 对缓存未命中的观测合批编码。同步借用 FP32 [B,18,N,N]，返回设备 FP32 [B,N²+1,D]。
+    /// 空批、形状或类型错误时抛 invalid_argument。
     torch::Tensor encode(const torch::Tensor& observations);
-    /// 分段模式的真实根入口。memory 由本任务 encode 得到，行与 slots 一一对应。
+    /// 建立真实根，同槽换根使旧句柄失效。同步借用本任务 encode 得到的 memory，行与 slots 对应。
+    /// 无效槽号、重复槽、形状或类型错误时抛 invalid_argument。
     InferenceRoots prepare_encoded(std::span<const int> slots, const torch::Tensor& memory);
-    /// 分段模式。每行携带有效真实根句柄、段内后缀及对应的整树祖先编号。
+    /// 每行携带有效真实根句柄、段内后缀及对应的整树祖先编号。
     /// 起段传空后缀。每批同为起段、真实根后缀或边界后缀。memory 的每行属于该段。
     /// 节点编号允许跳过棋规终局；过期句柄、跨段祖先或重复编号抛 invalid_argument。
     ModelOutput evaluate_segment(std::span<const BranchInput> leaves, const torch::Tensor& memory);
@@ -68,7 +64,6 @@ private:
     void check(InferenceRoot root) const;
     ModelOutput decode_batch(std::span<const int> slots, std::span<const BranchInput> leaves,
                              const PreparedRoot& root, const torch::Tensor& cross);
-    InferenceRoots start(std::span<const int> slots, const torch::Tensor& memory);
     PreparedRoot real_context(std::span<const int> slots, const torch::Tensor& ids, const torch::Tensor& memory);
     torch::Tensor real_cross(std::span<const int> slots, const torch::Tensor& ids) const;
     MuZeroModel& model_;
@@ -81,7 +76,7 @@ private:
     PreparedRoot bank_;
     torch::Tensor self_kv_, cross_kv_;
     RotaryAngles phases3_;
-    bool segmented_, profile_;
+    bool profile_;
     InferenceStats stats_;
     std::vector<std::vector<int64_t>> segment_ids_;
 };

@@ -12,6 +12,7 @@ from pathlib import Path
 from xiaqi.benchmark import probe_roots
 from xiaqi.database.store_test import TWO_PASSES
 from xiaqi.engine_client import open_engine
+from xiaqi.evaluate import summarize
 
 
 def settings(minimum=4):
@@ -61,6 +62,70 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             return [(g["local_game_id"], g["game"]["record_text"]) for g in games]
 
         self.assertEqual(await collect(True), await collect(False))
+
+    async def test_eval_move_is_deterministic_and_uses_the_actual_rules(self):
+        async with self.engine() as engine:
+            prefix = [0, 2, 4, 6, 8]  # small.toml 的第六手触发上限
+            a = (await engine.request("eval_move", prefix=prefix, budget=4))["result"]
+            b = (await engine.request("eval_move", prefix=prefix, budget=4))["result"]
+            self.assertEqual(a, b)
+            self.assertTrue(a["terminal"])
+            margin = a["black_margin"]
+            self.assertEqual(a["black_result"], (margin > 0) - (margin < 0))
+            for invalid in ([0, 0], [81, 81], [1.5]):
+                self.assertFalse((await engine.request("eval_move", prefix=invalid, budget=4))["ok"])
+            await engine.request("save_and_quit")
+
+    async def test_score_probe_tracks_komi_and_omits_censored_scores(self):
+        async with self.engine() as engine:
+            check = await engine.request("score_probe", game=dict(game(1), komi=7.5))
+            rows = check["result"]["rows"]
+            self.assertEqual([row["points"] for row in rows], [-7.5, 7.5])
+            self.assertEqual([row["target"] for row in rows], [-1, 1])
+            for row in rows:
+                self.assertLessEqual(row["lo"], row["hi"])
+                self.assertLessEqual(abs(row["exact"]), 1)
+                self.assertGreaterEqual(row["nll"], 0)
+                self.assertGreaterEqual(row["cdf"], 0)
+                self.assertGreater(row["stdev"], 0)
+            resign = dict(game(2), record_text="0", move_count=1, black_result=1, end_reason="resignation")
+            row, = (await engine.request("score_probe", game=resign))["result"]["rows"]
+            self.assertEqual(set(row), {"ply", "target", "v"})
+            metrics = summarize(rows+[row])
+            self.assertEqual((metrics["roots"], metrics["scored"]), (3, 2))
+            self.assertNotIn("nll", summarize([row]))
+            self.assertLessEqual(metrics["combined_mae"],
+                                 metrics["statistics_mae"] + metrics["approximation_mae"] + 1e-8)
+            self.assertFalse((await engine.request("status"))["result"]["pool_allocated"])
+            await engine.request("save_and_quit")
+
+    async def test_four_move_trace_keeps_the_slow_mask_and_restores_both_score_predictions(self):
+        cfg = settings()
+        cfg["training"].update(unroll=5)
+        cfg["selfplay"].update(budget_mode="mixed", fast_budget=100, slow_budget=600)
+        traced = dict(game(51), move_count=4, record_text="40 40:420 31:180\n41 41:60 22:40\n"
+                                                          "81 81:540 31:60\n81 81:100")
+        metrics = []
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            state = (await engine.request("add_games", games=[traced]))["result"]
+            self.assertEqual(state["accepted"], [51])
+            before = (await engine.request("score_probe", game=traced))["result"]["rows"]
+            self.assertEqual([r["points"] for r in before], [-7, 7, -7, 7])
+            self.assertEqual([r["target"] for r in before], [-1, 1, -1, 1])
+            self.assertTrue((await engine.request("train", steps=1, on_event=metrics.append))["ok"])
+            heads = metrics[0]["heads"]
+            self.assertEqual([s["count"] for s in heads["policy"]["by_depth"]], [2, 1, 1, 0, 0, 0])
+            for key in ("value", "score_pdf", "score_cdf", "score_mean", "score_stdev"):
+                self.assertEqual([s["count"] for s in heads[key]["by_depth"]], [4, 4, 3, 2, 1, 0])
+            after = (await engine.request("score_probe", game=traced))["result"]["rows"]
+            for key in ("mean", "stdev", "nll"):
+                self.assertNotEqual(before[0][key], after[0][key])
+            saved = (await engine.request("save_and_quit"))["result"]
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            self.assertTrue((await engine.request("load_checkpoint", path=saved["path"],
+                                                  snapshot_id=saved["snapshot_id"]))["ok"])
+            self.assertEqual((await engine.request("score_probe", game=traced))["result"]["rows"], after)
+            await engine.request("save_and_quit")
 
     async def test_fixed_pool_overfit_with_failing_trace(self):
         cfg = settings()

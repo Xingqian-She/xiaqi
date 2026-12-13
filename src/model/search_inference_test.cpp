@@ -10,7 +10,7 @@
 namespace xiaqi {
 namespace {
 void same_last(const ModelOutput& out, int row, const ModelOutput& reference) {
-    for (auto field : {&ModelOutput::hidden,&ModelOutput::logits,&ModelOutput::v,&ModelOutput::d}) {
+    for (auto field : {&ModelOutput::hidden,&ModelOutput::logits,&ModelOutput::v,&ModelOutput::score_mean, &ModelOutput::score_stdev}) {
         auto actual = (out.*field)[row][0];
         auto expected = (reference.*field)[0][-1];
         CAPTURE((actual-expected).abs().max().item<float>());
@@ -47,13 +47,15 @@ void check_branches(torch::Device device) {
     for (bool cached : {false,true}) {
         SearchInference arena(model,9,2,10,5,cached);
         for (bool reverse : {false,true}) {
-            auto roots = arena.prepare(std::array{0,1},obs);
+            auto memory = arena.encode(obs);
+            auto roots = arena.prepare_encoded(std::array{0,1},memory);
             auto a = roots.handles[0], b = roots.handles[1];
             same_last(roots.predictions,0,reference(0,{}));
             same_last(roots.predictions,1,reference(1,{}));
             int left = reverse ? kPass : 0, right = reverse ? 0 : kPass;
             auto branch = [&](InferenceRoot handle, std::vector<int> actions, std::vector<int64_t> parents, int id) {
-                auto out = arena.evaluate(std::array{BranchInput{handle,actions,parents,id}});
+                auto out = arena.evaluate_segment(std::array{BranchInput{handle,actions,parents,id}},
+                                                  memory.narrow(0,handle.slot,1));
                 same_last(out,0,reference(handle.slot,actions));
             };
             branch(a,{left},{0},1);
@@ -66,13 +68,14 @@ void check_branches(torch::Device device) {
             std::array shallow{kPass};
             std::array<int64_t,5> path{0,1,4,5,6};
             std::array<int64_t,1> parent{0};
-            auto mixed = arena.evaluate(std::array{BranchInput{b,shallow,parent,1},BranchInput{a,deep,path,7}});
+            auto mixed = arena.evaluate_segment(std::array{BranchInput{b,shallow,parent,1},BranchInput{a,deep,path,7}},
+                                                memory.flip({0}));
             same_last(mixed,0,reference(1,shallow));
             same_last(mixed,1,reference(0,deep));
             arena.release(a);
-            auto next = arena.prepare(std::array{0},obs[1].unsqueeze(0));
+            auto next = arena.prepare_encoded(std::array{0},memory.narrow(0,1,1));
             same_last(next.predictions,0,reference(1,{}));
-            CHECK_THROWS(arena.evaluate(std::array{BranchInput{a,shallow,parent,1}}));
+            CHECK_THROWS(arena.evaluate_segment(std::array{BranchInput{a,shallow,parent,1}},memory.narrow(0,0,1)));
             branch(b,{kPass,0},{0,1},2);
             arena.release(next.handles[0]);
             arena.release(b);
@@ -103,7 +106,7 @@ TEST_CASE("fresh 32-4 segment ROOT and mixed-length siblings agree with full CUD
     for (auto a : {12,13,14,15,16}) REQUIRE(white.play(a));
     auto next_boundary = root_observation(white).unsqueeze(0).to(model.device());
     for (bool cached : {false,true}) {
-        SearchInference arena(model,9,2,20,5,cached,true);
+        SearchInference arena(model,9,2,20,5,cached);
         auto roots = arena.prepare_encoded(std::array{0,1},arena.encode(initial));
         auto a = roots.handles[0], b = roots.handles[1];
         auto h = arena.encode(boundary);

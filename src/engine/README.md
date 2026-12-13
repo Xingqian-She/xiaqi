@@ -2,6 +2,8 @@
 
 Python 启动 `xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON`，在同一进程内使用在线模型完成自对弈和训练。引擎持有训练器、独立的训练与采棋随机数发生器，以及按需创建的经验池。Python 管理实验目录、PostgreSQL 和事件日志。[可运行的实验示例](../../xiaqi/README.md)
 
+离线诊断由 [score_probe](score_probe.cpp) 复用真实复盘、训练窗口和分差损失。[eval_move](session.cpp) 使用单盘确定性搜索。两者只面向评测，引擎的常规自对弈不会计算完整分布。[命令契约](协议.md#采集与导入) · [校准与比赛](../../xiaqi/README.md#离线校准与换色对弈)
+
 ## 管道用例
 
 启动前 `xiaqi_engine --check SETTINGS_JSON` 只运行同一套配置解析和参数检查，未知键会报错。引擎接收 UTF-8 JSONL，诊断写 stderr。下面请求写出当前完整训练候选，再复用该文件退出。调用方核对回执后通过[发布接口](../../xiaqi/checkpoints.py)选择默认恢复点。

@@ -25,8 +25,8 @@ namespace {
 using Tuple = c10::ivalue::Tuple;
 using Bytes = std::vector<char>;
 constexpr size_t header_size = 1024;
-constexpr const char* format = "XIAQI-3/row-major-cls-pi-root-0/mt19937_64";
-constexpr const char* weights_format = "XIAQI-3/row-major-cls-pi-root-0/weights";
+constexpr const char* format = "XIAQI-4/row-major-cls-pi-root-0/mt19937_64";
+constexpr const char* weights_format = "XIAQI-4/row-major-cls-pi-root-0/weights";
 
 struct Header {
     CheckpointInfo info;

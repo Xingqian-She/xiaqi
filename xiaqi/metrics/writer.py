@@ -1,4 +1,4 @@
-"""按引擎全局步数记录三个头，不在子进程的 JSONL 读取回调中等待磁盘。"""
+"""按引擎全局步数记录各头损失和分差诊断，不在子进程的 JSONL 读取回调中等待磁盘。"""
 
 from pathlib import Path
 from queue import Full, Queue
@@ -14,7 +14,7 @@ def _depth(index: int) -> str:
 
 
 def scalars(event: Message) -> dict[str, float]:
-    """将一个完整 train_metrics 映射到标量。空标签只输出数量，旧协议缺权重时略过贡献。"""
+    """将一个完整 train_metrics 映射到标量。空标签只输出数量。"""
     values = {"loss/total": event["total_loss"], "optimizer/learning_rate": event["learning_rate"],
               "optimizer/gradient_norm": event["gradient_norm"], "optimizer/clipped": int(event["clipped"])}
     for name, head in event["heads"].items():
@@ -28,10 +28,14 @@ def scalars(event: Message) -> dict[str, float]:
             values[f"labels/{key}"] = count
             if count:
                 values[f"loss/{key}"] = item["mean"]
-                if "weight" in head:
-                    values[f"contribution/{key}"] = head["weight"] * (count / n) * item["mean"]
-    if "score_mae_points" in event and event["heads"]["score"]["full"]["count"]:
-        values["score/mae_points"] = event["score_mae_points"]
+                values[f"contribution/{key}"] = head["weight"] * (count / n) * item["mean"]
+    for key in ("score_mae_points", "score_rmse_points", "mean_gap_points", "stdev_gap_points",
+                "predicted_stdev_points"):
+        if key in event:
+            values[f"score/{key.removeprefix('score_')}"] = event[key]
+    for key in ("peak_allocated_bytes", "peak_reserved_bytes"):
+        if key in event:
+            values[f"cuda/{key}"] = event[key]
     return values
 
 

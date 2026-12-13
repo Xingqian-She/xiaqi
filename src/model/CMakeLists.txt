@@ -1,4 +1,4 @@
-add_library(model rotary.cpp attention.cpp encoder.cpp decoder.cpp policy.cpp model.cpp search_inference.cpp)
+add_library(model rotary.cpp attention.cpp encoder.cpp decoder.cpp policy.cpp score_belief.cpp model.cpp search_inference.cpp)
 target_include_directories(model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 target_link_libraries(model PUBLIC go_observation)
 

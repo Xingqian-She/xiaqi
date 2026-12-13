@@ -8,7 +8,7 @@ namespace xiaqi {
 namespace {
 
 void same_output(const ModelOutput& a, const ModelOutput& b) {
-    for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::d}) {
+    for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::score_mean, &ModelOutput::score_stdev}) {
         CHECK(torch::allclose(a.*field, b.*field, 1e-4, 1e-5));
     }
 }
@@ -29,6 +29,11 @@ TEST_CASE("one model decodes three board sizes and reuses a prepared root for di
         auto lengths = torch::tensor({4,2}, torch::kInt64);
         auto branch = model.decode(root,ids,lengths);
         REQUIRE(branch.logits.sizes().vec() == std::vector<int64_t>{2,5,pass+1});
+        auto scores = model.score_logits(branch.hidden,n);
+        REQUIRE(scores.sizes().vec() == std::vector<int64_t>{2,5,2*pass+1});
+        CHECK(torch::allclose(scores.softmax(-1).sum(-1), torch::ones({2,5})));
+        CHECK((branch.score_stdev > 0).all().item<bool>());
+        CHECK_THROWS_AS(model.score_logits(branch.hidden,0),std::invalid_argument);
         same_output(branch,model.forward(obs,ids,lengths));
         auto sibling = ids.clone();
         sibling[0][0] = pass;

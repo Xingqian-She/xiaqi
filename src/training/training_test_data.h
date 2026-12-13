@@ -14,7 +14,7 @@ inline TrainingBatch window_batch(const GameRecord& record, int t, int K) {
             .actions = w.actions.unsqueeze(0), .action_lengths = torch::tensor({w.action_length},torch::kInt64),
             .policy_target = w.policy_target.unsqueeze(0), .value_target = w.value_target.unsqueeze(0),
             .policy_mask = w.policy_mask.unsqueeze(0), .value_mask = w.value_mask.unsqueeze(0),
-            .score_target = w.score_target.unsqueeze(0), .score_mask = w.score_mask.unsqueeze(0),
+            .score_target = w.score_target.unsqueeze(0), .score_offset = w.score_offset.unsqueeze(0), .score_mask = w.score_mask.unsqueeze(0),
             .symmetries = {BoardSymmetry::Identity}};
 }
 
@@ -23,7 +23,7 @@ inline ReplayBuffer example_pool(bool with_score = true) {
     for (int id = 1; id <= 4; ++id) {
         if (id == 1 && with_score) {
             games.push_back({.game_id = id, .rules = {.max_moves = 1}, .move_count = 1, .black_result = 1,
-                             .end_reason = EndReason::MoveLimit, .record_text = "0 0:300 81:100"});
+                             .end_reason = EndReason::MoveLimit, .record_text = "0 0:450 81:150"});
         } else {
             games.push_back({.game_id = id, .move_count = 1, .black_result = 1,
                              .end_reason = EndReason::Resignation, .record_text = "2 2:100"});
@@ -36,7 +36,7 @@ inline ReplayBuffer example_pool(bool with_score = true) {
 
 inline TrainingBatch example_batch(bool with_score = true) {
     std::mt19937_64 rng(413);
-    return example_pool(with_score).sample_batch(4, 2, rng, {.augment_symmetries = true, .min_policy_visits = 400});
+    return example_pool(with_score).sample_batch(4, 2, rng, {.augment_symmetries = true, .min_policy_visits = 600});
 }
 
 inline Trainer fresh(torch::Device device = torch::kCPU, int seed = 41, AdamWSettings options = {}) {
@@ -93,8 +93,11 @@ inline void same_metrics(const TrainMetrics& a, const TrainMetrics& b) {
     REQUIRE(a.clipped == b.clipped);
     CHECK(close(a.gradient_norm, b.gradient_norm));
     CHECK(close(a.total_loss, b.total_loss));
-    REQUIRE(a.score_mae_points.has_value() == b.score_mae_points.has_value());
-    if (a.score_mae_points) CHECK(close(*a.score_mae_points, *b.score_mae_points));
+    for (auto field : {&TrainMetrics::score_mae_points,&TrainMetrics::score_rmse_points,
+                       &TrainMetrics::mean_gap_points,&TrainMetrics::stdev_gap_points,&TrainMetrics::predicted_stdev_points}) {
+        REQUIRE((a.*field).has_value() == (b.*field).has_value());
+        if (a.*field) CHECK(close(*(a.*field),*(b.*field)));
+    }
     for (int h = 0; h < HeadCount; ++h) {
         const auto& x = a.heads[h];
         const auto& y = b.heads[h];

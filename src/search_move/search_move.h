@@ -34,12 +34,12 @@ inline constexpr int kDefaultSegmentLength = 5;
 /// GTP、评测或确定性调用传入各自的 limits。搜满固定预算，实走最大访问数的合法动作，并列取较小编号。
 /// 已终局返回 nullopt。无效限制、空预测器或无效预测抛 std::invalid_argument。
 /// 预测器异常原样传出，成功实走前的失败保留棋局。调用方独占 env，回调期间也须保持棋局稳定。
-/// segment_length 为正时逐叶复盘并周期性重新编码；0 仅用于有显式深度上限的全动作基线。
+/// segment_length 为正时逐叶复盘并周期性重新编码；不接受 0。
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits,
                                                 int segment_length = kDefaultSegmentLength);
 
 struct RuleLeaf {
-    std::optional<int> terminal_value;  ///< 终局下一执子方的精确胜负。
+    std::optional<TerminalScore> terminal;  ///< 终局下一执子方的胜负和精确净目数。
     std::vector<ActionId> legal;
     size_t anchor_depth = 0;  ///< 该请求依赖的局部 ROOT 在整树的深度。
     torch::Tensor observation;  ///< 首次建立分段时的独立 CPU FP32 [18,9,9]，其余未定义。
@@ -55,7 +55,7 @@ RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix,
                             RuleTiming* timing = nullptr);
 
 inline constexpr int kFastSearchBudget = 100;
-inline constexpr int kSlowSearchBudget = 400;
+inline constexpr int kSlowSearchBudget = 600;
 enum class SearchBudgetMode { Fixed, Mixed };
 
 struct SelfPlaySearchOptions {
@@ -64,9 +64,13 @@ struct SelfPlaySearchOptions {
     int fixed_budget = kSlowSearchBudget;  ///< 固定模式使用的正预算。
     double temperature = 1;  ///< 有限且非负。正温度按 N^(1/τ) 采样，零温度取最大访问数。
     int fast_budget = kFastSearchBudget, slow_budget = kSlowSearchBudget;
-    double slow_probability = .2;
-    int segment_length = kDefaultSegmentLength;  ///< 正数为重编码周期，0 只用于定深全动作基线。
+    double slow_probability = .25;
+    int segment_length = kDefaultSegmentLength;  ///< 正数为重编码周期。
     double noise_fraction = 0, noise_concentration = 10;
+    double dynamic_score_utility_factor = kDefaultScoreFactor;
+    std::optional<double> temperature_end;  ///< [0,temperature]。缺省保持固定温度。
+    /// 根据已实走手数从 temperature 向终值衰减，半衰期为两倍边长。负手数抛 invalid_argument。
+    double move_temperature(int played) const;
     void validate() const;
     /// 可为一手预留的最大模拟数。固定模式取 fixed_budget，混合模式取 slow_budget。
     int maximum_budget() const;
@@ -81,7 +85,7 @@ SearchLimits draw_search_limits(const SelfPlaySearchOptions& options, std::mt199
 /// tree 须属于当前 env，未完成的预算或不能实走的结果抛 logic_error。
 SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double temperature, std::mt19937_64& rng);
 
-/// 自对弈每个真实根确定一次预算。混合模式按 80% 快搜、20% 慢搜独立抽取。
+/// 自对弈每个真实根确定一次预算。混合模式按 slow_probability 独立抽取。
 /// 仅对有访问的合法边选着，move 中保存原始次数。零温度并列取较小 ActionId。
 /// 终局直接返回 nullopt。无效配置抛 std::invalid_argument，其余失败行为同固定预算入口。
 /// 调用方独占 env 和 rng。实走成功时才提交本手的随机数状态，失败可用同一种子状态重试。

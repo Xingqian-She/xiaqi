@@ -52,9 +52,9 @@ torch::Tensor visible_prefix_keys(const torch::Tensor& depths, int64_t T) {
 }
 
 SearchInference::SearchInference(MuZeroModel& model, int side, int slots, int budget, int depth, bool cached,
-                                 bool segmented, bool profile)
+                                 bool profile)
     : model_(model), side_(side), slots_(slots), depth_(depth), capacity_(int64_t{budget}+1), task_(next_task++),
-      segmented_(segmented), profile_(profile) {
+      profile_(profile) {
     if (slots < 1 || side < 1 || side%2 == 0 || budget < 1 || depth < 1)
         throw std::invalid_argument("invalid search inference dimensions");
     c10::InferenceMode guard;
@@ -64,8 +64,7 @@ SearchInference::SearchInference(MuZeroModel& model, int side, int slots, int bu
     auto& c = model.config();
     const int64_t tokens = int64_t{side}*side+1;
     auto options = torch::TensorOptions().dtype(torch::kFloat32).device(model.device());
-    if (segmented) segment_ids_.assign(slots,std::vector<int64_t>(capacity_,-1));
-    else bank_.memory_ = torch::empty({slots,tokens,c.width},options);
+    segment_ids_.assign(slots,std::vector<int64_t>(capacity_,-1));
     bank_.policy_keys_ = torch::empty({slots,tokens,c.width},options);
     bank_.board_size_ = side;
     bank_.owner_ = model.policy_;
@@ -93,17 +92,11 @@ void SearchInference::release(InferenceRoot root) {
     next_[root.slot] = 0;
 }
 
-InferenceRoots SearchInference::prepare(std::span<const int> slots, const torch::Tensor& obs) {
-    c10::InferenceMode guard;
-    if (segmented_) throw std::logic_error("segmented roots require prepared memory");
-    if (slots.empty() || !obs.defined() || obs.scalar_type() != torch::kFloat32 ||
-        obs.sizes() != at::IntArrayRef{static_cast<int64_t>(slots.size()), kObservationChannels, side_, side_})
-        throw std::invalid_argument("expected one board observation per root");
-    return start(slots,encode(obs));
-}
-
 torch::Tensor SearchInference::encode(const torch::Tensor& obs) {
     c10::InferenceMode guard;
+    if (!obs.defined() || obs.dim() != 4 || obs.size(0) < 1 || obs.scalar_type() != torch::kFloat32 ||
+        obs.sizes() != at::IntArrayRef{obs.size(0),kObservationChannels,side_,side_})
+        throw std::invalid_argument("expected board observations");
     return forward_call(stats_.encoder,obs.size(0),model_.device(),profile_,[&] {
         return model_.encode(obs.to(model_.device()));
     });
@@ -111,12 +104,8 @@ torch::Tensor SearchInference::encode(const torch::Tensor& obs) {
 
 InferenceRoots SearchInference::prepare_encoded(std::span<const int> slots, const torch::Tensor& memory) {
     c10::InferenceMode guard;
-    if (!segmented_) throw std::logic_error("external memory requires segmented mode");
-    return start(slots,memory);
-}
-
-InferenceRoots SearchInference::start(std::span<const int> slots, const torch::Tensor& memory) {
-    if (slots.empty() || memory.sizes() != at::IntArrayRef{int64_t(slots.size()),int64_t(side_)*side_+1,model_.config().width})
+    if (slots.empty() || !memory.defined() || memory.device() != model_.device() ||
+        memory.scalar_type() != torch::kFloat32 || memory.sizes() != at::IntArrayRef{int64_t(slots.size()),int64_t(side_)*side_+1,model_.config().width})
         throw std::invalid_argument("invalid root memory shape");
     std::vector<bool> seen(slots_);
     for (int s : slots) {
@@ -132,43 +121,16 @@ InferenceRoots SearchInference::start(std::span<const int> slots, const torch::T
     InferenceRoots result;
     for (int s : slots) {
         next_[s] = 0;
-        if (segmented_) {
-            std::ranges::fill(segment_ids_[s],-1);
-            segment_ids_[s][0] = 0;
-        }
+        std::ranges::fill(segment_ids_[s],-1);
+        segment_ids_[s][0] = 0;
         result.handles.push_back({task_,++generations_[s],s});
     }
-    if (bank_.memory_.defined()) bank_.memory_.index_copy_(0,ids,root.memory_);
     bank_.policy_keys_.index_copy_(0,ids,root.policy_keys_);
     bank_.board_angles_ = root.board_angles_;
     result.predictions = decode_batch(slots,{},root,real_cross(slots,ids));
     for (int s : slots) next_[s] = 1;
     prepared_ += slots.size();
     return result;
-}
-
-ModelOutput SearchInference::evaluate(std::span<const BranchInput> leaves) {
-    c10::InferenceMode guard;
-    if (segmented_) throw std::logic_error("segmented branches require segment memory");
-    if (leaves.empty()) throw std::invalid_argument("empty leaf batch");
-    std::vector<int> slots;
-    std::vector<bool> seen(slots_);
-    for (const auto& leaf : leaves) {
-        check(leaf.root);
-        int s = leaf.root.slot;
-        if (seen[s] || leaf.actions.empty() || leaf.actions.size() > static_cast<size_t>(depth_) ||
-            leaf.ancestors.size() != leaf.actions.size() || leaf.ancestors.front() != 0 ||
-            leaf.node != next_[s] || leaf.node >= capacity_)
-            throw std::invalid_argument("invalid search branch or repeated slot");
-        for (auto n : leaf.ancestors) if (n < 0 || n >= next_[s]) throw std::invalid_argument("invalid ancestor");
-        for (int a : leaf.actions) if (a < 0 || a > int64_t{side_}*side_) throw std::invalid_argument("invalid action");
-        seen[s] = true;
-        slots.push_back(s);
-    }
-    auto ids = indices(std::vector<int64_t>(slots.begin(),slots.end()),model_.device());
-    auto predictions = decode_batch(slots,leaves,real_context(slots,ids,select_slots(bank_.memory_,ids,slots)),real_cross(slots,ids));
-    for (int s : slots) ++next_[s];
-    return predictions;
 }
 
 PreparedRoot SearchInference::real_context(std::span<const int> slots, const torch::Tensor& ids, const torch::Tensor& memory) {
@@ -184,7 +146,7 @@ torch::Tensor SearchInference::real_cross(std::span<const int> slots, const torc
 
 ModelOutput SearchInference::evaluate_segment(std::span<const BranchInput> leaves, const torch::Tensor& memory) {
     c10::InferenceMode guard;
-    if (!segmented_ || leaves.empty() || memory.sizes() != at::IntArrayRef{int64_t(leaves.size()),int64_t(side_)*side_+1,model_.config().width} ||
+    if (leaves.empty() || !memory.defined() || memory.sizes() != at::IntArrayRef{int64_t(leaves.size()),int64_t(side_)*side_+1,model_.config().width} ||
         memory.device() != model_.device() || memory.scalar_type() != torch::kFloat32)
         throw std::invalid_argument("invalid segment batch");
     std::vector<bool> seen(slots_);
@@ -241,7 +203,7 @@ ModelOutput SearchInference::decode_batch(std::span<const int> slots, std::span<
             auto out = model_.decode(root,indices(actions,dev).view({B,K}),depths);
             if (!K) return out;
             auto last = [&](const torch::Tensor& t) { return t.index({rows,depths}).unsqueeze(1); };
-            return {last(out.hidden),last(out.logits),last(out.v),last(out.d)};
+            return {last(out.hidden),last(out.logits),last(out.v),last(out.score_mean),last(out.score_stdev)};
         }
 
         // 填充列及尚待写入的当前列均指向本盘已初始化的 ROOT。根初始化本身不读祖先。

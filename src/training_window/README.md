@@ -26,10 +26,10 @@ int main() {
 | 2 | `a₂=81`，白 pass | 真实终局，轮黑 | 终局，全零 | −1 | −7 | 0 / 1 / 1 |
 | 3 | 右侧填充 0 | 超出棋谱 | 全零 | 0 | 0 | 0 / 0 / 0 |
 
-本例双方各占一个交叉点，白方获贴 7 目。`score_target` 保存原始 `float64` 目数。面积计分和棋的零分差有效，认输局整盘屏蔽分差。若窗口最后一个有效输出仍在终局之前，且该局面根访问数达标，它仍有策略标签。`K=0` 时也按这一规则监督 ROOT。[截断窗口测试](training_window_test.cpp#L57) · [分差缩放与训练损失](../../docs/搜索与训练.md#从棋谱到训练标签)
+本例双方各占一个交叉点，白方获贴 7 目。`score_target` 保存原始 `float64` 净目数，`score_offset` 在计分列保存本方有符号贴目（黑 −7、白 +7），其他列填零。两者相减为整数面积差，八对称不改变它。面积计分和棋的零分差有效，认输局整盘屏蔽分差。若窗口最后一个有效输出仍在终局之前，且该局面根访问数达标，它仍有策略标签。`K=0` 时也按这一规则监督 ROOT。[截断窗口测试](training_window_test.cpp#L57) · [分差缩放与训练损失](../../docs/搜索与训练.md#从棋谱到训练标签)
 
 沿同一 `[pass,pass]` 前缀核对一次搜索回传。假设深度 2 叶节点的黑方预测 `v=−1`，回到深度 1 的白方父边时本次回报为 `+1`，再回到黑方根边时为 `−1`。每条边的 `Q` 对该边历次**父节点视角**的回报取平均。表中的终局和标签来自实走复盘，合法搜索在规则终局回传同一精确胜负，非终局叶回传模型胜负预测。[回传实现](../mcts/search_tree.cpp#L133) · [PUCT 与价值回传](../../docs/搜索与训练.md#puct-与价值回传)
 
-同一盘可传入第四个参数 `{.symmetry = xiaqi::BoardSymmetry::Rotate90, .min_policy_visits = 400}`。本例所选窗口只有 100 次访问或缺失访问，策略掩码全为假，胜负与分差按上表监督。根观测的全部历史帧、前 `action_length` 个动作和各深度的策略都使用指定置换。组批后按每行 `action_lengths[b]` 区分有效 A1（动作 0）和右侧填充 0，pass 始终为 81。[动作坐标契约](../go_env/go_action.h) · [八对称窗口测试](training_window_test.cpp#L123)
+同一盘可传入第四个参数 `{.symmetry = xiaqi::BoardSymmetry::Rotate90, .min_policy_visits = 600}`。本例所选窗口只有 100 次访问或缺失访问，策略掩码全为假，胜负与分差按上表监督。根观测的全部历史帧、前 `action_length` 个动作和各深度的策略都使用指定置换。组批后按每行 `action_lengths[b]` 区分有效 A1（动作 0）和右侧填充 0，pass 始终为 81。[动作坐标契约](../go_env/go_action.h) · [八对称窗口测试](training_window_test.cpp#L123)
 
 按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L training_window --output-on-failure`。

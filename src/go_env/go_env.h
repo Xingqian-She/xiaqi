@@ -38,6 +38,9 @@ public:
     /// 当前轮到的一方。每次成功 play 后换手，包括使棋局结束的一手。
     Player to_play() const { return to_play_; }
 
+    /// 本盘固定规则的独立副本，含给白方的贴目。
+    GoRules rules() const { return rules_; }
+
     /// 实走次数，含 pass。初始局面对应 0。
     int move_count() const { return static_cast<int>(history_.size() - 1); }
 

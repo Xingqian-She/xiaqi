@@ -145,6 +145,7 @@ TrainingBatch ReplayBuffer::sample_batch(std::int64_t B, int K, std::mt19937_64&
         .policy_mask = stack_rows(windows, &TrainingWindow::policy_mask),
         .value_mask = stack_rows(windows, &TrainingWindow::value_mask),
         .score_target = stack_rows(windows, &TrainingWindow::score_target),
+        .score_offset = stack_rows(windows, &TrainingWindow::score_offset),
         .score_mask = stack_rows(windows, &TrainingWindow::score_mask),
         .symmetries = std::move(symmetries),
     };

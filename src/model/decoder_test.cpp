@@ -109,7 +109,7 @@ TEST_CASE("each depth shares the three heads and any suffix leaves the earlier p
     auto altered = actions.clone();
     altered[0][2] = 1;
     auto other = model.decode(memory, altered, lengths);
-    for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::d}) {
+    for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::score_mean, &ModelOutput::score_stdev}) {
         CHECK(torch::allclose(root.*field, (out.*field).narrow(1,0,1), 1e-4, 1e-5));
         CHECK(torch::allclose((out.*field).narrow(1,0,3), (other.*field).narrow(1,0,3), 1e-4, 1e-5));
     }
@@ -119,7 +119,8 @@ TEST_CASE("each depth shares the three heads and any suffix leaves the earlier p
     };
     REQUIRE(out.logits.sizes().vec() == std::vector<int64_t>{2,4,82});
     CHECK(torch::allclose(out.v, head("value").squeeze(-1).tanh()));
-    CHECK(torch::allclose(out.d, head("score").squeeze(-1)));
+    CHECK(torch::allclose(out.score_mean, 18*head("score").select(-1,0)));
+    CHECK(torch::allclose(out.score_stdev, 18*torch::softplus(head("score").select(-1,1))));
     out.v.sum().backward();
     CHECK(p["encoder.stem.input.weight"].grad().norm().item<float>() > 0);
     CHECK(p["decoder.input.projection.weight"].grad().norm().item<float>() > 0);

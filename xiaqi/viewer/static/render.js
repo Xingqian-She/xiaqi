@@ -11,7 +11,7 @@ export function element(tag, text, cls = "") {
   return node;
 }
 const number = v => v == null ? "—" : v.toFixed(4);
-const estimate = v => v == null ? "" : `估计胜率 ${((1 + v) * 50).toFixed(1)}%`;
+const estimate = v => v == null ? "" : `折算胜率 ${((1 + v) * 50).toFixed(1)}%`;
 const sign = player => player === "B" ? 1 : -1;
 const svg = "http://www.w3.org/2000/svg";
 
@@ -108,7 +108,13 @@ export function renderTurn(round, game, step, position, view) {
     ["p", "—", number(action?.p)], ["p_model","—",number(action?.p_model)],
     ["p_logit","—",number(action?.p_logit)], ["p_noise","—",number(action?.p_noise)],
     ["v",number(v),action ? number(-k * action.v) : "—"],
-    ["r / reward","—","—"], ["mean",number(mean),action ? number(k * action.mean) : "—"],
+    ["mean",number(mean),action ? number(k * action.mean) : "—"],
+    ["综合效用",number(root && k * root.utility),action ? number(k * action.utility) : "—"],
+    ["回传均值（目）",number(root && k * root.score_mean),action ? number(k * action.score_mean) : "—"],
+    ["回传标准差（目）",number(root?.score_stdev),number(action?.score_stdev)],
+    ["模型均值（目）",number(root && k * root.model_score_mean),"—"],
+    ["模型标准差（目）",number(root?.model_score_stdev),"—"],
+    ["动态中心（目）",number(root && k * root.score_center),"—"],
     ["count",root?.count ?? "—",action?.count ?? "—"]
   ];
   $("fields").replaceChildren(...fields.map(cells => {

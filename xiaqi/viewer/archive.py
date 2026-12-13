@@ -174,7 +174,7 @@ class RoundPublisher:
                 "round": number, "model_step": step, "checkpoint": str(checkpoint) if checkpoint else None,
                 "time": datetime.now(timezone.utc).isoformat(), "collected": result["completed_games"],
                 "resignation": deepcopy(result.get("resignation")), "budget_mode": self.search.get("budget_mode", "fixed"),
-                "slow_budget": self.search.get("slow_budget", 400)}
+                "slow_budget": result["slow_budget"]}
         snapshot = RoundSnapshot(meta, reviews, selected)
         if mixed or result["completed_games"] == target:
             self.pending = asyncio.create_task(asyncio.to_thread(self._publish_part,snapshot,target))

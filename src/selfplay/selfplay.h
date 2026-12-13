@@ -33,8 +33,8 @@ struct ActionReview {
 
 struct TurnReview {
     int64_t time_ms;  ///< 此真实根搜满时的 UTC Unix 毫秒。
-    float value;      ///< 以下两项为实走前执子方视角。
-    double mean;
+    SearchAverages initial, backed;  ///< 实走前执子方的网络初值与搜索均值。
+    double center;  ///< 本手整棵树使用的分差中心，目。
     int visits;
     std::optional<ActionReview> action;  ///< 认输回合无实走。
 };
@@ -74,7 +74,7 @@ public:
     int64_t simulations() const { return simulations_; }  ///< 已实走棋手对应的根回传总数。
     int64_t prepared_roots() const { return inference_.prepared_roots(); }
     int64_t cache_bytes() const { return inference_.cache_bytes(); }
-    /// 含真实根 H0 在内的驻留字节和复用次数。既有路径按其固定盘槽计数。
+    /// 含真实根 H0 在内的驻留字节和复用次数。
     EncoderCacheStats encoder_stats() const;
     const InferenceStats& inference_stats() const { return inference_.stats(); }
     const std::vector<int64_t>& backup_depths() const { return backup_depths_; }

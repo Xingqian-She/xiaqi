@@ -6,6 +6,20 @@
 
 namespace xiaqi::engine {
 namespace fs = std::filesystem;
+namespace {
+
+GoEnv probe_position(GoRules rules, const Json& history) {
+    GoEnv env(rules);
+    if (!history.is_array()) throw std::invalid_argument("expected an action array");
+    for (const auto& item : history) {
+        if (!item.is_number_integer() || item < 0 || item >= kActionCount || !env.play(item.get<int>()))
+            throw std::invalid_argument("invalid probe history");
+    }
+    if (env.result()) throw std::invalid_argument("probe root already terminal");
+    return env;
+}
+
+}  // namespace
 
 Session::Session(fs::path root, const Settings& settings)
     : root_(fs::canonical(root)), settings_(settings),
@@ -24,7 +38,14 @@ bool Session::can_train() const {
 }
 
 TrainMetrics Session::update(TrainingProgress progress) {
+    const auto device = trainer_.model().device();
+    if (device.is_cuda()) at::accelerator::resetPeakStats(device.index());
     auto metrics = trainer_.sample_and_train(*pool_, settings_.training, progress);
+    if (device.is_cuda()) {
+        auto stats = at::accelerator::getDeviceStats(device.index());
+        metrics.peak_allocated_bytes = stats.allocated_bytes[0].peak;
+        metrics.peak_reserved_bytes = stats.reserved_bytes[0].peak;
+    }
     current_.reset();
     return metrics;
 }
@@ -67,6 +88,7 @@ Json Session::end_selfplay() {
     result["model_version"] = version();
     if (const auto& report = collection_->trial_report())
         result["resignation"] = trial_fields(*report,settings_.selfplay.resignation);
+    result["slow_budget"] = settings_.selfplay.search.slow_budget;
     result["simulations"] = collection_->simulations();
     result["prepared_roots"] = collection_->prepared_roots();
     result["cache_bytes"] = collection_->cache_bytes();
@@ -165,15 +187,26 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         if (fs::exists(path)) path = dir / (stem.str()+"-"+version()+".pt");
         return checkpoint_fields(write_weights(path,trainer_.model(),step(),trainer_.origin()));
     }
+    if (name == "eval_move") {
+        auto env = probe_position(settings_.selfplay.rules,args.at("prefix"));
+        // 配对评测统一预算、分段和效用，两个训练配置各自的采棋参数不带入比赛。
+        auto move = search_and_play(env,model_root_evaluator(trainer_.model()),SearchLimits{field<int>(args,"budget")});
+        Json result{{"action",move->move.action},{"v",move->root_value},{"terminal",env.result().has_value()}};
+        if (auto end = env.result()) {
+            result["black_result"] = end->black_result;
+            result["black_margin"] = end->black_margin.value();
+        }
+        return result;
+    }
+    if (name == "score_probe") {
+        return {{"rows",score_probe(trainer_.model(),game_from_row(args.at("game")),settings_.training.mini_batch_size)}};
+    }
     if (name == "search_probe") {
         if (collection_) throw std::logic_error("selfplay already active");
         if (!args.at("prefixes").is_array()) throw std::invalid_argument("expected an array of probe histories");
         std::vector<GoEnv> roots;
-        for (const auto& history : args.at("prefixes")) {
-            auto& env = roots.emplace_back(settings_.selfplay.rules);
-            for (auto action : history.get<std::vector<int>>())
-                if (!env.play(action)) throw std::invalid_argument("invalid probe history");
-        }
+        for (const auto& history : args.at("prefixes"))
+            roots.push_back(probe_position(settings_.selfplay.rules,history));
         int games = static_cast<int>(roots.size());
         if (!games) throw std::invalid_argument("empty probe");
         auto seed = settings_.selfplay_seed;

@@ -66,12 +66,12 @@ TEST_CASE("first training configuration has exactly the six registered parameter
         else if (name == "encoder.cls" || name == "decoder.input.root") totals[3] += p.value().numel();
         else if (name == "decoder.input.projection.weight") totals[4] += p.value().numel();
         else {
-            REQUIRE((name.starts_with("policy.") || name.starts_with("score.") || name.starts_with("value.")));
+            REQUIRE((name.starts_with("policy.") || name.starts_with("score.") || name.starts_with("belief.") || name.starts_with("value.")));
             totals[5] += p.value().numel();
         }
     }
-    CHECK(totals == std::array<int64_t,6>{10742784,231309312,38356992,1536,589824,2360833});
-    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 283361281);
+    CHECK(totals == std::array<int64_t,6>{10742784,231309312,38356992,1536,589824,2411009});
+    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 283411457);
 }
 
 }  // namespace

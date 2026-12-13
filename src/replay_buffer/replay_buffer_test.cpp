@@ -93,7 +93,7 @@ TEST_CASE("whole-game retention by ID is independent of submission order and pag
 TEST_CASE("sampling every start aligns each tensor row with its game's deterministic window") {
     const std::array records{
         GameRecord{.game_id = 100, .move_count = 4, .black_result = -1,
-                   .record_text = "40 40:70 31:30\n41 41:240 22:160\n81 81:90 31:10\n81"},
+                   .record_text = "40 40:70 31:30\n41 41:360 22:240\n81 81:90 31:10\n81"},
         resignation(101, 0), resignation(102, 1)};
     ReplayBuffer pool({.target_windows = 12, .min_train_windows = 5});
     REQUIRE(pool.add_games(records).accepted.size() == 3);
@@ -105,7 +105,7 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
         REQUIRE(options.min_policy_visits == 1);
     }
     SECTION("mixed budget and independent symmetries") {
-        options = {.augment_symmetries = true, .min_policy_visits = 400};
+        options = {.augment_symmetries = true, .min_policy_visits = 600};
     }
     std::mt19937_64 rng(123), repeat(123);
     const auto batch = pool.sample_batch(5, 3, rng, options);
@@ -127,6 +127,7 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
     check_tensor(batch.value_target, torch::kFloat32, {5, 4});
     check_tensor(batch.policy_mask, torch::kBool, {5, 4});
     check_tensor(batch.value_mask, torch::kBool, {5, 4});
+    check_tensor(batch.score_offset, torch::kFloat64, {5, 4});
     check_tensor(batch.score_target, torch::kFloat64, {5, 4});
     check_tensor(batch.score_mask, torch::kBool, {5, 4});
     REQUIRE(batch.starts.size() == 5);
@@ -145,6 +146,7 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
         CHECK(torch::equal(batch.value_target[b], expected.value_target));
         CHECK(torch::equal(batch.policy_mask[b], expected.policy_mask));
         CHECK(torch::equal(batch.value_mask[b], expected.value_mask));
+        CHECK(torch::equal(batch.score_offset[b], expected.score_offset));
         CHECK(torch::equal(batch.score_target[b], expected.score_target));
         CHECK(torch::equal(batch.score_mask[b], expected.score_mask));
     }

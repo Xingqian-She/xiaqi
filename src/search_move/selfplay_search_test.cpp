@@ -26,9 +26,9 @@ TEST_CASE("fixed self-play, GTP and evaluation each use the budget assigned to t
     GoEnv selfplay;
     const auto result = search_and_play(selfplay, evaluate, {.max_depth = 1}, rng);
     REQUIRE(result);
-    CHECK(result->budget == 400);
+    CHECK(result->budget == 600);
     REQUIRE(result->move.visits.size() == 2);
-    CHECK(result->move.visits[0].count + result->move.visits[1].count == 400);
+    CHECK(result->move.visits[0].count + result->move.visits[1].count == 600);
 
     const SearchLimits gtp{.budget = 7, .max_depth = 1};
     const SearchLimits evaluation{.budget = 13, .max_depth = 2};
@@ -93,14 +93,14 @@ TEST_CASE("each mixed root draws once and its recorded budget determines the tra
     const auto evaluate = fixed_priors(0, 1);
     const SelfPlaySearchOptions options{.max_depth = 1, .budget_mode = SearchBudgetMode::Mixed, .temperature = 0};
     std::mt19937_64 rng(0), reference_rng(0);
-    std::bernoulli_distribution slow(0.2);
+    std::bernoulli_distribution slow(0.25);
     bool saw_both_in_one_game = false;
     for (GameId id = 1; id <= 8; ++id) {
         GoEnv env;
         std::vector<RecordedMove> moves;
         std::array<int, 2> budgets;
         for (int& budget : budgets) {
-            budget = slow(reference_rng) ? 400 : 100;
+            budget = slow(reference_rng) ? 600 : 100;
             const auto result = search_and_play(env, evaluate, options, rng);
             REQUIRE(result);
             CHECK(result->budget == budget);
@@ -113,7 +113,7 @@ TEST_CASE("each mixed root draws once and its recorded budget determines the tra
                                        .record_text = serialize_record_text(moves)});
         const auto window = make_training_window(game, 0, 2, {.min_policy_visits = kSlowSearchBudget});
         for (int t = 0; t < 2; ++t) {
-            CHECK(window.policy_mask[t].item<bool>() == (budgets[t] == 400));
+            CHECK(window.policy_mask[t].item<bool>() == (budgets[t] == 600));
             CHECK(window.value_mask[t].item<bool>());
             CHECK(window.score_mask[t].item<bool>());
         }
@@ -158,6 +158,15 @@ TEST_CASE("a failed self-play search preserves the game and RNG for the next att
     CHECK(retry->move == clean->move);
     CHECK(std::ranges::equal(env.board(), clean_env.board()));
     CHECK((rng == clean_rng));
+}
+
+TEST_CASE("move temperature decays in real moves independently of tree depth") {
+    SelfPlaySearchOptions opts;
+    opts.temperature_end = .5;
+    CHECK(opts.move_temperature(0) == 1);
+    CHECK(opts.move_temperature(18) == .75);
+    CHECK(opts.move_temperature(36) == .625);
+    CHECK_THROWS_AS(opts.move_temperature(-1),std::invalid_argument);
 }
 
 }  // namespace

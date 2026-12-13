@@ -1,6 +1,6 @@
 # MCTS 搜索树
 
-`SearchTree` 管理一个真实根的 CPU 搜索统计。调用方提供合法动作和根预测，随后用 `next_leaf()` 取动作前缀，用 `complete_leaf()` 回填该叶的策略与胜负价值。根初始化结束时访问数为零。每次回传到根边消耗一次预算。CMake 目标和 CTest 标签均为 `mcts`。 [头文件契约](search_tree.h) · [PUCT 与回传实现](search_tree.cpp) · [代表性测试](search_tree_test.cpp)
+`SearchTree` 管理一个真实根的 CPU 搜索统计。调用方提供合法动作和根预测，随后用 `next_leaf()` 取动作前缀，用 `complete_leaf()` 回填该叶的合法动作、策略、胜负和分差统计。根初始化结束时访问数为零。每次回传到根边消耗一次预算。CMake 目标和 CTest 标签均为 `mcts`。 [头文件契约](search_tree.h) · [PUCT 与回传实现](search_tree.cpp) · [代表性测试](search_tree_test.cpp)
 
 ## 三次模拟
 
@@ -16,13 +16,14 @@ int main() {
     SearchTree tree(std::array{0, 1}, root, {.budget = 3, .max_depth = 2});
     while (auto request = tree.next_leaf()) {
         SearchPrediction leaf;
-        leaf.priors[1] = 1;
+        const auto next = request->back() == 1 ? 2 : 1;
+        leaf.priors[next] = 1;
         if (request->size() == 2) {
             leaf.value = 0.8f;
         } else if (request->front() == 0) {
             leaf.value = 0.6f;
         }
-        tree.complete_leaf(request, leaf);
+        tree.complete_leaf(request, leaf, std::array{next});
     }
     for (const auto& edge : tree.root_edges()) {
         std::cout << edge.action << ' ' << edge.visits << ' ' << edge.mean_value << '\n';
@@ -34,13 +35,13 @@ int main() {
 | --- | ---: | --- |
 | `[0]` | +0.6 | 边 0 得到 −0.6，访问 1 次 |
 | `[1]` | 0 | 边 1 得到 0，访问 1 次 |
-| `[1,1]` | +0.8 | 两层换号后根收到 +0.8，边 1 的均值为 +0.4，访问 2 次 |
+| `[1,2]` | +0.8 | 两层换号后根收到 +0.8，边 1 的均值为 +0.4，访问 2 次 |
 
-上例展示两参数 `complete_leaf` 的基线行为。合法搜索用 `complete_leaf(request, prediction, legal)` 归一化各级合法边，用 `complete_terminal(request, value)` 保存精确胜负。`search_value()` 给出真实根执子方的访问加权平均回报。PUCT 使用父节点执子方的原始平均回报，同分时按先验降序、动作编号升序选边。到达深度上限的节点只评估一次，此后每次抵达都用已存价值回传。 [公式与视角](../../docs/搜索与训练.md#puct-与价值回传)
+上例只为演算给出单个后继，分差统计量取零。实际调用用 `complete_leaf(request, prediction, legal)` 归一化合法先验，用 `complete_terminal(request, {value, margin})` 保存精确胜负和含贴目终局净分。`search_value()` 只返回纯胜负的访问加权均值。`search_stats()` 还返回综合效用和分差的一二阶矩。`root_prediction()` 给出初值，`center()` 给出该手固定中心。选边读取父方的平均综合效用，同分时按先验降序、动作编号升序选边。到达深度上限的节点只评估一次，此后每次抵达都用已存价值回传。 [公式与视角](../../docs/搜索与训练.md#puct-与价值回传)
 
 按根目录说明构建后，运行 `docker compose run --rm -T dev ctest --test-dir build -L mcts --output-on-failure`。
 
-抽样时可向 `mix_root_noise` 传入 `RootPolicy*`，取得合法候选的混合前先验和本次实际抽到的噪声。搜满后、销毁树前调用 `visited_action(action)`，得到已访问入边的统计与子节点最初估值的副本。入边 Q 属于根执子方，子节点原值属于下一方。规则终局有单独标志。[公开契约](search_tree.h) · [搜索树实现](search_tree.cpp) · [取值和视角测试](search_tree_test.cpp)
+抽样时可向 `mix_root_noise` 传入 `RootPolicy*`，取得合法候选的混合前先验和本次实际抽到的噪声。搜满后、销毁树前调用 `visited_action(action)`，得到已访问入边的统计与子节点最初估值的副本。入边纯胜负、分差和综合效用属于根执子方，子节点原值属于下一方。规则终局有单独标志。[公开契约](search_tree.h) · [搜索树实现](search_tree.cpp) · [取值和视角测试](search_tree_test.cpp)
 
 `max_depth=0` 表示整树不限深度。每次回传最多新建一个节点，深度直方图可按回传预算分配。棋规终局和显式正深度上限都可直接复用已保存的叶值。重编码只影响评估上下文，`SearchTree` 始终从同一个真实根选路和回传。[分段和终局示例](../search_move/README.md#手算深层回传)
 

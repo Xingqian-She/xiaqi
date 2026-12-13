@@ -33,6 +33,7 @@ TrainingWindow make_training_window(const ReplayedGame& game, int t, int K, Trai
         .policy_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
         .value_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
         .score_target = torch::zeros({depths}, cpu.dtype(torch::kFloat64)),
+        .score_offset = torch::zeros({depths}, cpu.dtype(torch::kFloat64)),
         .score_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
     };
 
@@ -41,6 +42,7 @@ TrainingWindow make_training_window(const ReplayedGame& game, int t, int K, Trai
     auto values = window.value_target.accessor<float, 1>();
     auto policy_mask = window.policy_mask.accessor<bool, 1>();
     auto value_mask = window.value_mask.accessor<bool, 1>();
+    auto offsets = window.score_offset.accessor<double, 1>();
     auto scores = window.score_target.accessor<double, 1>();
     auto score_mask = window.score_mask.accessor<bool, 1>();
     const auto result = game.result();
@@ -51,6 +53,7 @@ TrainingWindow make_training_window(const ReplayedGame& game, int t, int K, Trai
         values[depth] = perspective * result.black_result;
         if (result.black_margin.has_value()) {
             score_mask[depth] = true;
+            offsets[depth] = -perspective * game.rules().komi;
             scores[depth] = perspective * result.black_margin.value();
         }
         if (depth < window.action_length) {

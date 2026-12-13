@@ -21,9 +21,10 @@ private:
 using Anchor = std::shared_ptr<const EncoderInput>;
 
 struct EncoderCacheOptions {
-    int64_t bytes = 256LL << 20;  ///< 所有盘合计的 H0 硬上限，包括当前真实根。
-    int64_t forward_reserve_bytes = 1LL << 30;  ///< 在模型和 KV 之外为前向峰值预留。
+    int64_t bytes = 256LL << 20;  ///< 非负字节上限，含所有盘真实根。按需分配，零关闭。
+    int64_t forward_reserve_bytes = 1LL << 30;  ///< 非负。模型和 KV 驻留后，CUDA 再扣除此值与 2 GiB 运行余量。
     bool across_moves = false, lru = false, trace = false;
+    /// 任一字节数为负时抛 invalid_argument。
     void validate() const;
 };
 struct EncoderCacheStats {
