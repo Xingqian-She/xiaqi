@@ -3,10 +3,10 @@
 `mixed` 和 `train` 每完成一次更新自动写到 `runs/<实验名>/tensorboard/`。启动面板与运行训练彼此独立，纯采棋不会创建事件文件。先按[运行手册](../README.md)跑一次混合实验，再在宿主机仓库根目录运行以下命令。
 
 ```sh
-docker compose run --rm -T -p 127.0.0.1:6006:6006 dev tensorboard --host 0.0.0.0 --logdir runs/loop-demo/tensorboard --load_fast=false
+python launch.py tensorboard loop-demo
 ```
 
-浏览器打开 [http://127.0.0.1:6006](http://127.0.0.1:6006)。对比两个实验时可把 `--logdir runs/loop-demo/tensorboard` 换为 `--logdir_spec a:runs/a/tensorboard,b:runs/b/tensorboard`，按实际目录改名。自定义实验父目录时也要相应调整路径。
+浏览器打开 [http://127.0.0.1:6006](http://127.0.0.1:6006)。对比不同实验时可另开终端指定 `--port 6007`。
 
 ## 先看哪几张图
 
@@ -29,9 +29,9 @@ docker compose run --rm -T -p 127.0.0.1:6006:6006 dev tensorboard --host 0.0.0.0
 
 ## 续训和故障
 
-同一实验沿用同一目录，横轴取每次更新完成后的 `model_step`。从文件内第 S 步恢复时，首条新训练事件打开写入器，设置 `purge_step=S+1`。例如断电前写到 122，只保存到 120，续训保留 120 及以前的点，隐藏旧 121、122，从新 121 接上。建议保留上述命令的 `--load_fast=false`，使用按重启标记读取的加载器。不同实验使用不同目录。
+同一实验沿用同一目录，横轴取每次更新完成后的 `model_step`。从文件内第 S 步恢复时，首条新训练事件打开写入器，设置 `purge_step=S+1`。例如断电前写到 122，只保存到 120，续训保留 120 及以前的点，隐藏旧 121、122，从新 121 接上。启动器传入 `--load_fast=false`，使用按重启标记读取的加载器。不同实验使用不同目录。
 
-[TrainingWriter](writer.py) 首次遇到训练事件才启动后台线程，队列最多 512 条事件，定期刷新，保存检查点后请求刷新，正常退出时排空并关闭。队列满或写入失败时报告告警，训练继续，完整原始指标仍见 [events.jsonl](../README.md#读取实验日志)。训练曲线不包含单局棋盘和逐手搜索。
+[TrainingWriter](writer.py) 首次遇到训练事件才启动后台线程，队列最多 512 条事件，定期刷新，保存检查点后请求刷新，正常退出时排空并关闭。队列满或写入失败时报告告警，训练继续，可交叉查看独立写入的 [events.jsonl](../README.md#读取实验日志)。训练曲线不包含单局棋盘和逐手搜索。
 
 [标量映射和续训回读测试](writer_test.py) · [混合训练与续训集成测试](../viewer/viewer_test.py) · [总损失实现](../../src/training/loss.cpp)
 

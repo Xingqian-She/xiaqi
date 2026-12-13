@@ -50,9 +50,9 @@ TEST_CASE("reusing a disk recovery point also checks its weights and version met
     auto path = directory.path / "latest.pt";
     MuZeroModel model(test_model::small());
     auto saved = write_checkpoint(path,model,0,initial_record(model));
-    // v1 的模型段紧接在 512 字节头之后。两种损坏分别发生在相互独立的区域。
+    // v3 的模型段紧接在 1024 字节头之后。两种损坏分别发生在相互独立的区域。
     std::streamoff offset = 0;
-    SECTION("weight section") { offset = 512; }
+    SECTION("weight section") { offset = 1024; }
     SECTION("snapshot header") { offset = 48; }
     {
         std::fstream file(path, std::ios::in | std::ios::out | std::ios::binary);
@@ -64,6 +64,17 @@ TEST_CASE("reusing a disk recovery point also checks its weights and version met
     CHECK_THROWS(verify_checkpoint(saved,model.config()));
     CHECK_THROWS(read_checkpoint(path,model.config(),torch::kCPU,LoadMode::Weights));
     CHECK_THROWS(read_optimizer(saved,model));
+}
+
+TEST_CASE("exported weights carry model identity but cannot resume") {
+    test_checkpoint::Directory directory;
+    MuZeroModel model(test_model::small());
+    ModelOrigin origin{"experiment","digest"};
+    auto saved = write_weights(directory.path/"weights.pt",model,10,origin);
+    REQUIRE(saved.weights_only);
+    auto loaded = read_checkpoint(saved.path,model.config(),torch::kCPU,LoadMode::Weights);
+    REQUIRE(loaded.info == saved);
+    CHECK_THROWS(read_checkpoint(saved.path,model.config(),torch::kCPU));
 }
 
 TEST_CASE("snapshot validation checks stable parameter identity tensor shape and per-parameter steps") {

@@ -1,12 +1,12 @@
 """按引擎全局步数记录三个头，不在子进程的 JSONL 读取回调中等待磁盘。"""
 
-import sys
 from pathlib import Path
 from queue import Full, Queue
 from threading import Thread
 from time import time
 
 from ..engine_client import Message
+from ..events import warn
 
 
 def _depth(index: int) -> str:
@@ -53,18 +53,31 @@ class TrainingWriter:
         self._failed = False
         self._warned = False
 
+    @property
+    def status(self) -> str:
+        """退出汇总，区分未启用、丢点和已关闭。"""
+        if self._failed or self._warned or (self._thread and self._thread.is_alive()):
+            return "降级"
+        return "已关闭" if self._thread else "未启用"
+
     def record(self, event: Message) -> None:
-        """提交只读训练事件，调用后不再修改该对象。队列满时舍弃曲线点，JSONL 仍完整保留。"""
+        """提交只读训练事件，调用后不再修改该对象。队列满时舍弃曲线点，独立于普通日志。"""
         if self._failed or event.get("event") != "train_metrics":
             return
         if self._thread is None:
-            self._thread = Thread(target=self._write, name="tensorboard")
-            self._thread.start()
+            self._thread = Thread(target=self._write, name="tensorboard", daemon=True)
+            try:
+                self._thread.start()
+            except Exception as exc:
+                self._failed = True
+                self._thread = None
+                warn(f"TensorBoard 无法启动：{exc}")
+                return
         try:
             self._queue.put_nowait((event, time()))
         except Full:
             if not self._warned:
-                print("TensorBoard 写入积压，跳过曲线点，完整指标见 events.jsonl", file=sys.stderr)
+                warn("TensorBoard 写入积压，跳过曲线点")
                 self._warned = True
 
     def _write(self) -> None:
@@ -87,7 +100,7 @@ class TrainingWriter:
                         out.add_scalar(tag, value, global_step=event["model_step"], walltime=walltime)
         except Exception as exc:
             self._failed = True
-            print(f"TensorBoard 写入失败，完整指标见 events.jsonl。{exc}", file=sys.stderr, flush=True)
+            warn(f"TensorBoard 写入失败：{exc}")
 
     def flush(self) -> None:
         """在检查点保存后请求按队列顺序刷新，写入器未启动时无操作。"""
@@ -96,14 +109,19 @@ class TrainingWriter:
                 self._queue.put_nowait("flush")
             except Full:
                 pass  # 后台仍每五秒定期刷新。
+            except Exception as exc:
+                self._failed = True
+                warn(f"TensorBoard 刷新失败：{exc}")
 
     def close(self) -> None:
         """等待所有已接收的指标写完并关闭事件文件，之后不再调用 record。"""
         if self._thread:
-            while self._thread.is_alive():
+            if self._thread.is_alive():
                 try:
-                    self._queue.put("close", timeout=.1)
-                    break
+                    self._queue.put("close", timeout=2)
                 except Full:
-                    continue
-            self._thread.join()
+                    warn("TensorBoard 队列排空超时")
+                    return
+            self._thread.join(timeout=15)
+            if self._thread.is_alive():
+                warn("TensorBoard 关闭超时，部分曲线未刷新")

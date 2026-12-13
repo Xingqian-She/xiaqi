@@ -16,4 +16,8 @@ with locked_experiment("demo") as experiment, open_database(experiment) as store
         break
 ```
 
-`GameStore.latest_game_id()` 返回最近已提交的主键，空库返回 0，供调度器区分同一权重的后续采棋随机流。恢复时仍通过 `pages` 逐盘回填并核对可采样起点。[双停棋谱示例](../README.md#用双停棋谱验证只训练) · [采集强停后的真实回填](../collection_test.py)
+## 实验、逻辑轮与请求
+
+`experiment` 单行绑定格式 3、实验 ID 与配置摘要。普通训练和基准使用独立目录。`new_round` 保存整轮权重身份、全局步、目标盘数和抽样名单。`reserve` 在请求发送前独立提交 `collection_id`，即使没有完局也不再使用。采集交付时按 `(round_id, opening)` 唯一入库，`resolve` 在新连接上按业务键核对完整棋谱。连接失败不会自动重发。
+
+`find_round` 只返回当前权重未跳过的混合轮，按已入库的开局序号计算缺口。`skip` 标记起点不足的完整轮。`latest_game_id` 提供训练所见水位，`validate_progress` 核对水位行、待续轮及未来步的棋谱数量。恢复按最新已提交 ID 回填，数据库中比模型更新的棋谱会保留。调度器持有连接，采集期间交给一个提交工作者串行使用，提交队列排空后才恢复其他查询。[中断和提交不明测试](../collection_test.py) · [回填接口](../pool.py) · [数据库与文件错配](../run_test.py)

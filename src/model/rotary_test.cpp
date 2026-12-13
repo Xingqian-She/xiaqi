@@ -43,6 +43,16 @@ TEST_CASE("3D axial RoPE resolves opposite corners repeated actions and depth 32
     }
 }
 
+TEST_CASE("first training RoPE 24 and 14 uses independent spatial and depth spectra") {
+    auto indices = torch::tensor({{0,81,81}},torch::kInt64);
+    auto a = prefix_angles_3d(9,indices,64,24.,14.);
+    for (int j=0; j<32; ++j) {
+        double phase = j < 24 ? 4 * std::pow(24.,-(j%12)/12.) : 2 * std::pow(14.,-(j-24)/8.);
+        CHECK(std::abs(a.cosine[0][0][2][j].item<double>()-std::cos(phase)) < 2e-6);
+        CHECK(std::abs(a.sine[0][0][2][j].item<double>()-std::sin(phase)) < 2e-6);
+    }
+}
+
 TEST_CASE("ordinary spatial pairs depend only on displacement while ROOT has a fixed phase") {
     const int n = 13;
     // 两行的点对相差 (列 +2, 行 -1)，第 2 行是第 1 行的整体平移。

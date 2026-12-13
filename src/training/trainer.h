@@ -27,7 +27,9 @@ TrainMetrics backward_batch(MuZeroModel& model, const TrainingBatch& batch, int6
 /// 持有一个在线模型与对应训练状态。所有调用串行，在完整更新或推理批次之间切换资源。
 class Trainer {
 public:
-    explicit Trainer(ModelConfig config = {}, torch::Device device = torch::kCPU, AdamWSettings options = {});
+    /// seed 仅初始化训练采样器。新模型参数由调用方预先设置的 LibTorch 随机流生成。
+    explicit Trainer(ModelConfig config = {}, torch::Device device = torch::kCPU, AdamWSettings options = {},
+                     uint64_t seed = std::mt19937_64::default_seed, ModelOrigin origin = {});
     /// 借用当前模型用于推理/检查，成功 load 后重新借用。参数与设备的变更由训练器负责。
     MuZeroModel& model();
     const MuZeroModel& model() const;
@@ -35,9 +37,13 @@ public:
     OptimizerLocation optimizer_location() const;
     const std::optional<CheckpointInfo>& last_checkpoint() const { return last_; }
 
-    /// 整批无放回采一次，显式开启八对称，然后调用 train_step。池和 RNG 只在本次同步借用。
+    /// 只读借用，至下一次更新或加载前有效。推理态无可用的训练采样状态。
+    const ModelOrigin& origin() const { return origin_; }
+    const std::mt19937_64& sampler() const { require_training(); return sampler_; }
+
+    /// 整批无放回采一次，显式开启八对称。仅训练成功后提交采样状态和本步所属进度。
     /// 池门槛、参数错误沿用 sample_batch 契约。无效分块在抽样前抛 invalid_argument。
-    TrainMetrics sample_and_train(const ReplayBuffer& pool, std::mt19937_64& rng, StepOptions options = {});
+    TrainMetrics sample_and_train(const ReplayBuffer& pool, StepOptions options = {}, TrainingProgress progress = {});
     /// 输入为已有 CPU TrainingBatch。成功时一次全局裁剪、一次 AdamW、步数加一，返回一条指标。
     /// 仅推理状态抛 logic_error("training_state_required")。更新前的异常清除临时梯度。
     /// 设备在 AdamW 改写参数期间报错时，须加载完整恢复点后继续。
@@ -52,7 +58,8 @@ public:
     /// 原子保存成功后释放优化器及主存矩，下次 train_step 自动接回。无历史返回 nullopt。
     std::optional<CheckpointInfo> unload_optimizer_to_disk(const std::filesystem::path& path);
     /// 临时对象通过校验后一起替换模型和训练关联。Weights 只允许推理。失败保留当前进度。
-    CheckpointInfo load_checkpoint(const std::filesystem::path& path, LoadMode mode = LoadMode::Resume);
+    CheckpointInfo load_checkpoint(const std::filesystem::path& path, LoadMode mode = LoadMode::Resume,
+                                   const std::string& expected_snapshot = {});
 private:
     void require_usable_model() const;
     void require_training() const;
@@ -60,6 +67,8 @@ private:
     std::shared_ptr<MuZeroModel> model_;
     AdamWSettings options_;
     int64_t step_ = 0;
+    std::mt19937_64 sampler_;
+    ModelOrigin origin_;
     bool weights_only_ = false;
     bool failed_update_ = false;
     std::unique_ptr<torch::optim::AdamW> active_;

@@ -5,13 +5,14 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ..engine_client import DEFAULT_ENGINE, Message
+from ..events import warn
 
 KEEP_ROUNDS = 5
 ROUND_ID = re.compile(r"[0-9a-f]{32}-[1-9][0-9]*")
@@ -162,24 +163,58 @@ class RoundPublisher:
         self.run_id = run_id
         self.search = search
         self.pending: asyncio.Task | None = None
+        self.status = "未启用"
 
     async def submit(self, number: int, step: int, result: Message, selected: list[int],
-                     reviews: list[tuple[Message, Message]], checkpoint: Path | None) -> None:
+                     reviews: list[tuple[Message, Message]], checkpoint: Path | None, *,
+                     target: int, mixed: bool) -> None:
         """转移本轮诊断的所有权。等待上一轮发布，随后让本轮与下一项训练或采棋并行。"""
         await self.drain()
-        meta = {"version": 1, "round_id": f"{self.run_id}-{number}", "run_id": self.run_id,
+        meta = {"version": 2, "model_version":result["model_version"], "round_id": f"{self.run_id}-{number}", "run_id": self.run_id,
                 "round": number, "model_step": step, "checkpoint": str(checkpoint) if checkpoint else None,
                 "time": datetime.now(timezone.utc).isoformat(), "collected": result["completed_games"],
-                "resignation": result.get("resignation"), "budget_mode": self.search.get("budget_mode", "fixed"),
+                "resignation": deepcopy(result.get("resignation")), "budget_mode": self.search.get("budget_mode", "fixed"),
                 "slow_budget": self.search.get("slow_budget", 400)}
         snapshot = RoundSnapshot(meta, reviews, selected)
-        self.pending = asyncio.create_task(asyncio.to_thread(self.archive.publish, snapshot))
+        if mixed or result["completed_games"] == target:
+            self.pending = asyncio.create_task(asyncio.to_thread(self._publish_part,snapshot,target))
+
+    def _publish_part(self, snapshot: RoundSnapshot, target: int) -> None:
+        # 仅展示需要此文件。缺失时跳过不完整轮次，绝不拿它推进训练。
+        self.archive.folder.mkdir(exist_ok=True)
+        meta = snapshot.meta
+        version = meta["model_version"]
+        path = self.archive.folder / f'.partial-{version}-{meta["round"]}.json'
+        if path.exists():
+            old = json.loads(path.read_bytes())
+            snapshot.reviews.extend(old["reviews"])
+            meta["collected"] += old["collected"]
+            for group in ("natural","exempt"):
+                current = meta["resignation"][group]
+                previous = old["resignation"][group]
+                current["games"] += previous["games"]
+                for a,b in zip(current["rows"],previous["rows"],strict=True):
+                    if a["threshold"] != b["threshold"]:
+                        raise ValueError("试算阈值不符")
+                    for key in ("wins","draws","losses","turn_sum","saved_moves"):
+                        a[key] += b[key]
+        if meta["collected"] < target:
+            _replace(path,{"collected":meta["collected"],"reviews":snapshot.reviews,
+                           "resignation":meta["resignation"]})
+            return
+        if meta["collected"] != target:
+            raise ValueError("复盘片段盘数不一致")
+        self.archive.publish(snapshot)
+        path.unlink(missing_ok=True)
 
     async def drain(self) -> None:
         """等待发布完成。展示错误写 stderr，不改变提交、训练和退出回执。"""
         if self.pending:
             try:
-                await self.pending
+                await asyncio.wait_for(self.pending,timeout=35)
+                if self.status != "降级":
+                    self.status = "已排空"
             except Exception as exc:
-                print(f"复盘发布失败，采棋和训练继续。{exc}", file=sys.stderr, flush=True)
+                self.status = "降级"
+                warn(f"复盘发布失败，采棋和训练继续。{exc}")
             self.pending = None

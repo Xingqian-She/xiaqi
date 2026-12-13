@@ -138,7 +138,7 @@ class ReviewIntegrationTest(ExperimentCase):
         output = self.run_cli("new","go","--config","xiaqi/configs/small.toml","--mode","mixed","--steps","3")
         self.assertIn("复盘发布失败",output)
         self.assertEqual(Archive(self.root).rounds(),[])
-        self.assertTrue((self.root/"checkpoints/step-000003.pt").is_file())
+        self.assertEqual(self.snapshot.model_step, 3)
         self.run_cli("resume","go","--mode","train","--steps","1")
         events = EventAccumulator(str(self.root/"tensorboard")).Reload()
         self.assertEqual([x.step for x in events.Scalars("loss/total")],[1,2,3,4])

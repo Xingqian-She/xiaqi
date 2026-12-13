@@ -7,6 +7,50 @@ namespace xiaqi {
 namespace {
 using namespace training_test;
 
+TEST_CASE("sampling and symmetry resume at the next draw across warmup and staging") {
+    test_checkpoint::Directory directory;
+    auto pool = example_pool();
+    AdamWSettings options{.warmup_steps=3};
+    auto a = fresh(torch::kCPU,41,options), b = fresh(torch::kCPU,41,options);
+    const StepOptions spec{3,2,1,400};
+    for (int t=1; t<=5; ++t) {
+        auto left = a.sampler(), right = b.sampler();
+        auto l = pool.sample_batch(3,2,left,{true,400});
+        auto r = pool.sample_batch(3,2,right,{true,400});
+        CHECK((l.starts == r.starts));
+        CHECK((l.symmetries == r.symmetries));
+        CHECK(torch::equal(l.root_observation,r.root_observation));
+        CHECK(torch::equal(l.actions,r.actions));
+        CHECK(torch::equal(l.policy_target,r.policy_target));
+        auto expected = a.sample_and_train(pool,spec);
+        auto actual = b.sample_and_train(pool,spec,{7,1,6-t});
+        CHECK(a.sampler() == left);
+        CHECK(b.sampler() == left);
+        same_metrics(expected,actual);
+        same_progress(a,b);
+        if (t == 2) b.stage_optimizer_cpu();
+        auto saved = b.save_checkpoint(directory.path/"resume.pt");
+        auto reopened = fresh(torch::kCPU,99);
+        reopened.load_checkpoint(saved.path);
+        CHECK(reopened.origin().progress.remaining == 6-t);
+        b = std::move(reopened);
+    }
+}
+
+TEST_CASE("failure during AdamW never publishes a damaged update") {
+    test_checkpoint::Directory directory;
+    auto trainer = fresh(torch::kCPU,41,{.lr=1e100});
+    auto saved = trainer.save_checkpoint(directory.path / "good.pt");
+    auto pool = example_pool();
+    CHECK_THROWS(trainer.sample_and_train(pool,{4,2,2,400}));
+    REQUIRE(trainer.optimizer_location() == OptimizerLocation::FailedUpdate);
+    CHECK(trainer.model_step() == 0);
+    CHECK_THROWS(trainer.model());
+    CHECK_THROWS(trainer.save_checkpoint(saved.path));
+    REQUIRE(trainer.load_checkpoint(saved.path) == saved);
+    CHECK(trainer.optimizer_location() == OptimizerLocation::Fresh);
+}
+
 TEST_CASE("on CPU four recovery paths produce the same next AdamW update") {
     check_recovery_paths(torch::kCPU);
 }

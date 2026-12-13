@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <random>
 
 namespace xiaqi {
 
@@ -38,22 +39,47 @@ struct AdamWSnapshot {
 void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, int64_t model_step);
 
 enum class LoadMode { Weights, Resume };
+/// 仅在成功更新时提交。game_id 是参与本步抽样的池所见的最大持久 ID。
+/// remaining>0 时 round_id 指明仍有更新额度的逻辑轮。0 表示无待接续更新。
+struct TrainingProgress {
+    int64_t game_id = 0, round_id = 0, remaining = 0;
+    bool operator==(const TrainingProgress&) const = default;
+};
+
+/// 每次调用返回独立的十六进制身份，不推进模型、训练或采棋随机流。
+std::string snapshot_token();
+
+/// 实验 ID 与配置摘要分别绑定库和有效配置。裸 Trainer 可用默认独立身份。
+struct ModelOrigin {
+    std::string experiment = "-", config = "-", version = snapshot_token();
+    TrainingProgress progress;
+    bool operator==(const ModelOrigin&) const = default;
+};
+
 struct CheckpointInfo {
     std::filesystem::path path;
     int64_t model_step;
     std::string snapshot_id;  ///< 每次原子提交的独立标识。
+    ModelOrigin origin;
+    bool weights_only = false;
     bool operator==(const CheckpointInfo&) const = default;
 };
 struct LoadedCheckpoint {
     CheckpointInfo info;
     std::shared_ptr<MuZeroModel> model;
     std::optional<AdamWSnapshot> optimizer;
+    std::mt19937_64 sampler;  ///< 仅 Resume 模式有效。
 };
 
 /// 串行借用同一步的模型及具名 CPU 状态。写同目录临时文件，关闭后原子替换。
 /// 失败抛异常，原目标可读，调用方继续持有传入状态。第 0 步允许空历史。
 CheckpointInfo write_checkpoint(const std::filesystem::path& path, const MuZeroModel& model,
-                                int64_t model_step, const AdamWSnapshot& optimizer);
+                                int64_t model_step, const AdamWSnapshot& optimizer,
+                                const ModelOrigin& origin = {}, const std::mt19937_64& sampler = std::mt19937_64{});
+
+/// 仅导出 FP32 权重和来源，不可续训。独占临时文件，验证后替换，失败保留旧文件。
+CheckpointInfo write_weights(const std::filesystem::path& path, const MuZeroModel& model,
+                             int64_t step, const ModelOrigin& origin);
 
 /// 先校验格式、配置和独立数据段，再产生指定设备的新模型。Weights 只读模型段。
 /// Resume 还检查完整优化器历史。文件、配置或完整性错误抛异常，调用方原对象仍有效。

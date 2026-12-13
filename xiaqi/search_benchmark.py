@@ -14,8 +14,10 @@ from .benchmark import probe_roots
 from .collection import GameDelivery
 from .database import open_database
 from .engine_client import Message, open_engine
+from .engine_client import result as _result
+from .events import EventLog
 from .experiment import DEFAULT_CONFIG, locked_experiment, read_config
-from .run import EventLog, _result, refill_from_database
+from .pool import refill_from_database
 
 STAGES = ("baseline", "probe", "profile", "pilot", "final", "train")
 
@@ -81,7 +83,7 @@ def cache_report(traces: list[list[int]], slots: int, row_bytes: int) -> Message
 
 
 async def benchmark(name: str, stage: str, *, kv: bool, mib: int, across: bool, lru: bool) -> None:
-    """一次独占一个实验，所有阶段复用 step-000000.pt，采棋从请求计时至逐盘提交完成。
+    """一次独占一个实验，所有阶段复用 benchmark-initial.pt，采棋从请求计时至逐盘提交完成。
 
     probe、profile 需要先采集基线棋谱。pilot 只缓存真实根并记录轨迹，final 使用给定策略。
     train 在独立子目录更新一次。配置不匹配、引擎失败或计数不符时抛异常，保留已提交的记录。
@@ -90,8 +92,13 @@ async def benchmark(name: str, stage: str, *, kv: bool, mib: int, across: bool, 
         raise ValueError("无效的对照阶段或 Encoder 缓存容量")
     with locked_experiment(name, new=True) as exp:
         fresh = not (exp.root / "config.toml").exists()
+        if not fresh and (not (exp.root/"benchmark-initial.pt").is_file() or (exp.root/"checkpoints/latest.json").exists()):
+            raise ValueError("请使用独立性能实验，禁止复用训练目录")
         cfg = read_config(exp.root, new=fresh, source=DEFAULT_CONFIG if fresh else None)
         settings = copy.deepcopy(cfg.engine_settings)
+        # 对照实验需要覆盖预算、深度等配置，不可作为正式实验恢复点。
+        for key in cfg.identity:
+            settings["engine"].pop(key)
         model = settings["model"]
         if ((model["encoder_layers"], model["decoder_layers"], model["width"], model["heads"], model["ffn_width"])
                 != (32, 4, 768, 12, 2112) or settings["training"]["mini_batch_size"] != 32
@@ -100,12 +107,12 @@ async def benchmark(name: str, stage: str, *, kv: bool, mib: int, across: bool, 
         n = settings["selfplay"]["parallel_games"]
         settings["selfplay"].update(resign_enabled=False, budget_mode="mixed", fast_budget=100, slow_budget=400,
                                     slow_probability=.2, root_noise_fraction=.25, root_noise_concentration=10.)
-        path = exp.root / "checkpoints/step-000000.pt"
-        with (exp.root / "events.jsonl").open("a", encoding="utf8") as stream, open_database(exp, create=True) as store:
-            log = EventLog(stream)
+        path = exp.root / "benchmark-initial.pt"
+        with EventLog(exp.root / "events.jsonl") as log, open_database(exp, create=True) as store:
             if not path.exists():
                 async with open_engine(exp.root, settings, log.trace, writer_fd=exp.writer_fd) as engine:
-                    _result(await engine.request("save_and_quit"))
+                    saved = _result(await engine.request("save_and_quit"))
+                    (exp.root/saved["path"]).replace(path)
             with path.open("rb") as source:
                 digest = hashlib.file_digest(source, "sha256").hexdigest()
 
@@ -169,7 +176,7 @@ async def benchmark(name: str, stage: str, *, kv: bool, mib: int, across: bool, 
                 return
             options = deep
             if stage == "baseline":
-                options = dict(segment_length=0, max_depth=5, use_kv_cache=True)
+                options = dict(benchmark_baseline=True, segment_length=0, max_depth=5, use_kv_cache=True)
             elif stage == "pilot":
                 options = {**deep, "encoder_cache_bytes": n*82*settings["model"]["width"]*4, "trace_encoder": True}
             traces = []

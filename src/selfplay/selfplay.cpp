@@ -67,7 +67,7 @@ SelfPlay::SelfPlay(MuZeroModel& model, SelfPlayOptions options, int games, int64
     options_.validate();
     auto& indices = options_.review_games;
     std::ranges::sort(indices);
-    if (indices.size() >= size_t(games) || (!indices.empty() && (indices.front()<0 || indices.back()>=games))
+    if (indices.size() > size_t(games) || (!options_.partial_round && indices.size() == size_t(games)) || (!indices.empty() && (indices.front()<0 || indices.back()>=games))
         || std::ranges::adjacent_find(indices) != indices.end())
         throw std::invalid_argument("invalid review game indices");
     if (options_.trial_resign) report_.emplace();

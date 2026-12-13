@@ -8,5 +8,5 @@ if(BUILD_TESTING)
 
     add_executable(training_cuda_test training_cuda_test.cpp)
     target_link_libraries(training_cuda_test PRIVATE training Catch2::Catch2WithMain)
-    catch_discover_tests(training_cuda_test TEST_PREFIX "step4_cuda." PROPERTIES LABELS step4_cuda ENVIRONMENT "OMP_NUM_THREADS=1")
+    catch_discover_tests(training_cuda_test TEST_PREFIX "training_cuda." PROPERTIES LABELS training_cuda ENVIRONMENT "OMP_NUM_THREADS=1")
 endif()

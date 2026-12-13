@@ -1,21 +1,23 @@
-"""真实模型、PostgreSQL、前台终端与生产调度入口的第六步验收。"""
+"""真实模型、PostgreSQL、前台终端与生产调度入口的集成验收。"""
 
 import asyncio
 import json
 import os
-import tomllib
 from pathlib import Path
 from unittest.mock import Mock, patch
 
 import psycopg
+import tomllib
 
 from .benchmark import measured_config
 from .collection import GameDelivery
 from .database import GameStore, open_database
 from .database.store_test import TWO_PASSES
 from .engine_client import open_engine
+from .engine_client import result as _result
 from .experiment import locked_experiment, read_config
-from .run import _result, refill_from_database, run_experiment
+from .pool import refill_from_database
+from .run import run_experiment
 from .run_test import ExperimentCase, foreground
 from .search_benchmark import cache_report, shadow_misses
 from .viewer.archive import Archive
@@ -48,7 +50,7 @@ class CollectionTest(ExperimentCase):
         with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
             return [row for page in store.pages(10) for row in page]
 
-    def test_measured_config_carries_the_selected_budget_for_old_and_calibrated_templates(self):
+    def test_measured_config_carries_the_selected_budget_for_both_templates(self):
         for filename in ("small.toml", "first_train.toml"):
             source = (Path("xiaqi/configs") / filename).read_text()
             for mode in ("fixed", "mixed"):
@@ -59,21 +61,13 @@ class CollectionTest(ExperimentCase):
                 self.assertNotIn("min_policy_visits", selected["training"])
                 self.assertEqual(selected["run"], tomllib.loads(source)["run"])
 
-    def test_legacy_train_config_retains_its_mode_threshold_and_constant_rate(self):
-        source = Path("xiaqi/configs/small.toml").read_text()
-        before, after = source.split("[selfplay]")
-        text = before + "[pool]" + after.split("[pool]")[1]
-        text = text.replace('mode = "train"\n', "").replace("min_policy_visits = 1", "min_policy_visits = 7")
-        cfg = self.runs / "legacy.toml"
-        cfg.write_text(text)
-        self.run_cli("new", "go", "--config", str(cfg))
-        self.seed(TWO_PASSES, TWO_PASSES)
-        self.run_cli("resume", "go", "--steps", "1")
-        log = self.last_run()
-        self.assertEqual(log[0]["operation"], "train")
-        state = next(r["result"] for r in log if "min_policy_visits" in r.get("result", {}))
-        self.assertEqual(state["min_policy_visits"], 7)
-        self.assertEqual(next(r["learning_rate"] for r in log if r.get("event") == "train_metrics"), .0002)
+    def test_invalid_engine_options_fail_before_creating_database(self):
+        for old, bad in (("fixed_budget = 4","fixed_budgte = 4"), ("target_windows = 8", "target_windows = 3"),
+                         ("max_depth = 3", "max_depth = 3\nsegment_length = 0")):
+            cfg = self.config({old: bad})
+            self.run_cli("new", "go", "--config", cfg, "--init-only", ok=False)
+            self.assertFalse((self.root/"postgresql").exists())
+            self.assertFalse((self.root/"config.toml").exists())
 
     def test_duplicate_finished_event_is_counted_and_never_committed_twice(self):
         store = Mock(spec=GameStore)
@@ -111,7 +105,7 @@ class CollectionTest(ExperimentCase):
     def test_real_mixed_moves_pool_labels_and_new_weight_round(self):
         # 一手一盘，K=0，B 等于池容量；所有落子前起点各抽一次，可精确核对策略标签数。
         cfg = self.config({
-            "min_policy_visits = 1": "", "max_depth = 3": 'max_depth = 1\nbudget_mode = "mixed"',
+            "max_depth = 3": 'max_depth = 1\nbudget_mode = "mixed"',
             "max_moves = 6": "max_moves = 1", "unroll = 2": "unroll = 0",
             "batch_size = 4": "batch_size = 16", "min_train_windows = 4": "min_train_windows = 16",
             "target_windows = 8": "target_windows = 16", "games_per_round = 2": "games_per_round = 8",
@@ -149,7 +143,7 @@ class CollectionTest(ExperimentCase):
     def test_collect_only_interrupt_drains_second_request_and_uses_no_training_resources(self):
         # 至少两手才能在下一盘的根批结束后仍有在途搜索。一手上限会在根批内直接按棋规完局。
         cfg = self.config({"parallel_games = 2": "parallel_games = 1", "max_moves = 6": "max_moves = 2"})
-        self.run_cli("new", "go", "--config", cfg)
+        self.run_cli("new", "go", "--config", cfg, "--init-only")
         env = {**self.env, "XIAQI_ENGINE": os.environ["XIAQI_TEST_DRIVER"],
                "XIAQI_TEST_PAUSE_TASK": "2", "XIAQI_TEST_PAUSE_GAMES": "1"}
         with foreground([*self.cli, "resume", "go", "--mode", "collect", "--games", "4"], env) as (proc, fd, wait):
@@ -169,14 +163,39 @@ class CollectionTest(ExperimentCase):
         self.assertEqual(len({r["local_game_id"] for r in events}), 3)
         self.assertEqual(len(self.rows()), 3)
         replies = [r for r in log if r["kind"] == "receive" and "ok" in r]
-        self.assertEqual(replies[-2]["error"]["code"], "interrupted")
-        self.assertEqual(replies[-2]["result"]["completed_games"], 1)
+        self.assertEqual(replies[-3]["error"]["code"], "interrupted")
+        self.assertEqual(replies[-3]["result"]["completed_games"], 1)
         self.assertEqual(replies[-1]["result"], {"model_step":0, "saved":False})
         self.assertFalse(any(r.get("command") == "add_games" for r in log))
         self.run_cli("resume", "go", "--mode", "collect", "--games", "1")
         seeds = [r for r in self.last_run() if r["kind"] == "collection_seed"]
-        self.assertEqual((seeds[0]["latest_game_id"], seeds[0]["selfplay_seed"]), (3,45))
+        self.assertGreater(seeds[0]["collection_id"], max(r["collection_id"] for r in log if r["kind"]=="collection_seed"))
         self.assertEqual(len(self.rows()), 4)
+
+    def test_timed_parallel_cut_resumes_only_missing_openings_and_remaining_updates(self):
+        cfg = self.config({"games_per_round = 2":"games_per_round = 4", "max_moves = 6":"max_moves = 2"})
+        self.run_cli("new","go","--config",cfg,"--init-only")
+        env = {**self.env, "XIAQI_ENGINE":os.environ["XIAQI_TEST_DRIVER"],"XIAQI_TEST_PAUSE_GAMES":"2"}
+        with foreground([*self.cli,"resume","go","--mode","mixed","--duration","5s"],env) as (proc,_,wait):
+            wait("inference_started 2")
+            wait("达到运行时长")
+            self.assertEqual(proc.wait(timeout=35),0)
+        first = next(r for r in self.last_run() if r["kind"]=="collection")
+        self.assertEqual((first["started_games"],first["completed_games"],first["committed"]),(4,2,2))
+        self.assertEqual(len(self.rows()),2)
+        self.assertFalse(Archive(self.root).summaries())
+        self.run_cli("resume","go","--mode","mixed","--steps","1")
+        second = next(r for r in self.last_run() if r["kind"]=="collection")
+        self.assertEqual(second["committed"],2)
+        self.assertEqual(len(self.rows()),4)
+        self.assertEqual(self.snapshot.remaining,1)
+        completed, = Archive(self.root).summaries()
+        self.assertEqual(completed["collected"],4)
+        self.assertEqual(completed["resignation"]["natural"]["games"],4)
+        self.assertEqual(len(Archive(self.root).rounds()[0]["games"]),3)
+        self.run_cli("resume","go","--mode","mixed","--steps","1")
+        self.assertEqual(len(self.rows()),4)
+        self.assertEqual((self.snapshot.remaining,self.snapshot.model_step),(0,2))
 
     def test_commit_then_kill_recovers_from_120_and_imports_the_121_game(self):
         self.create()
@@ -188,7 +207,7 @@ class CollectionTest(ExperimentCase):
 
             async def crash():
                 async with open_engine(exp.root, cfg.engine_settings, lambda *_: None, writer_fd=exp.writer_fd) as engine:
-                    _result(await engine.request("load_checkpoint", path="checkpoints/step-000120.pt"))
+                    _result(await engine.request("load_checkpoint", path=self.snapshot.path))
                     await refill_from_database(engine, store, cfg)
                     self.assertEqual(_result(await engine.request("train", steps=1))["model_step"], 121)
 
@@ -201,7 +220,7 @@ class CollectionTest(ExperimentCase):
 
             with self.assertRaises(ConnectionError):
                 asyncio.run(crash())
-        self.assertFalse((self.root / "checkpoints/step-000121.pt").exists())
+        self.assertEqual(self.snapshot.model_step, 120)
         row = self.rows()[0]
         self.assertEqual((row["game_id"],row["model_step"]), (committed[0],121))
         self.run_cli("resume", "go", "--mode", "train", "--steps", "1")
@@ -229,7 +248,7 @@ class CollectionTest(ExperimentCase):
                 return json.loads(await asyncio.wait_for(proc.stdout.readline(), 15))
 
             try:
-                send("w", "load_checkpoint", path="checkpoints/step-000000.pt", mode="weights")
+                send("w", "load_checkpoint", path=self.snapshot.path, mode="weights")
                 _result(await read())
                 send("s", "selfplay", games=5)
                 self.assertEqual(await asyncio.wait_for(proc.stderr.readline(), 15), b"inference_started 0\n")
@@ -259,7 +278,7 @@ class CollectionTest(ExperimentCase):
 
             async def alternate():
                 async with open_engine(exp.root,cfg.engine_settings,lambda *_: None,writer_fd=exp.writer_fd) as engine:
-                    _result(await engine.request("load_checkpoint", path="checkpoints/step-000000.pt"))
+                    _result(await engine.request("load_checkpoint", path=self.snapshot.path))
                     await refill_from_database(engine,store,cfg)
                     for step in (1,2):
                         self.assertEqual(_result(await engine.request("train",steps=1))["model_step"], step)
@@ -269,17 +288,40 @@ class CollectionTest(ExperimentCase):
                             self.assertEqual(events[0]["game"]["model_step"], step)
                             state = _result(await engine.request("status"))
                             self.assertEqual((state["optimizer_location"],state["pool_allocated"]), ("cpu",True))
-                    self.assertFalse((exp.root / "checkpoints/step-000002.pt").exists())
+                    self.assertFalse(list(exp.root.glob("checkpoints/state-000002-*.pt")))
                     self.assertTrue(_result(await engine.request("save_and_quit"))["saved"])
 
             asyncio.run(alternate())
+        candidate, = self.root.glob("checkpoints/state-000002-*.pt")
+        self.assertEqual(self.snapshot.model_step, 0)  # 未发布的引擎文件不能隐式取代索引。
+        self.run_cli("recover","go","--snapshot",str(candidate.relative_to(self.root)))
         self.run_cli("resume", "go", "--steps", "1")
-        self.assertTrue((self.root / "checkpoints/step-000003.pt").is_file())
+        self.assertEqual(self.snapshot.model_step,3)
+
+    def test_failure_in_next_collection_preserves_both_dirty_updates(self):
+        self.create()
+        insert = GameStore.append_game
+
+        def fail_next_round(store,game):
+            if game["model_step"] == 2:
+                raise psycopg.IntegrityError("stop after first two updates")
+            return insert(store,game)
+
+        with patch.object(GameStore,"append_game",fail_next_round), self.assertRaisesRegex(RuntimeError,"stop after"):
+            asyncio.run(run_experiment("go",new=False,runs=self.runs,mode="mixed",steps=3,show_games=0))
+        self.assertEqual((self.snapshot.model_step,self.snapshot.game_id),(2,2))
+        self.assertEqual(len(self.rows()),2)
+        self.run_cli("resume","go","--mode","mixed","--steps","1")
+        self.assertEqual((self.snapshot.model_step,self.snapshot.remaining),(3,1))
+        self.assertEqual(len(self.rows()),4)
 
     def test_submission_failure_drains_and_import_rejection_stops_before_training(self):
         self.create()
         insert = GameStore.append_game
-        for failure in ("failed", "unknown", "rejected"):
+        for failure in ("failed", "unknown", "committed_after_disconnect", "rejected"):
+            if failure != "failed":
+                self.root = self.runs / failure
+                self.run_cli("new", failure, "--config", "xiaqi/configs/small.toml", "--init-only")
             calls = []
 
             def submit(store, game):
@@ -289,17 +331,20 @@ class CollectionTest(ExperimentCase):
                         raise psycopg.IntegrityError("injected rejection")
                     if failure == "unknown":
                         raise psycopg.OperationalError("injected connection loss")
+                    if failure == "committed_after_disconnect":
+                        insert(store,game)
+                        raise psycopg.OperationalError("lost acknowledgement after COMMIT")
                     game["record_text"] = "81 81:0"
                 return insert(store,game)
 
             with patch.object(GameStore,"append_game",submit), self.assertRaises(RuntimeError):
-                asyncio.run(run_experiment("go", new=False, runs=self.runs, mode="mixed", steps=1))
+                asyncio.run(run_experiment(self.root.name, new=False, runs=self.runs, mode="mixed", steps=1))
             log = self.last_run()
             self.assertEqual(len(calls), 2)
             self.assertFalse(any(r.get("command") == "train" for r in log))
             self.assertTrue(any("saved" in r.get("result",{}) for r in log))
             summary = next(r for r in log if r["kind"] == "collection")
-            self.assertEqual((summary["received"],summary["committed"]), (2,2 if failure == "rejected" else 1))
+            self.assertEqual((summary["received"],summary["committed"]), (2,2 if failure in ("rejected", "committed_after_disconnect") else 1))
             if failure == "rejected":
                 self.assertTrue(any(r.get("result",{}).get("rejected") for r in log))
                 self.assertIn("复盘被拒绝",log[-1]["message"])
@@ -310,5 +355,5 @@ class CollectionTest(ExperimentCase):
                 self.assertFalse(Archive(self.root).summaries())
 
     def test_conflicting_mixed_policy_threshold_is_a_startup_error(self):
-        cfg = self.config({"max_depth = 3": 'max_depth = 3\nbudget_mode = "mixed"'})
+        cfg = self.config({"max_depth = 3": 'max_depth = 3\nbudget_mode = "mixed"', "unroll = 2": "unroll = 2\nmin_policy_visits = 1"})
         self.assertIn("min_policy_visits conflicts", self.run_cli("new", "go", "--config", cfg, ok=False))

@@ -62,6 +62,28 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await collect(True), await collect(False))
 
+    async def test_fixed_pool_overfit_with_failing_trace(self):
+        cfg = settings()
+        cfg["model"].update(board_rope_base=24.,depth_rope_base=14.)
+        cfg["optimizer"]["warmup_steps"] = 30
+        failed, metrics = [], []
+        def trace(direction, message):
+            if message.get("event") == "train_metrics":
+                failed.append(message["model_step"])
+                raise OSError("injected trace failure")
+        async with open_engine(self.root,cfg,trace) as engine:
+            await engine.request("add_games", games=[game(1),game(2)])
+            reply = await engine.request("train",steps=160,on_event=metrics.append)
+            self.assertEqual(reply["result"]["model_step"],160)
+            self.assertEqual(failed,[1])
+            self.assertEqual(len(metrics),160)
+            self.assertLess(metrics[-1]["total_loss"],metrics[0]["total_loss"]*.2)
+            saved = (await engine.request("save_and_quit"))["result"]
+        async with open_engine(self.root,cfg,lambda *_:None) as engine:
+            loaded = await engine.request("load_checkpoint",path=saved["path"])
+            self.assertEqual(loaded["result"]["model_step"],160)
+            await engine.request("save_and_quit")
+
     async def test_both_gates_and_partial_page(self):
         for minimum, games in ((2, [game(1)]), (6, [game(1), game(2)])):
             async with self.engine(minimum) as engine:
@@ -91,7 +113,7 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await engine.request("add_games", games=games))["result"], add)
             self.assertEqual((await engine.request("train", steps=1))["result"]["model_step"], 3)
             saved = (await engine.request("save"))["result"]
-            self.assertEqual(saved["path"], "checkpoints/step-000003.pt")
+            self.assertRegex(saved["path"], r"^checkpoints/state-000003-[0-9a-f]{32}\.pt$")
             self.assertFalse((await engine.request("save_and_quit"))["result"]["saved"])
         metrics = [m for d, m in self.messages if d == "receive" and m.get("event") == "train_metrics"]
         self.assertEqual([m["model_step"] for m in metrics], [1, 2, 3])
@@ -101,7 +123,7 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             await engine.request("load_checkpoint", path=saved["path"])
             status = (await engine.request("status"))["result"]
             self.assertEqual(status["model_step"], 3)
-            self.assertIsNone(status["last_checkpoint"])
+            self.assertEqual(status["last_checkpoint"], saved)
             self.assertEqual((await engine.request("save_and_quit"))["result"], {**saved, "saved": False})
         async with self.engine() as engine:
             await engine.request("load_checkpoint", path=saved["path"], mode="weights")
@@ -114,13 +136,15 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             previous = (await engine.request("save"))["result"]
             await engine.request("add_games", games=[game(1), game(2)])
             await engine.request("train", steps=1)
-            obstacle = self.root / "checkpoints/step-000001.pt"
-            obstacle.mkdir()
+            obstacle = self.root / "checkpoints"
+            obstacle.rename(self.root / "hold")
+            obstacle.touch()
             error = (await engine.request("save_and_quit"))["error"]
             self.assertEqual(error["code"], "save_failed")
             self.assertEqual(error["last_checkpoint"], previous)
             self.assertEqual((await engine.request("status"))["result"]["last_save_error"], error)
-            obstacle.rmdir()
+            obstacle.unlink()
+            (self.root / "hold").rename(obstacle)
             written = (await engine.request("save"))["result"]
             status = (await engine.request("status"))["result"]
             self.assertIsNone(status["last_save_error"])
@@ -140,7 +164,10 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             await engine.request("load_checkpoint", path=original["path"])
             shutil.copyfile(other / replacement["path"], self.root / original["path"])
             result = (await engine.request("save_and_quit"))["result"]
-            self.assertEqual(result, {"model_step": 0, "path": original["path"], "saved": True})
+            self.assertTrue(result["saved"])
+            self.assertEqual(result["model_version"], original["model_version"])
+            self.assertNotEqual(result["path"], original["path"])
+            self.assertTrue((self.root/result["path"]).is_file())
 
     async def test_input_errors_busy_and_controls_during_backward(self):
         proc = await asyncio.create_subprocess_exec(
@@ -172,7 +199,7 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             metric, status, saved, train, quit = [await read() for _ in range(5)]
             self.assertEqual((metric["event"], metric["request_id"], metric["model_step"]), ("train_metrics", "t", 1))
             self.assertEqual((status["result"]["task"], status["result"]["model_step"]), ("train", 1))
-            self.assertEqual(saved["result"]["path"], "checkpoints/step-000001.pt")
+            self.assertTrue(saved["result"]["path"].startswith("checkpoints/state-000001-"))
             self.assertEqual(train["error"]["code"], "interrupted")
             self.assertEqual(train["result"], {"completed_steps": 1, "model_step": 1})
             self.assertEqual(quit["result"], {**saved["result"], "saved": False})

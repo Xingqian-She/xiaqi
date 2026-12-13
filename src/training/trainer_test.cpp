@@ -33,9 +33,10 @@ TEST_CASE("one full backward and row accumulation agree on gradients metrics and
 
 TEST_CASE("one pool draw is exactly the fixed-batch entry including RNG and augmentation") {
     auto pool = example_pool();
-    std::mt19937_64 left(9), right(9);
+    std::mt19937_64 right;
     auto a = fresh(), b = fresh();
-    auto x = a.sample_and_train(pool,left,{4,2,2,400});
+    const auto& left = a.sampler();
+    auto x = a.sample_and_train(pool,{4,2,2,400});
     auto batch = pool.sample_batch(4,2,right,{.augment_symmetries=true,.min_policy_visits=400});
     auto y = b.train_step(batch,2);
     CHECK(left == right);
@@ -43,10 +44,10 @@ TEST_CASE("one pool draw is exactly the fixed-batch entry including RNG and augm
     same_progress(a,b);
 
     auto before = left;
-    CHECK_THROWS_AS(a.sample_and_train(pool,left,{4,2,3,400}), std::invalid_argument);
-    CHECK_THROWS_AS(a.sample_and_train(pool,left,{8,2,2,400}), std::invalid_argument);
+    CHECK_THROWS_AS(a.sample_and_train(pool,{4,2,3,400}), std::invalid_argument);
+    CHECK_THROWS_AS(a.sample_and_train(pool,{8,2,2,400}), std::invalid_argument);
     ReplayBuffer unready({8,8});
-    CHECK_THROWS_AS(a.sample_and_train(unready,left,{4,2,2,400}), std::logic_error);
+    CHECK_THROWS_AS(a.sample_and_train(unready,{4,2,2,400}), std::logic_error);
     CHECK(left == before);
     CHECK(a.model_step() == 1);
 }
@@ -106,8 +107,7 @@ TEST_CASE("fast scored starts fill the pool and pause only the policy history du
         REQUIRE(pool.add_games(std::array{fast}).status.ready == (id == 4));
     }
     auto cold = fresh();
-    std::mt19937_64 first_draw(17);
-    cold.sample_and_train(pool, first_draw, {4,1,2,400});
+    cold.sample_and_train(pool, {4,1,2,400});
     auto cold_state = cold.optimizer_snapshot();
     for (const auto& p : cold.model().named_parameters()) {
         if (p.key().starts_with("policy.")) {
@@ -122,8 +122,7 @@ TEST_CASE("fast scored starts fill the pool and pause only the policy history du
     for (const auto& p : trainer.model().named_parameters())
         if (p.key().starts_with("policy.")) policy[p.key()] = p.value().detach().clone();
     auto before = trainer.optimizer_snapshot();
-    std::mt19937_64 rng(17);
-    auto step = trainer.sample_and_train(pool,rng,{4,1,2,400});
+    auto step = trainer.sample_and_train(pool,{4,1,2,400});
     CHECK(step.learning_rate == 2e-4 * (2./30));
     CHECK(step.heads[Policy].full.count == 0);
     CHECK(step.heads[Policy].full.mean == 0);

@@ -15,6 +15,7 @@ struct SelfPlayOptions {
     bool profile = false;
     EncoderCacheOptions encoder_cache;
     ResignOptions resignation;
+    bool partial_round = false;  ///< 补采时允许本次所有盘都属于整轮样本。
     std::vector<int> review_games;  ///< 请求内从 0 起算的开局序号，须唯一、合法且少于总盘数。
     bool trial_resign = false;      ///< 全轮试算，不改变真实认输或消耗 RNG。
     void validate() const;
@@ -67,6 +68,8 @@ public:
     void advance(const OnFinishedGame& on_game);
     /// 只统计已完局，未请求试算时为空；借用至本任务析构。
     const std::optional<TrialReport>& trial_report() const { return report_; }
+    /// 已开始数减去完成数即当前在途数。
+    int started() const { return started_; }
     int completed() const { return completed_; }
     int64_t simulations() const { return simulations_; }  ///< 已实走棋手对应的根回传总数。
     int64_t prepared_roots() const { return inference_.prepared_roots(); }

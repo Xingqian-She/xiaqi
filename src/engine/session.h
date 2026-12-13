@@ -13,8 +13,9 @@ public:
     /// 只读权重或更新损坏时抛 logic_error；其余状态返回本池是否可抽一个完整 batch。
     bool can_train() const;
     /// 返回一次已提交更新的指标；调用者须已检查 can_train()。
-    TrainMetrics update();
-    /// 空闲时创建本次采集上下文，自动暂存设备优化器。advance 每次只执行一个推理批。
+    TrainMetrics update(TrainingProgress progress);
+    /// 空闲时创建本次采集上下文，自动暂存设备优化器。advance 一次推进每槽至多一个请求，可含多个物理批。
+    /// collection_id 为已提交的采集序号，partial_round 表示补采。
     /// 可选 review_games 为本次请求的开局序号数组，trial_resign 控制独立试算，参数无效抛异常。
     void begin_selfplay(int games, const Json& request = Json::object());
     void advance_selfplay(const OnFinishedGame& on_game);
@@ -22,8 +23,12 @@ public:
     Json end_selfplay();
     /// 同步执行短命令并返回 result 对象。写盘错误带最近写成的文件，加载失败保留原状态。
     Json command(const std::string& name, const Json& args, const Json& task);
-    /// 为失败回执提供与 status.last_checkpoint 同形的数据。加载来源独立于此字段。
+    /// 为失败回执提供与 status.last_checkpoint 同形的数据。包括最近一次完整加载的来源。
     Json last_checkpoint() const;
+    /// 返回当前权重独立身份，加载或更新后重新获取。
+    const std::string& version() const { return trainer_.origin().version; }
+    /// 当前采集请求内的开局序号，独立于完局顺序。
+    uint64_t opening(uint64_t local_id) const { return local_id - collection_first_; }
     /// 仅供同步诊断借用当前模型；重新加载后须重新借用。
     const MuZeroModel& model() const { return trainer_.model(); }
 private:
@@ -34,7 +39,7 @@ private:
     std::filesystem::path root_;
     Settings settings_;
     Trainer trainer_;
-    std::mt19937_64 rng_;
+    uint64_t collection_first_ = 0;
     std::mt19937_64 selfplay_seeds_;
     uint64_t next_local_id_ = 1;
     std::unique_ptr<SelfPlay> collection_;

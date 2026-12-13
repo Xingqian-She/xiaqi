@@ -1,18 +1,19 @@
-"""实验写锁、原配置与正式检查点的选择。"""
+"""实验写锁、配置与实验身份管理。"""
 
+import hashlib
+import json
 import os
-import re
 import tempfile
-import tomllib
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import tomllib
 
 DEFAULT_CONFIG = Path(__file__).with_name("configs") / "first_train.toml"
-STEP_FILE = re.compile(r"step-([0-9]+)\.pt")
 
 
 @dataclass(frozen=True)
@@ -61,88 +62,104 @@ def locked_experiment(name: str, *, new: bool = False, runs: Path | None = None)
 
 @dataclass(frozen=True)
 class RunConfig:
-    """引擎配置按原值传入 C++。steps 计本次更新，save_interval 按全局步数计。"""
+    """不可变调度参数。步数与显示只控制本次任务，engine_settings 含实验身份。"""
 
     engine_settings: dict[str, Any]
     steps: int
-    save_interval: int
+    checkpoint_interval_seconds: int
+    archive_interval_steps: int
     page_size: int
-    mode: str = "train"
-    games_per_round: int = 160
-    train_steps_per_round: int = 6
+    mode: str
+    games_per_round: int
+    train_steps_per_round: int
+
+    @property
+    def required_windows(self) -> int:
+        """同时满足经验池就绪与整批无放回抽样的最小起点数。"""
+        return max(
+            self.engine_settings["pool"]["min_train_windows"], self.engine_settings["training"]["batch_size"]
+        )
+
+    @property
+    def identity(self) -> dict[str, str]:
+        """实验与数据库共用的身份，调度时长和归档周期不影响训练配置摘要。"""
+        engine = self.engine_settings["engine"]
+        return {k: engine[k] for k in ("experiment_id", "config_hash")}
 
 
-def read_config(root: Path, *, new: bool, source: Path | None = None) -> RunConfig:
-    """锁内读取原 TOML；新实验可原子安装选定的 TOML。已有配置不允许被启动参数覆盖。"""
-    path = root / "config.toml"
-    if source is not None and (not new or (path.exists() and path.resolve() != source.resolve())):
+def sync_directory(directory: Path) -> None:
+    """在容器内同步已改名的目录项。失败须报告，切换后的索引不可据此回滚。"""
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    """同目录写临时文件、刷新并替换。替换后的目录同步错误向调用者报告。"""
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".pending-", delete=False) as tmp:
+        pending = Path(tmp.name)
+        try:
+            tmp.write(data)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            tmp.close()
+            os.replace(pending, path)
+            sync_directory(path.parent)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+def parse_config(data: bytes, experiment_id: str) -> RunConfig:
+    """解析 TOML 调度字段，生成实验身份。引擎字段由 C++ read_settings 统一校验。"""
+    document = tomllib.loads(data.decode("utf-8"))
+    run = document.pop("run")
+    document.pop("benchmark", None)  # 计时报告不属于引擎参数。
+    if set(document) != {"engine", "pool", "training", "model", "optimizer", "selfplay"} or not all(
+        isinstance(v, dict) for v in document.values()
+    ):
+        raise ValueError("需要 engine/model/optimizer/training/selfplay/pool 六个配置段")
+    if {"experiment_id", "config_hash"} & document["engine"].keys() or "benchmark_baseline" in document[
+        "selfplay"
+    ]:
+        raise ValueError("实验身份及基线路径由程序管理")
+    positive = ("steps", "checkpoint_interval_seconds", "page_size", "games_per_round", "train_steps_per_round")
+    if not isinstance(run, dict) or set(run) != {*positive, "mode", "archive_interval_steps"}:
+        raise ValueError(f"run 字段不完整或含未知项：{run}")
+    if any(type(run[k]) is not int or run[k] <= 0 for k in positive):
+        raise ValueError(f"{positive} 须为正整数")
+    if type(run["archive_interval_steps"]) is not int or run["archive_interval_steps"] < 0:
+        raise ValueError("archive_interval_steps 须为非负整数，0 关闭周期归档")
+    if run["mode"] not in ("train", "mixed", "collect"):
+        raise ValueError("无效的运行模式")
+    stable = [3, document, run["games_per_round"], run["train_steps_per_round"]]
+    digest = hashlib.sha256(json.dumps(stable, sort_keys=True, allow_nan=False).encode()).hexdigest()
+    document["engine"].update(experiment_id=experiment_id, config_hash=digest)
+    return RunConfig(document, **run)
+
+
+def read_config(root: Path, *, new: bool, source: Path | bytes | None = None) -> RunConfig:
+    """锁内从文件或已预检的 TOML 字节安装一次配置和身份。续训核对摘要，禁止覆盖。"""
+    path, meta = root / "config.toml", root / "experiment.json"
+    if source is not None and (not new or path.exists()):
         raise ValueError(f"已有实验使用原配置 {path}")
     install = new and not path.exists()
-    source = (source or DEFAULT_CONFIG) if install else path
-    data = source.read_bytes()
+    if install and (meta.exists() or (root / "postgresql").exists()):
+        raise ValueError("实验目录已有元数据或数据库，请使用新名字")
+    data = (
+        source if isinstance(source, bytes) else ((source or DEFAULT_CONFIG) if install else path).read_bytes()
+    )
     try:
-        document = tomllib.loads(data.decode("utf-8"))
-        run = document.pop("run")
-        values = [run[k] for k in ("steps", "save_interval", "page_size")]
-        if any(type(v) is not int or v <= 0 for v in values):
-            raise ValueError("steps、save_interval 和 page_size 须为正整数")
-        for section in ("engine", "pool", "training", "model", "optimizer"):
-            if not isinstance(document[section], dict):
-                raise ValueError(f"缺少配置段 {section}")
-        mode = run.get("mode", "train")
-        games = run.get("games_per_round", 160)
-        updates = run.get("train_steps_per_round", 6)
-        if mode not in ("train", "mixed", "collect") or any(type(v) is not int or v <= 0 for v in (games, updates)):
-            raise ValueError("无效的运行模式或每轮局数、更新数")
-        config = RunConfig(document, *values, mode, games, updates)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"配置 {source} 无效：{exc}") from exc
+        identity = {"experiment_id": uuid.uuid4().hex} if install else json.loads(meta.read_bytes())
+        if uuid.UUID(identity["experiment_id"]).hex != identity["experiment_id"]:
+            raise ValueError("实验 ID 不合法")
+        config = parse_config(data, identity["experiment_id"])
+        if not install and identity != config.identity:
+            raise ValueError("训练、搜索或轮次配置与原实验不符")
+    except (KeyError, TypeError, ValueError, AttributeError) as exc:
+        raise ValueError(f"实验配置或身份无效：{exc}") from exc
     if install:
-        with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
-            temp_path = Path(tmp.name)
-            try:
-                tmp.write(data)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-                os.replace(temp_path, path)
-            finally:
-                temp_path.unlink(missing_ok=True)
+        atomic_write(path, data)
+        atomic_write(meta, json.dumps(config.identity).encode())
     return config
-
-
-def select_checkpoint(root: Path, *, new: bool, explicit: Path | None = None) -> tuple[Path, int] | None:
-    """锁内按数字步数选正式文件，返回实验相对路径及文件名步数。新建且无正式档返回 None。
-
-    已有正式档不能 new。显式路径以实验根为基准，须属于本实验且不能落后于最新步。
-    """
-    directory = (root / "checkpoints").resolve()
-    if not directory.is_relative_to(root):
-        raise ValueError(f"检查点目录越出实验 {root}：{directory}")
-    candidates = []
-    if directory.exists():
-        for file in directory.iterdir():
-            match = STEP_FILE.fullmatch(file.name)
-            if match and file.is_file():
-                if not file.resolve().is_relative_to(directory):
-                    raise ValueError(f"检查点越出实验目录：{file}")
-                candidates.append((int(match[1]), file))
-    latest = max(candidates, default=None)
-    if new:
-        if latest:
-            raise ValueError(f"已有检查点 {latest[1]}，请使用 resume")
-        return None
-    if explicit is None:
-        if latest is None:
-            raise FileNotFoundError(f"缺少正式检查点：{directory}")
-        step, file = latest
-    else:
-        file = (root / explicit).resolve()
-        if not file.is_relative_to(directory):
-            raise ValueError(f"所选文件 {file} 须位于 {directory}")
-        match = STEP_FILE.fullmatch(file.name)
-        if not file.is_file() or not match:
-            raise ValueError(f"找不到有效的正式检查点：{file}")
-        step = int(match[1])
-        if latest and step < latest[0]:
-            raise ValueError(f"所选 {file} 早于最新步 {latest[0]}（{latest[1]}）")
-    return file.relative_to(root), step

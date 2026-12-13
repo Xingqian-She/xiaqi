@@ -24,4 +24,7 @@ AdamWSnapshot snapshot_adamw(const MuZeroModel& model, const torch::optim::AdamW
 /// 梯度须同设备且有限。非法上限或非有限范数抛异常，梯度尚未修改。
 double clip_global_norm(std::span<const torch::Tensor> parameters, double maximum = kMaxGradientNorm);
 
+/// 在 AdamW 改写后、提交全局步数前检查参数及已分配的矩。非有限数抛异常，须废弃本次模型。
+void validate_update(const torch::optim::AdamW& optimizer);
+
 }  // namespace xiaqi

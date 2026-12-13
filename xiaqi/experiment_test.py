@@ -1,12 +1,14 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from .experiment import locked_experiment, read_config, select_checkpoint
+from .checkpoints import Snapshot, latest, publish
+from .experiment import locked_experiment, read_config
 
 
 class ExperimentTest(unittest.TestCase):
-    def test_lock_and_numeric_selection_before_starting_database(self):
+    def test_lock_and_atomic_publication_before_starting_database(self):
         with tempfile.TemporaryDirectory() as directory:
             runs = Path(directory)
             with locked_experiment("九路", runs=runs, new=True) as experiment:
@@ -14,27 +16,38 @@ class ExperimentTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "写入者"):
                     with locked_experiment("九路", runs=runs):
                         self.fail("second writer acquired lock")
-                self.assertIsNone(select_checkpoint(root, new=True))
-                with self.assertRaisesRegex(FileNotFoundError, "checkpoints"):
-                    select_checkpoint(root, new=False)
+                cfg = read_config(root, new=True)
                 folder = root / "checkpoints"
                 folder.mkdir()
-                for name in ("step-99.pt", "step-100.pt", "step-999.pt.tmp", "latest.pt"):
-                    (folder / name).touch()
-                latest = (Path("checkpoints/step-100.pt"), 100)
-                self.assertEqual(select_checkpoint(root, new=False), latest)
-                self.assertEqual(select_checkpoint(root, new=False, explicit=root / latest[0]), latest)
-                with self.assertRaisesRegex(ValueError, "resume"):
-                    select_checkpoint(root, new=True)
-                with self.assertRaisesRegex(ValueError, "最新步 100"):
-                    select_checkpoint(root, new=False, explicit=folder / "step-99.pt")
-                other = runs / "step-150.pt"
-                other.touch()
-                with self.assertRaisesRegex(ValueError, "150.pt"):
-                    select_checkpoint(root, new=False, explicit=other)
-                (folder / other.name).symlink_to(other)
-                with self.assertRaisesRegex(ValueError, "越出"):
-                    select_checkpoint(root, new=False)
+
+                def candidate(step):
+                    path = f"checkpoints/state-{step:06}-{'0' * 32}.pt"
+                    (root / path).touch()
+                    return Snapshot(
+                        path, step, "a" * 32, "b" * 32, **cfg.identity, game_id=0, round_id=0, remaining=0
+                    )
+
+                first, second = candidate(0), candidate(10)
+                with self.assertRaisesRegex(RuntimeError, "recover"):
+                    latest(root, cfg)
+                publish(root, cfg, first, None)
+                with (
+                    patch("xiaqi.experiment.os.replace", side_effect=OSError("no space")),
+                    self.assertRaises(OSError),
+                ):
+                    publish(root, cfg, second, first)
+                self.assertEqual(latest(root, cfg), first)
+                self.assertFalse(list(folder.glob(".pending-*")))
+                publish(root, cfg, second, first)
+                self.assertFalse((root / first.path).exists())
+                self.assertEqual(latest(root, cfg), second)
+                (root / second.path).unlink()
+                candidate(9)
+                with self.assertRaisesRegex(RuntimeError, "recover"):
+                    latest(root, cfg)
+                (root / second.path).symlink_to(root / candidate(11).path)
+                with self.assertRaises(RuntimeError):
+                    latest(root, cfg)
             with locked_experiment("九路", runs=runs) as reopened:
                 self.assertEqual(reopened.root, root)
 

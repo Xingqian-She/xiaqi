@@ -10,9 +10,9 @@ xiaqi::TrainMetrics first_update() {
     xiaqi::ReplayBuffer pool({.target_windows=2, .min_train_windows=2});
     pool.add_games(std::array{xiaqi::GameRecord{.game_id=1, .move_count=2, .black_result=-1,
                                                 .record_text="81 81:100\n81"}});
-    std::mt19937_64 rng(42);
-    xiaqi::Trainer trainer({.width=32, .heads=4, .ffn_width=64, .encoder_layers=2, .decoder_layers=2});
-    return trainer.sample_and_train(pool, rng, {.batch_size=2, .unroll=3, .mini_batch_size=1});
+    torch::manual_seed(42);
+    xiaqi::Trainer trainer({.width=32, .heads=4, .ffn_width=64, .encoder_layers=2, .decoder_layers=2}, torch::kCPU, {}, 42);
+    return trainer.sample_and_train(pool, {.batch_size=2, .unroll=3, .mini_batch_size=1});
 }
 ```
 
@@ -24,7 +24,11 @@ xiaqi::TrainMetrics first_update() {
 
 一整批共享一次梯度清除、全局裁剪和 AdamW 更新。策略 Q/K 矩阵参与衰减，`policy.gain_raw` 为零衰减标量。同一整批缺少某头的监督时，该头的所有专属参数保留未定义梯度，参数值、步数及两阶矩一起暂停。训练器在完整步之间管理设备上的优化器、具名 CPU 暂存或磁盘恢复点。`stage_optimizer_cpu()` 后可借用同一模型推理，下次训练自动接回。[参数分组与迁移](adamw_state.cpp) · [整批和分块对照](trainer_test.cpp) · [衰减和裁剪手算](adamw_state_test.cpp) · [检查点与加载模式](../checkpoint/README.md)
 
-用 CTest 标签 `training` 检查 CPU 更新与故障恢复。标签 `step4_cuda` 需要真实 GPU，运行同批续训比较并核对模型、梯度和 AdamW 矩所在设备。[CPU 恢复用例](trainer_checkpoint_test.cpp) · [CUDA 用例](training_cuda_test.cpp)
+用 CTest 标签 `training` 检查 CPU 更新与故障恢复。标签 `training_cuda` 需要真实 GPU，运行同批续训比较并核对模型、梯度和 AdamW 矩所在设备。[CPU 恢复用例](trainer_checkpoint_test.cpp) · [CUDA 用例](training_cuda_test.cpp)
+
+## 采样和更新提交
+
+`Trainer` 构造参数 `seed` 初始化独立采样器。每步借用有序的 [ReplayBuffer](../replay_buffer/README.md)，在随机状态的副本上无放回抽窗口和八对称。成功更新后一起提交状态、`TrainingProgress` 和新权重身份。固定批次 `train_step` 不消耗采样器。AdamW 之前失败清梯度，AdamW 改写或更新后的参数及动量有限性检查失败进入 `FailedUpdate`，禁止借用模型和保存，须从完整文件恢复。[连续五步与逐步重启对照](trainer_checkpoint_test.cpp) · [过拟合和日志故障](../engine/protocol_test.py)
 
 ## Linear Warmup 与策略门槛
 

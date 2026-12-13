@@ -80,6 +80,23 @@ AdamWSnapshot snapshot_adamw(const MuZeroModel& model, const torch::optim::AdamW
     return result;
 }
 
+void validate_update(const torch::optim::AdamW& optimizer) {
+    torch::NoGradGuard guard;
+    std::vector<torch::Tensor> checks;
+    for (const auto& group : optimizer.param_groups()) {
+        for (const auto& p : group.params()) {
+            checks.push_back(p.isfinite().all());
+            auto it = optimizer.state().find(p.unsafeGetTensorImpl());
+            if (it == optimizer.state().end()) continue;
+            auto& state = static_cast<const torch::optim::AdamWParamState&>(*it->second);
+            checks.push_back(state.exp_avg().isfinite().all());
+            checks.push_back(state.exp_avg_sq().isfinite().all());
+            if (state.max_exp_avg_sq().defined()) checks.push_back(state.max_exp_avg_sq().isfinite().all());
+        }
+    }
+    if (!torch::stack(checks).all().item<bool>()) throw std::runtime_error("non-finite AdamW update");
+}
+
 double clip_global_norm(std::span<const torch::Tensor> parameters, double maximum) {
     if (!std::isfinite(maximum) || maximum <= 0) throw std::invalid_argument("invalid gradient norm limit");
     torch::NoGradGuard guard;

@@ -55,5 +55,6 @@ mode = "mixed"
 games_per_round = 160
 train_steps_per_round = 6
 steps = 100
-save_interval = 60
+checkpoint_interval_seconds = 7200
+archive_interval_steps = 100
 page_size = 64

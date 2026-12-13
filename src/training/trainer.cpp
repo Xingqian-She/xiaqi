@@ -13,8 +13,9 @@ void check_chunk(int64_t B, int64_t m) {
 CheckpointSaveError::CheckpointSaveError(const std::string& reason, std::optional<CheckpointInfo> previous)
     : std::runtime_error(reason), last_checkpoint(std::move(previous)) {}
 
-Trainer::Trainer(ModelConfig config, torch::Device device, AdamWSettings options)
-    : model_(std::make_shared<MuZeroModel>(config)), options_(options) {
+Trainer::Trainer(ModelConfig config, torch::Device device, AdamWSettings options,
+                 uint64_t seed, ModelOrigin origin)
+    : model_(std::make_shared<MuZeroModel>(config)), options_(options), sampler_(seed), origin_(std::move(origin)) {
     options.validate();
     model_->to(device);
 }
@@ -70,12 +71,16 @@ TrainMetrics backward_batch(MuZeroModel& model, const TrainingBatch& batch, int6
     }
 }
 
-TrainMetrics Trainer::sample_and_train(const ReplayBuffer& pool, std::mt19937_64& rng, StepOptions o) {
+TrainMetrics Trainer::sample_and_train(const ReplayBuffer& pool, StepOptions o, TrainingProgress progress) {
     require_training();
     check_chunk(o.batch_size, o.mini_batch_size);
+    auto rng = sampler_;
     auto batch = pool.sample_batch(o.batch_size, o.unroll, rng, {.augment_symmetries = true,
                                                                  .min_policy_visits = o.min_policy_visits});
-    return train_step(batch, o.mini_batch_size);
+    auto metrics = train_step(batch, o.mini_batch_size);
+    sampler_ = rng;
+    origin_.progress = progress;
+    return metrics;
 }
 
 void Trainer::ensure_optimizer() {
@@ -90,8 +95,10 @@ void Trainer::ensure_optimizer() {
 
 TrainMetrics Trainer::train_step(const TrainingBatch& batch, int64_t mini_batch_size) {
     require_training();
+    auto version = snapshot_token();
     auto metrics = backward_batch(*model_, batch, mini_batch_size);
     try {
+        if (!std::isfinite(metrics.total_loss)) throw std::runtime_error("non-finite training loss");
         metrics.gradient_norm = clip_global_norm(model_->parameters());
         metrics.clipped = metrics.gradient_norm > kMaxGradientNorm;
         ensure_optimizer();
@@ -104,12 +111,15 @@ TrainMetrics Trainer::train_step(const TrainingBatch& batch, int64_t mini_batch_
     }
     try {
         active_->step();
+        validate_update(*active_);
         // CUDA 的参数改写在对外提交步数前完成。
         if (model_->device().is_cuda()) torch::cuda::synchronize(model_->device().index());
     } catch (...) {
         failed_update_ = true;
         throw;
     }
+    origin_.version = std::move(version);
+    origin_.progress = {};
     metrics.model_step = ++step_;
     return metrics;
 }
@@ -143,8 +153,8 @@ CheckpointInfo Trainer::save_checkpoint(const std::filesystem::path& path) {
             verify_checkpoint(*disk_, model_->config());
             return *disk_;
         }
-        if (staged_) last_ = write_checkpoint(path, *model_, step_, *staged_);
-        else last_ = write_checkpoint(path, *model_, step_, optimizer_snapshot());
+        if (staged_) last_ = write_checkpoint(path, *model_, step_, *staged_, origin_, sampler_);
+        else last_ = write_checkpoint(path, *model_, step_, optimizer_snapshot(), origin_, sampler_);
         if (disk_) disk_ = last_;
         return *last_;
     } catch (const std::exception& e) {
@@ -162,8 +172,22 @@ std::optional<CheckpointInfo> Trainer::unload_optimizer_to_disk(const std::files
     return saved;
 }
 
-CheckpointInfo Trainer::load_checkpoint(const std::filesystem::path& path, LoadMode mode) {
+CheckpointInfo Trainer::load_checkpoint(const std::filesystem::path& path, LoadMode mode,
+                                        const std::string& expected_snapshot) {
     auto loaded = read_checkpoint(path, model_->config(), model_->device(), mode);
+    auto next = loaded.info.origin;
+    if (next.experiment != origin_.experiment || next.config != origin_.config ||
+        (!expected_snapshot.empty() && expected_snapshot != loaded.info.snapshot_id))
+        throw std::runtime_error("experiment, config or snapshot mismatch");
+    if (loaded.optimizer && origin_.experiment != "-") {
+        auto expected = initial_adamw(*loaded.model,options_);
+        for (auto& group : expected.groups)
+            if (loaded.info.model_step) group.actual_lr = group.options.learning_rate(loaded.info.model_step);
+        if (expected.groups != loaded.optimizer->groups) throw std::runtime_error("AdamW config mismatch");
+    }
+    origin_ = std::move(next);
+    sampler_ = loaded.sampler;
+    last_ = mode == LoadMode::Resume ? std::optional(loaded.info) : std::nullopt;
     active_.reset();
     disk_.reset();
     model_ = std::move(loaded.model);

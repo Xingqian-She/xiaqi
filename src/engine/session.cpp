@@ -9,7 +9,7 @@ namespace fs = std::filesystem;
 
 Session::Session(fs::path root, const Settings& settings)
     : root_(fs::canonical(root)), settings_(settings),
-      trainer_(settings.model, settings.device, settings.optimizer), rng_(settings.seed), selfplay_seeds_(settings.selfplay_seed) {}
+      trainer_(settings.model, settings.device, settings.optimizer, settings.seed, settings.origin), selfplay_seeds_(settings.selfplay_seed) {}
 
 ReplayBufferStatus Session::pool_status() const {
     return pool_ ? pool_->status() : ReplayBufferStatus{};
@@ -23,8 +23,8 @@ bool Session::can_train() const {
     return s.ready && s.window_count >= settings_.training.batch_size;
 }
 
-TrainMetrics Session::update() {
-    auto metrics = trainer_.sample_and_train(*pool_, rng_, settings_.training);
+TrainMetrics Session::update(TrainingProgress progress) {
+    auto metrics = trainer_.sample_and_train(*pool_, settings_.training, progress);
     current_.reset();
     return metrics;
 }
@@ -32,6 +32,14 @@ TrainMetrics Session::update() {
 void Session::begin_selfplay(int games, const Json& request) {
     if (games < 1) throw std::invalid_argument("games must be positive");
     auto options = settings_.selfplay;
+    if (request.contains("partial_round")) options.partial_round = field<bool>(request,"partial_round");
+    if (request.contains("collection_id")) {
+        auto serial = field<uint64_t>(request, "collection_id");
+        if (!serial) throw std::invalid_argument("invalid collection_id");
+        // 固定种子加奇数步长，64 位空间内不重用请求起点。
+        selfplay_seeds_.seed(uint64_t(settings_.selfplay_seed) + (serial-1)*0x9e3779b97f4a7c15ULL);
+    }
+    collection_first_ = next_local_id_;
     if (request.contains("trial_resign")) options.trial_resign = field<bool>(request,"trial_resign");
     if (request.contains("review_games")) {
         const auto& indices = request.at("review_games");
@@ -55,6 +63,8 @@ Json Session::end_selfplay() {
     Json result{{"completed_games",0},{"model_step",step()}};
     if (!collection_) return result;
     result["completed_games"] = collection_->completed();
+    result["started_games"] = collection_->started();
+    result["model_version"] = version();
     if (const auto& report = collection_->trial_report())
         result["resignation"] = trial_fields(*report,settings_.selfplay.resignation);
     result["simulations"] = collection_->simulations();
@@ -88,15 +98,19 @@ Json Session::end_selfplay() {
 }
 
 fs::path Session::save_path() const {
+    if (fs::is_symlink(root_ / "checkpoints")) throw std::invalid_argument("invalid checkpoint directory");
     std::ostringstream name;
-    name << "step-" << std::setw(6) << std::setfill('0') << step() << ".pt";
+    name << "state-" << std::setw(6) << std::setfill('0') << step() << "-" << snapshot_token() << ".pt";
     return root_ / "checkpoints" / name.str();
 }
 
 Json Session::checkpoint_fields(const CheckpointInfo& info) const {
     auto path = info.path.lexically_relative(root_);
     if (path.empty() || *path.begin() == "..") path = info.path;
-    return {{"model_step", info.model_step}, {"path", path.generic_string()}};
+    const auto& p = info.origin.progress;
+    return {{"model_step",info.model_step},{"path",path.generic_string()},{"snapshot_id",info.snapshot_id},
+            {"model_version",info.origin.version},{"experiment_id",info.origin.experiment},{"config_hash",info.origin.config},
+            {"game_id",p.game_id},{"round_id",p.round_id},{"remaining",p.remaining},{"weights_only",info.weights_only}};
 }
 
 Json Session::last_checkpoint() const {
@@ -107,11 +121,11 @@ Json Session::last_checkpoint() const {
 Json Session::save(bool quitting) {
     if (quitting && trainer_.optimizer_location() == OptimizerLocation::WeightsOnly)
         return {{"model_step", step()}, {"saved", false}};
-    if (quitting && current_ && trainer_.optimizer_location() != OptimizerLocation::FailedUpdate) {
+    if (current_ && trainer_.optimizer_location() != OptimizerLocation::FailedUpdate) {
         try {
             verify_checkpoint(*current_, settings_.model);
             auto result = checkpoint_fields(*current_);
-            result["saved"] = false;
+            if (quitting) result["saved"] = false;
             return result;
         } catch (const std::exception&) {
             // 文件可能已被移动或替换。有完整内存状态时可重新写成正式恢复点。
@@ -142,6 +156,15 @@ Json Session::unload_optimizer(const Json& args) {
 }
 
 Json Session::command(const std::string& name, const Json& args, const Json& task) {
+    if (name == "export_weights") {
+        auto dir = root_ / "weights";
+        if (fs::is_symlink(dir)) throw std::invalid_argument("invalid weights directory");
+        std::ostringstream stem;
+        stem << "step-" << std::setw(6) << std::setfill('0') << step();
+        auto path = dir / (stem.str()+".pt");
+        if (fs::exists(path)) path = dir / (stem.str()+"-"+version()+".pt");
+        return checkpoint_fields(write_weights(path,trainer_.model(),step(),trainer_.origin()));
+    }
     if (name == "search_probe") {
         if (collection_) throw std::logic_error("selfplay already active");
         if (!args.at("prefixes").is_array()) throw std::invalid_argument("expected an array of probe histories");
@@ -171,7 +194,7 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         constexpr std::array locations{"fresh","device","cpu","disk","weights_only","failed_update"};
         return {{"task", task}, {"model_step", step()}, {"pool", pool_fields(pool_status())},
                                   {"optimizer_location",locations.at(static_cast<size_t>(trainer_.optimizer_location()))},
-                                  {"pool_allocated",pool_.has_value()},{"min_policy_visits",settings_.training.min_policy_visits},
+                                  {"model_version",version()},{"pool_allocated",pool_.has_value()},{"min_policy_visits",settings_.training.min_policy_visits},
                                   {"last_checkpoint", last_checkpoint()}, {"last_save_error", last_save_error_}};
     }
     if (name == "list_games") {
@@ -190,10 +213,15 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
     if (name == "load_checkpoint") {
         auto mode = args.value("mode", std::string("resume"));
         if (mode != "weights" && mode != "resume") throw std::invalid_argument("mode must be weights or resume");
-        auto path = root_ / field<std::string>(args, "path");
-        auto info = trainer_.load_checkpoint(path.lexically_normal(), mode == "weights" ? LoadMode::Weights : LoadMode::Resume);
+        auto path = fs::weakly_canonical(root_ / field<std::string>(args, "path"));
+        if (settings_.origin.experiment != "-" && path.parent_path() != root_ / "checkpoints" &&
+            path.parent_path() != root_ / "weights") throw std::invalid_argument("checkpoint outside experiment");
+        auto info = trainer_.load_checkpoint(path.lexically_normal(), mode == "weights" ? LoadMode::Weights : LoadMode::Resume,
+                                             args.value("snapshot_id",std::string{}));
         current_ = mode == "resume" ? std::optional(info) : std::nullopt;
-        return {{"mode", mode}, {"model_step", info.model_step}};
+        auto result = checkpoint_fields(info);
+        result["mode"] = mode;
+        return result;
     }
     try {
         if (name == "save" || name == "save_and_quit") return save(name == "save_and_quit");

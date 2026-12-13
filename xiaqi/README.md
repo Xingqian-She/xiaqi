@@ -1,115 +1,88 @@
 # 自对弈与训练运行手册
 
-按[首页的构建步骤](../README.md#构建和测试)准备引擎。在**宿主机的仓库根目录**执行 `docker compose run --rm dev bash` 进入交互容器。下文的 Python 命令在容器的 `/workspace` 运行，默认把实验保存在宿主仓库的 `runs/<实验名>/`。
+宿主机从[常用命令](../README.md#跑通自对弈与训练)开始。容器内把 `python launch.py` 换成 `python -m xiaqi` 即可运行实验及维护命令。仅宿主入口提供 `prepare`、`test`、无实验名的 `doctor` 和两个查看服务。宿主使用仓库的 `runs/`，容器内隔离测试可另设 `XIAQI_RUNS_DIR`、`XIAQI_ENGINE` 和 `XIAQI_REPLAY`。
+
+## 谁负责什么
+
+```mermaid
+flowchart LR
+    CLI["launch.py / CLI"] --> Run["run.py 管理锁、数据库与引擎"]
+    Run --> Plan["schedule.py 时钟和目标"]
+    Run --> Tasks["tasks.py 串行业务和控制"]
+    Tasks --> Engine["engine_client.py ⇄ C++ Session"]
+    Engine --> Delivery["collection.py 完局核对"]
+    Delivery --> DB["PostgreSQL 整盘提交"]
+    DB --> Pool["pool.py 回填 / 追加"]
+    Pool --> Engine
+    Tasks --> Saves["checkpoints.py 发布最新状态"]
+    Tasks --> Observe["events / metrics / viewer"]
+```
+
+调度器持有实验写锁，子进程继承锁。一次只运行一项采棋或训练，控制命令可在任务中提交。接收循环把完局交给唯一的提交工作者，按完局顺序逐盘提交，核对数目后再入池。棋规和标签只在 C++ 解释。[协议](../src/engine/协议.md) · [数据库](database/README.md)
 
 ## 采棋、训练与混合运行
 
-从新名字开始。用 CPU 小模型跑通混合模式，直到从第 0 步新增 3 次更新。如果已经做过首页的 `loop-demo` 示例，可以直接从下面两条 `resume` 命令接着走。
+| 模式 | 数量参数 | 无时长也无显式数量时 | 如何推进 |
+| --- | --- | --- | --- |
+| `mixed` | `--steps` | 配置 `run.steps` | 首训每轮采满 160 盘。起点达到开训门槛及一批所需数量后，每轮更新 6 步。未达标轮只采棋 |
+| `train` | `--steps` | `run.steps` | 回填后只更新。池不够给出缺口并返回失败 |
+| `collect` | `--games` | `games_per_round` | 只加载权重并逐盘提交，不创建训练池。尾轮可少于整轮 |
 
-```sh
-export OMP_NUM_THREADS=1
-python -m xiaqi new loop-demo --config xiaqi/configs/small.toml --mode mixed --steps 3
-```
+`new` 安装一次配置，目录须为空。可用 `--init-only` 单独创建第 0 步。`resume` 使用原配置和数据库。运行时模式优先于配置。`--show-games` 只用于有采棋的模式，0 关闭展示，默认规则见[复盘手册](viewer/README.md#数据流与保留)。
 
-```sh
-python -m xiaqi resume loop-demo --mode collect --games 4
-python -m xiaqi resume loop-demo --mode train --steps 1
-```
+`--duration 8.5h` 从容器内进入 `run_experiment` 起按单调时钟计时，包含校验、建库、模型加载、回填、采棋、训练和周期保存。宿主准备镜像、编译、容器启动不计入。仅指定时长时屏蔽默认数量。与显式数量共用时任一到达即结束。可以用 `s`、`m`、`h`，支持正小数。最终摘要统计到关闭数据库和日志为止。
 
-第一条续采用第 3 步权重提交 4 盘，第二条续训回填已提交棋谱，完成并保存第 4 步。三种模式共用同一 CLI。
+**到点与前台 Ctrl+C 走同一收尾流程。** 已经开始的新实验初始化会先建立可恢复的第 0 步。其余情形在准备或当前回填页结束后停止，采棋通过 `stop_task` 在下一次推理推进结束时释放所有并行局，已交付的完局排空提交，舍弃未完局。训练完成当前整步，包括 AdamW 更新与必要的归档。写盘中等结果，避免半步和重复保存。最后核对步数与恢复点，排空辅助输出，关库、释放锁并打印摘要。耗时可能因当前操作、最终写盘或重试超过目标。人工只支持前台 Ctrl+C，勿以停止容器代替。成功退出码 0，核心故障非零。
 
-| 本次模式 | 运行过程 |
-| --- | --- |
-| `collect` | `--games N` 为本次完局数，默认采一轮。只加载推理权重，逐盘提交，正常退出回执为 `saved=false`。新实验先保存第 0 步。 |
-| `train` | `--steps N` 为本次新增更新数。按页从数据库回填，池就绪且足一批才训练。空库或起点不足时报告还缺多少个起点并收尾。 |
-| `mixed` | 每轮采集、逐盘提交、导入，达标后最多更新 `train_steps_per_round` 次，再用更新后的内存权重采棋。达到本次新增更新数后退出。 |
-
-首训模板默认 `mixed`，每轮 160 盘、最多 6 次更新，本次默认 100 次。小配置及缺少 `run.mode` 的旧实验默认 `train`。两份配置分别规定设备、规模、采样与预算。快慢预算的策略门槛由引擎推导，旧的只训练配置沿用自身的门槛。[小模型配置](configs/small.toml) · [首训配置](configs/first_train.toml) · [预算与计时实测](../docs/实验记录.md)
-
-## 复盘与训练曲线
-
-在 `new` 或 `resume` 的 `mixed`、`collect` 模式下加 `--show-games N` 选择本次每轮展示的盘数。省略时取 8 和完整轮盘数减 1 中的较小值，首训每轮抽 8 / 160，小配置抽 1 / 2。0 关闭详情，仍记录全轮认输试算。显式值大于或等于完整轮盘数会报错。尾轮不足时照常采集，提示跳过展示。
-
-两个查看服务均可独立重启。[宿主机启动命令](../README.md#查看已完成的棋局和训练曲线) · [逐手估值、阈值与保留规则](viewer/README.md) · [TensorBoard 指标和续训](metrics/README.md)
+**混合轮可跨进程。** 数据库按权重版本保存本轮目标、展示名单和已提交的开局序号。比如到点已提交 93/160，下一次混合重新开 67 盘补齐。若 6 步已做 2 步，完整检查点记录尚余 4 步，下次先更新 4 步。只采棋独立计数。纯训练会先消耗已就绪轮的更新额度，未完成采集就改用纯训练会改变权重，后续混合以新版本开轮，之前的棋谱仍可采样。
 
 ## 实验目录与续训
 
-```text
-runs/loop-demo/
-  config.toml
-  checkpoints/step-000003.pt
-  postgresql/
-  events.jsonl
-  viewer/index.json
-  viewer/<run_id>-<轮号>.json
-  resignation.jsonl
-  tensorboard/
-```
+| `runs/实验名/` 下的内容 | 用途及保留规则 |
+| --- | --- |
+| `config.toml`、`experiment.json`、`postgresql/`、`.writer.lock` | 原配置、实验身份与配置摘要、棋谱和轮次、写锁。保留原位 |
+| `checkpoints/latest.json` 及其指向的 `state-步数-随机标识.pt` | 唯一默认续训入口及完整训练状态。必须一起保留 |
+| `weights/step-000000.pt`、`weights/step-*.pt` | 第 0 步和周期 FP32 权重，仅推理、评估或收藏。建议保留第 0 步，停机后可移动。重名时带版本后缀 |
+| `events.jsonl`、`tensorboard/` | 运行诊断与曲线，可缺失 |
+| `viewer/`、`resignation.jsonl` | 五轮展示、未完成轮次的诊断片段和长期试算，独立于棋谱 |
 
-`new NAME` 安装所选配置，省略 `--config` 时使用首训模板。已有实验内配置时读取原文件。Python 取得实验独占锁后打开该实验的 PostgreSQL，并让引擎在采棋或训练前保存第 0 步。已有正式检查点时使用 `resume NAME`。
+[首训配置](configs/first_train.toml) 使用空间/深度 RoPE **24/14**，配置字段以模板为准。`[run]` 中 `steps=100` 只作为缺省任务量，`page_size=64` 控制回填。`checkpoint_interval_seconds=7200` 按实际耗时触发，采棋时允许在推理批之间保存，整步执行中顺延到步末。没有新更新就不重复写大文件，已过期时首次完成更新即可保存。成功发布才重置周期。退出补存未发布更新。`archive_interval_steps=100` 每百步另导出权重，0 关闭周期归档。第 0 步单独导出。配置摘要绑定引擎与逻辑轮长，禁止换实验、改训练配置后直接续训。
 
-`resume` 复用原配置和棋谱库，按文件名的数字步数选最新完整档，也可以用 `--checkpoint checkpoints/step-000003.pt` 明确选择该实验的最新档。路径以实验根为基准。缺文件、选择旧档或与文件内步数不符会报告具体错误。每到全局 `save_interval` 的倍数例行保存，结束时补存。需要单独存放实验时可设置 `XIAQI_RUNS_DIR`，指定引擎文件可用 `XIAQI_ENGINE`。[选档与配置契约](experiment.py) · [检查点读写](../src/checkpoint/README.md)
+完整文件含模型、AdamW、学习率、步数、训练采样器、权重身份、训练所见棋谱水位和剩余更新额度。[二进制格式](../src/checkpoint/README.md) 在同目录创建唯一候选，刷盘并回读校验。调度器核对候选的步数、权重版本、棋谱水位与剩余更新，原子替换索引并重读，最后回收原索引指向的文件。默认不扫描编号，不回退，也不依赖权重目录。正式规模约 3.40 GB 一份完整文件、1.13 GB 一份权重。保存期间需同时容纳新旧两份，另留归档、库与日志空间。开始下一步前检查余量，归档不足优先留给完整保存。
 
-第一次前台 Ctrl+C 会让调度器发出退出请求。引擎完成当前优化器步或推理批，交付本批完局或指标，按需保存。Python 排空回执、核实提交并关库。交互终端遇到保存失败会报告最近恢复点，修复后可在原进程按回车重试。若进程被强停，按已写成的检查点、库中实际提交的棋谱重新开始，采样序列可能改变。[退出回执](../src/engine/协议.md#正常退出与中断) · [真实中断与重开测试](run_test.py)
+## 故障和手动恢复
 
-## 用双停棋谱验证只训练
-
-这组示例用第二个新实验名 `demo`。先按小配置默认的只训练模式启动。空库报告还缺 4 个起点，留下第 0 步检查点。在同一容器中，通过公开数据库接口提交两盘相同的双停棋谱，共得到 4 个落子前起点。
+1. 日志、复盘、TensorBoard 或历史导出失败会警告，可继续业务。普通日志采用有界队列，写失败短暂重试，长期失败时本次停用。曲线从恢复步 S 的下一步隐藏旧分支。展示引用的路径可能已被回收，按 `model_version` 区分同一步的不同权重。
+2. 提交异常停止派发，排空已交付的完局，连接中断按业务键另连核对，禁止盲目重发。导入拒绝、余量不足或其他业务失败也停止，可信引擎尽量补存。检查错误中的棋谱 ID 和原因，修复后再续训。
+3. AdamW 改写失败或数值异常、步数不一致、协议损坏或断管时禁止发布可疑进度。写盘失败在 1 秒、3 秒后重试。无时限的交互终端可按提示修复后回车再试。定时或非交互任务最终失败时明确报错退出，保留上次确认点和可能完整的候选。
+4. 断电或重启后先停写，备份实验目录，执行下列命令。`inspect` 即使索引损坏仍能列出文件。`doctor NAME` 只核对配置和索引，`--verify` 会实际加载完整文件并开库核对。只在需要切换恢复点时运行 `recover`，将示例路径换成检查过的候选。该命令核对身份、步数、内容与库后切换索引，保留其他候选。确认后再续训。
 
 ```sh
-export OMP_NUM_THREADS=1
-python -m xiaqi new demo --config xiaqi/configs/small.toml
-python - <<'PY'
-from xiaqi.database import open_database
-from xiaqi.experiment import locked_experiment
-
-game = dict(model_step=0, board_size=9, komi=7.0, ko_rule="positional",
-            max_moves=163, move_count=2, black_result=-1, end_reason="two_passes",
-            record_text="81 81:1\n81 81:1")
-with locked_experiment("demo") as experiment, open_database(experiment) as store:
-    for _ in range(2):
-        print(store.append_game(game))
-PY
-python -m xiaqi resume demo --steps 3
-python -m xiaqi resume demo --checkpoint checkpoints/step-000003.pt --steps 1
+python launch.py inspect go9
+python launch.py doctor go9 --verify
+python launch.py recover go9 --snapshot checkpoints/state-000120-0123456789abcdef0123456789abcdef.pt
+python launch.py doctor go9 --verify
+python launch.py resume go9 --mode mixed --duration 8.5h
 ```
 
-`append_game` 每次返回一个已提交 ID。两次续训分别保存第 3、4 步。双停后贴 7 目白胜，棋规复盘同时给出原始净分差。[棋谱格式](database/棋谱格式.md) · [数据库读写接口](database/README.md)
+`python launch.py export go9` 可在停机时再次导出**当前**权重。完整文件均不可用时，只能找回同实验完整备份。历史权重不能恢复 AdamW 和采样流。不要重命名旧文件伪装当前进度，勿用空库覆盖损坏的库。所有维护命令都要取得实验锁。
+
+## 随机性与恢复边界
+
+LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起步的 `mt19937_64`。每次窗口无放回抽样和每行八对称共用试用副本，只在整步成功时提交。固定配置、同一构建和相同的有序池内容，恢复得到相同窗口与对称序列。模型和优化器按数值容差对照，不承诺跨设备浮点逐位一致。
+
+自对弈由 `selfplay_seed`（默认 `seed`）和数据库预先提交的 `collection_id` 派生。未完成的请求也消耗编号，重启不从同一批开局重新取随机数。展示独立抽样。数据库与文件分开提交，已提交棋谱可能来自比恢复点更新的模型，保留并按最新 ID 回填。池内容变化后，随机流从检查点接续，但不会复现原训练样本或未保存的模型更新。
 
 ## 读取实验日志
 
-每次启动有新的 `run_id`，所有记录带 UTC 时间，并追加到同一份 `events.jsonl`。先按 `run_id` 选一次启动，再按 `request_id` 将一次命令的发送、事件和最终回执对应起来。`model_step` 表示权重版本或完成的全局步数，需结合该条事件的类型阅读。
-
-| 要核对什么 | 在日志中怎样找 |
-| --- | --- |
-| 从哪一档启动或恢复 | `kind=start` 含配置、工作模式和目标。`kind=loaded` 含路径、加载模式和文件内步数。 |
-| 某盘是否入库 | 由 `event=game_finished` 的 `local_game_id` 找同请求的 `kind=committed`，取得持久 `game_id`。提交故障见 `commit_error`，任务汇总见 `collection` 的 `received/committed/completed_games`。 |
-| 回填和入池 | `kind=send` 的 `add_games` 记录本页 ID，同请求回执给出接收、重复、拒绝项和 `status.window_count`。 |
-| 更新与标签 | `event=train_metrics` 每个完整更新一条。三头的 `full` 和 `by_depth` 分别给出均值和有效计数，深度 0 是 ROOT。空项均值和计数均为零。另有实际学习率、裁剪前梯度范数、裁剪标记，有有效分差标签时记录以目计的 MAE。 |
-| 正常退出时有没有写盘 | 按 `save_and_quit` 的请求 ID 看最终回执的 `saved` 和适用的 `path`。进程意外中断时，日志中最后一条指标可能晚于最后写成的检查点。 |
-
-例如读出前面 `loop-demo` 每次更新的实际学习率和根策略损失，可在同一容器中执行以下命令。
-
-```sh
-python - <<'PY'
-import json
-import os
-from pathlib import Path
-
-log = Path(os.environ.get("XIAQI_RUNS_DIR", "runs")) / "loop-demo" / "events.jsonl"
-with log.open(encoding="utf-8") as events:
-    for line in events:
-        row = json.loads(line)
-        if row.get("event") == "train_metrics":
-            root_policy = row["heads"]["policy"]["by_depth"][0]
-            print(row["run_id"], row["request_id"], row["model_step"], row["learning_rate"], root_policy)
-PY
-```
+`events.jsonl` 逐行记录 UTC 时间和 `run_id`。用 `request_id` 关联 `send`、`receive` 和回执。`loaded` 表示加载来源，`collection_seed` 关联轮和请求序号，`committed` 关联本地棋局和 `game_id`，`commit_error` 与 `collection` 核对异常。`train_metrics` 含各头有效数、均值、梯度与学习率。`finish` 或 `failure` 记录结果。逐手诊断和棋谱正文另存。遇残行跳过，恢复进度以索引和数据库为准。长期运行注意数据库、日志、权重和曲线的磁盘增长。
 
 ## 接口与测试
 
-- [RoundPublisher 与 Archive](viewer/archive.py) 负责轮末复盘与保留，[create_app](viewer/server.py) 提供只读 API。[TrainingWriter](metrics/writer.py) 将 `train_metrics` 写到 TensorBoard。[采棋与页面测试](viewer/viewer_test.py) · [曲线回读测试](metrics/writer_test.py)
-- `locked_experiment`、`read_config`、`select_checkpoint` 负责实验锁、配置和选档。[公开契约与实现](experiment.py) · [选档用例](experiment_test.py)
-- `EngineClient.request` 关联请求与回执，`GameDelivery` 逐盘交付并核对提交结果。[子进程接口](engine_client.py) · [提交边界](collection.py) · [混合运行与故障用例](collection_test.py)
-- `run_experiment` 组织新建、续训、调度和退出，`refill_from_database` 按页回填，`EventLog` 负责落盘。[调度与日志实现](run.py) · [前台退出用例](run_test.py)
-- 引擎和调度测试的 CTest 标签为 `step5`，真实进程的自对弈闭环用 `step6`。`xiaqi.search_benchmark` 在独立实验中复用同一份第 0 步权重，分阶段测固定局面、完整采棋、缓存容量和单步训练。[构建和测试](../README.md#构建和测试) · [计时与轨迹回放](search_benchmark.py) · [复现命令](../docs/实验记录.md#复现命令)
+| 从哪里读 | 如何核对 |
+| --- | --- |
+| [宿主启动器](../launch.py) · [共享参数](cli.py) · [配置与锁](experiment.py) | [参数、路径、退出码](../launch_test.py) · [锁和索引](experiment_test.py) |
+| [生命周期](run.py) · [时间与数量](schedule.py) · [任务边界](tasks.py) | [时钟、回填与保存](schedule_test.py) · [前台中断与故障](run_test.py) |
+| [选档和发布](checkpoints.py) · [离线维护](maintenance.py) · [事件日志](events.py) | [真实恢复与磁盘故障](run_test.py) · [协议故障](../src/engine/protocol_test.py) |
+| [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [混合闭环](collection_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
+| [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |

@@ -24,17 +24,15 @@ namespace {
 
 using Tuple = c10::ivalue::Tuple;
 using Bytes = std::vector<char>;
-constexpr size_t header_size = 512;
-// 首版采用行优先、特殊 token 空间相位 π、ROOT 深度零和 pass 取 CLS。
-constexpr const char* format = "XIAQI-MUZERO-1/row-major-cls-pi-root-0";
-constexpr const char* warmup_format = "XIAQI-MUZERO-2/row-major-cls-pi-root-0";
+constexpr size_t header_size = 1024;
+constexpr const char* format = "XIAQI-3/row-major-cls-pi-root-0/mt19937_64";
+constexpr const char* weights_format = "XIAQI-3/row-major-cls-pi-root-0/weights";
 
 struct Header {
     CheckpointInfo info;
     ModelConfig config;
     uint64_t weights_size = 0, optimizer_size = 0;
     uint32_t weights_crc = 0, optimizer_crc = 0;
-    bool warmup = false;
 };
 
 std::string new_id() {
@@ -58,11 +56,15 @@ std::string encode_header(const Header& h) {
     auto& c = h.config;
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << std::setprecision(std::numeric_limits<double>::max_digits10) << (h.warmup ? warmup_format : format) << ' ' << h.info.snapshot_id
+    out << std::setprecision(std::numeric_limits<double>::max_digits10) << (h.info.weights_only ? weights_format : format) << ' ' << h.info.snapshot_id
         << ' ' << h.info.model_step << ' ' << c.width << ' ' << c.heads << ' ' << c.ffn_width
         << ' ' << c.encoder_layers << ' ' << c.decoder_layers << ' ' << c.board_rope_base << ' ' << c.depth_rope_base
         << ' ' << c.layer_scale << ' ' << h.weights_size << ' ' << h.weights_crc
         << ' ' << h.optimizer_size << ' ' << h.optimizer_crc;
+    const auto& origin = h.info.origin;
+    const auto& p = origin.progress;
+    out << ' ' << origin.experiment << ' ' << origin.config << ' ' << origin.version
+        << ' ' << p.game_id << ' ' << p.round_id << ' ' << p.remaining;
     auto bytes = out.str();
     constexpr auto fields_size = header_size - 8;
     if (bytes.size() >= fields_size) throw std::runtime_error("checkpoint header too large");
@@ -89,16 +91,21 @@ public:
         auto& c = header.config;
         std::string version, extra;
         header.info.path = path;
+        auto& origin = header.info.origin;
+        auto& p = origin.progress;
         if (!(fields >> version >> header.info.snapshot_id >> header.info.model_step >> c.width >> c.heads
                      >> c.ffn_width >> c.encoder_layers >> c.decoder_layers >> c.board_rope_base
                      >> c.depth_rope_base >> c.layer_scale >> header.weights_size >> header.weights_crc
-                     >> header.optimizer_size >> header.optimizer_crc) || fields >> extra ||
-            (version != format && version != warmup_format) || header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
+                     >> header.optimizer_size >> header.optimizer_crc
+                     >> origin.experiment >> origin.config >> origin.version >> p.game_id >> p.round_id >> p.remaining)
+            || fields >> extra || origin.version.size() != 32 || p.game_id < 0 || p.round_id < 0 || p.remaining < 0 ||
+            (p.remaining > 0) != (p.round_id > 0) || (version == weights_format) != (header.optimizer_size == 0) ||
+            (version != format && version != weights_format) || header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
             c != expected || header.weights_size > size - header_size ||
             header.optimizer_size != size - header_size - header.weights_size) {
             throw std::runtime_error("incompatible checkpoint header, model configuration or file size");
         }
-        header.warmup = version == warmup_format;
+        header.info.weights_only = version == weights_format;
     }
 
     void require_identity(const CheckpointInfo& expected) const {
@@ -116,10 +123,12 @@ public:
         const auto length = optimizer ? header.optimizer_size : header.weights_size;
         input.seekg(header_size + (optimizer ? header.weights_size : 0));
         if (destination) destination->resize(length);
-        std::array<char, 64 * 1024> scratch;
+        // 大文件经宿主目录挂载时，每次跨文件系统读取都有固定开销。
+        constexpr size_t chunk = 4 << 20;
+        Bytes scratch(destination ? 0 : std::min<uint64_t>(chunk, length));
         uint32_t crc = 0;
         for (uint64_t offset = 0; offset < length;) {
-            const auto count = std::min<uint64_t>(scratch.size(), length - offset);
+            const auto count = std::min<uint64_t>(chunk, length - offset);
             auto* buffer = destination ? destination->data() + offset : scratch.data();
             input.read(buffer, count);
             crc = crc32_z(crc, reinterpret_cast<const Bytef*>(buffer), count);
@@ -134,15 +143,13 @@ private:
     std::ifstream input;
 };
 
-Bytes pack_optimizer(const AdamWSnapshot& snapshot, bool warmup) {
+Bytes pack_optimizer(const AdamWSnapshot& snapshot, const std::mt19937_64& sampler) {
     c10::impl::GenericList groups(c10::AnyType::get());
     for (const auto& group : snapshot.groups) {
         const auto& o = group.options;
         std::vector<c10::IValue> fields{o.lr, o.beta1, o.beta2, o.eps, o.weight_decay, o.amsgrad, group.names};
-        if (warmup) {
-            fields.emplace_back(o.warmup_steps);
-            fields.emplace_back(group.actual_lr);
-        }
+        fields.emplace_back(o.warmup_steps);
+        fields.emplace_back(group.actual_lr);
         groups.push_back(Tuple::create(std::move(fields)));
     }
     c10::impl::GenericDict history(c10::StringType::get(), c10::AnyType::get());
@@ -150,22 +157,32 @@ Bytes pack_optimizer(const AdamWSnapshot& snapshot, bool warmup) {
         history.insert(name, Tuple::create({m.step, m.first, m.second,
                         m.max_second.defined() ? c10::IValue(m.max_second) : c10::IValue()}));
     }
-    return torch::pickle_save(Tuple::create({groups, history}));
+    std::ostringstream state;
+    state.imbue(std::locale::classic());
+    state << sampler;
+    return torch::pickle_save(Tuple::create({groups, history, state.str()}));
 }
 
-AdamWSnapshot unpack_optimizer(const c10::IValue& value, bool warmup) {
+AdamWSnapshot unpack_optimizer(const c10::IValue& value, std::mt19937_64& sampler) {
     AdamWSnapshot snapshot;
     const auto& parts = value.toTupleRef().elements();
+    if (parts.size() != 3) throw std::runtime_error("invalid training section");
+    std::istringstream state(parts.at(2).toStringRef());
+    state.imbue(std::locale::classic());
+    std::string extra;
+    if (!(state >> sampler) || state >> extra) throw std::runtime_error("invalid training RNG");
+    std::ostringstream canonical;
+    canonical.imbue(std::locale::classic());
+    canonical << sampler;
+    if (canonical.str() != parts.at(2).toStringRef()) throw std::runtime_error("noncanonical RNG state");
     for (const auto& item : parts.at(0).toListRef()) {
         const auto& g = item.toTupleRef().elements();
-        if (g.size() != (warmup ? 9 : 7)) throw std::runtime_error("invalid optimizer group format");
+        if (g.size() != 9) throw std::runtime_error("invalid optimizer group format");
         AdamWGroup group{{g.at(0).toDouble(), g.at(1).toDouble(), g.at(2).toDouble(), g.at(3).toDouble(),
                           g.at(4).toDouble(), g.at(5).toBool()}, {}};
         for (const auto& name : g.at(6).toListRef()) group.names.push_back(name.toStringRef());
-        if (warmup) {
-            group.options.warmup_steps = g.at(7).toInt();
-            group.actual_lr = g.at(8).toDouble();
-        }
+        group.options.warmup_steps = g.at(7).toInt();
+        group.actual_lr = g.at(8).toDouble();
         snapshot.groups.push_back(std::move(group));
     }
     for (const auto& entry : parts.at(1).toGenericDict()) {
@@ -200,12 +217,18 @@ public:
         if (std::fwrite(data, 1, size, file) != size)
             throw std::system_error(errno, std::generic_category(), "write checkpoint temporary file");
     }
-    void commit(const fs::path& target) {
+    void rewind_header() {
+        if (std::fseek(file,0,SEEK_SET)) throw std::runtime_error("seek checkpoint header failed");
+    }
+    void commit(const CheckpointInfo& info, const ModelConfig& config) {
         if (std::fflush(file) || ::fsync(::fileno(file)))
             throw std::system_error(errno, std::generic_category(), "flush checkpoint temporary file");
         if (std::fclose(std::exchange(file, nullptr)))
             throw std::system_error(errno, std::generic_category(), "close checkpoint temporary file");
-        fs::rename(name, target);
+        auto pending = info;
+        pending.path = name;
+        verify_checkpoint(pending,config);
+        fs::rename(name, info.path);
         name.clear();
     }
 private:
@@ -241,7 +264,7 @@ void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, 
             const auto& m = it->second;
             auto valid = [&](const torch::Tensor& tensor) {
                 return tensor.defined() && tensor.is_cpu() && tensor.sizes() == parameters[name].sizes() &&
-                       tensor.scalar_type() == torch::kFloat32;
+                       tensor.scalar_type() == torch::kFloat32 && tensor.isfinite().all().item<bool>();
             };
             if (m.step < 1 || m.step > model_step || !valid(m.first) || !valid(m.second) ||
                 m.max_second.defined() != group.options.amsgrad || (m.max_second.defined() && !valid(m.max_second))) {
@@ -255,56 +278,88 @@ void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, 
         if (!seen.contains(name)) throw std::invalid_argument("unbound AdamW moments: " + name);
 }
 
-CheckpointInfo write_checkpoint(const fs::path& path, const MuZeroModel& model, int64_t step,
-                                const AdamWSnapshot& optimizer) {
-    validate_snapshot(optimizer, model, step);
-    c10::Dict<std::string, torch::Tensor> named;
-    for (const auto& p : model.named_parameters()) named.insert(p.key(), p.value().detach().cpu());
-    auto weights = torch::pickle_save(named);
-    const bool warmup = std::ranges::any_of(optimizer.groups, [](const auto& g) { return g.options.warmup_steps > 0; });
-    auto history = pack_optimizer(optimizer, warmup);
-    Header header{{fs::absolute(path), step, new_id()}, model.config(), weights.size(), history.size(),
-                  checksum(weights), checksum(history), warmup};
-    auto prefix = encode_header(header);
-    fs::create_directories(header.info.path.parent_path());
-    TemporaryFile temp(header.info.path);
+std::string snapshot_token() { return new_id(); }
+
+static CheckpointInfo write_file(const fs::path& path, const MuZeroModel& model, int64_t step,
+                                 const ModelOrigin& origin, const AdamWSnapshot* optimizer,
+                                 const std::mt19937_64* sampler) {
+    if (optimizer) validate_snapshot(*optimizer, model, step);
+    Header h{{fs::absolute(path), step, new_id(), origin, !optimizer}, model.config()};
+    fs::create_directories(h.info.path.parent_path());
+    TemporaryFile temp(h.info.path);
+    temp.write(std::string(header_size, ' ').data(), header_size);
+    // 先释放模型的 CPU 副本及序列化缓冲区，之后再打包两阶矩。
+    {
+        c10::Dict<std::string, torch::Tensor> named;
+        for (const auto& p : model.named_parameters()) {
+            auto t = p.value().detach().cpu();
+            if (!t.isfinite().all().item<bool>()) throw std::runtime_error("non-finite weight: " + p.key());
+            named.insert(p.key(), t);
+        }
+        auto weights = torch::pickle_save(named);
+        h.weights_size = weights.size();
+        h.weights_crc = checksum(weights);
+        temp.write(weights.data(), weights.size());
+    }
+    if (optimizer) {
+        auto history = pack_optimizer(*optimizer, *sampler);
+        h.optimizer_size = history.size();
+        h.optimizer_crc = checksum(history);
+        temp.write(history.data(), history.size());
+    }
+    temp.rewind_header();
+    auto prefix = encode_header(h);
     temp.write(prefix.data(), prefix.size());
-    temp.write(weights.data(), weights.size());
-    temp.write(history.data(), history.size());
-    temp.commit(header.info.path);
-    return header.info;
+    temp.commit(h.info,model.config());
+    return h.info;
+}
+
+CheckpointInfo write_checkpoint(const fs::path& path, const MuZeroModel& model, int64_t step,
+                                const AdamWSnapshot& optimizer, const ModelOrigin& origin, const std::mt19937_64& sampler) {
+    return write_file(path,model,step,origin,&optimizer,&sampler);
+}
+
+CheckpointInfo write_weights(const fs::path& path, const MuZeroModel& model, int64_t step, const ModelOrigin& origin) {
+    return write_file(path,model,step,origin,nullptr,nullptr);
 }
 
 LoadedCheckpoint read_checkpoint(const fs::path& path, const ModelConfig& expected, torch::Device device, LoadMode mode) {
     if (mode != LoadMode::Weights && mode != LoadMode::Resume) throw std::invalid_argument("unknown load mode");
     Reader reader(fs::absolute(path), expected);
+    if (mode == LoadMode::Resume && reader.header.info.weights_only)
+        throw std::runtime_error("training_state_required: weights archive");
     auto model = std::make_shared<MuZeroModel>(expected);
-    auto weights = reader.section(Section::Weights).toGenericDict();
-    auto params = model->named_parameters();
-    if (weights.size() != params.size()) throw std::runtime_error("incomplete model parameter set");
-    torch::NoGradGuard guard;
-    for (auto& p : params) {
-        auto tensor = weights.at(p.key()).toTensor();
-        if (tensor.sizes() != p.value().sizes() || tensor.scalar_type() != torch::kFloat32 || !tensor.is_cpu())
-            throw std::runtime_error("invalid model parameter: " + p.key());
-        p.value().copy_(tensor);
+    {  // 训练段反序列化前释放独立的 FP32 权重副本。
+        auto weights = reader.section(Section::Weights).toGenericDict();
+        auto params = model->named_parameters();
+        if (weights.size() != params.size()) throw std::runtime_error("incomplete model parameter set");
+        torch::NoGradGuard guard;
+        for (auto& p : params) {
+            auto tensor = weights.at(p.key()).toTensor();
+            if (tensor.sizes() != p.value().sizes() || tensor.scalar_type() != torch::kFloat32 || !tensor.is_cpu())
+                throw std::runtime_error("invalid model parameter: " + p.key());
+            if (!tensor.isfinite().all().item<bool>()) throw std::runtime_error("non-finite weights: " + p.key());
+            p.value().copy_(tensor);
+        }
     }
     std::optional<AdamWSnapshot> optimizer;
+    std::mt19937_64 sampler;
     if (mode == LoadMode::Resume) {
-        optimizer = unpack_optimizer(reader.section(Section::Optimizer), reader.header.warmup);
+        optimizer = unpack_optimizer(reader.section(Section::Optimizer), sampler);
         validate_snapshot(*optimizer, *model, reader.header.info.model_step);
     } else {
         model->eval();
     }
     model->to(device);
-    return {reader.header.info, std::move(model), std::move(optimizer)};
+    return {reader.header.info, std::move(model), std::move(optimizer), sampler};
 }
 
 AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& model) {
     Reader reader(expected.path, model.config());
     reader.require_identity(expected);
     reader.read_section(Section::Weights, nullptr);
-    auto snapshot = unpack_optimizer(reader.section(Section::Optimizer), reader.header.warmup);
+    std::mt19937_64 sampler;
+    auto snapshot = unpack_optimizer(reader.section(Section::Optimizer), sampler);
     validate_snapshot(snapshot, model, expected.model_step);
     return snapshot;
 }

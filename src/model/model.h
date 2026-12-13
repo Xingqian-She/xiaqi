@@ -11,8 +11,8 @@ struct ModelConfig {
     int ffn_width = 2112;
     int encoder_layers = 32;
     int decoder_layers = 4;
-    double board_rope_base = 100;
-    double depth_rope_base = 256;
+    double board_rope_base = 24;
+    double depth_rope_base = 14;
     double layer_scale = 0.1;
 
     /// 各宽度与层数为正，width 可均分为 heads 个头，每头维度至少 8 且为 4 的倍数。

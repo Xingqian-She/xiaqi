@@ -3,8 +3,8 @@
 在[构建镜像和引擎](../../README.md#构建和测试)后，从宿主机的仓库根目录运行。第一行用新名字做 CPU 小实验，已经有采棋数据时直接运行第二行，把 `loop-demo` 换成实验名。
 
 ```sh
-docker compose run --rm -T -e OMP_NUM_THREADS=1 dev python -m xiaqi new loop-demo --config xiaqi/configs/small.toml --mode mixed --steps 3 --show-games 1
-docker compose run --rm -T -p 127.0.0.1:8000:8000 dev python -m xiaqi.viewer loop-demo --host 0.0.0.0
+python launch.py new loop-demo --config xiaqi/configs/small.toml --mode mixed --steps 3 --show-games 1
+python launch.py viewer loop-demo
 ```
 
 打开 [http://127.0.0.1:8000](http://127.0.0.1:8000)。训练期间可在另一个终端启动查看服务。服务没有登录功能，示例只把端口发布到本机。若与实验目录在同一个 Python 环境，也可直接用 `python -m xiaqi.viewer loop-demo`，默认监听本机 8000 端口。使用自定义 `XIAQI_RUNS_DIR` 时，给查看服务传入相同的实验父目录。
@@ -13,7 +13,7 @@ docker compose run --rm -T -p 127.0.0.1:8000:8000 dev python -m xiaqi.viewer loo
 
 - 左侧按轮次、棋局选择，默认打开最新有详情的一轮。每 5 秒检查索引。有新轮次时保留当前对局，可点「查看最新」。刷新或重新打开当前链接能回到同一手。已回收时提示并切到最新轮次。
 - 中间可切换落子前后。方向键、进度条、Home / End 和下方曲线都能跳转。坐标遵从 GTP，A1 在左下角，跳过 I，pass 编号 81。停一手更新执子方，认输回合保留最后的搜索、不增添棋子。
-- 右侧两列对应本手落子前的真实根和**实际选中的动作**。实走可能按温度抽样，访问最多的动作不一定被选中。时间为根搜索完成时刻，界面显示浏览器当地时间。当前权重尚未保存时显示「内存权重」和全局步数。
+- 右侧两列对应本手落子前的真实根和**实际选中的动作**。实走可能按温度抽样，访问最多的动作不一定被选中。时间为根搜索完成时刻，界面显示浏览器当地时间。权重版本区分相同步数的不同模型，路径仅标识采集时的来源，旧完整档可能已被回收。
 - 表格默认统一为本手执子方视角，可以切换黑白。下方两条曲线固定使用黑方视角，方便直接看哪一手开始逆转。实走动作的原始子节点价值在表下另列。
 
 | 字段 | 根节点 | 实走动作 |
@@ -38,11 +38,11 @@ docker compose run --rm -T -p 127.0.0.1:8000:8000 dev python -m xiaqi.viewer loo
 
 ## 数据流与保留
 
-`collect` 和 `mixed` 接受 `--show-games N` 或 [run_experiment](../run.py) 的 `show_games=N`。默认 `min(8, games_per_round - 1)`，首训为 8。显式数量必须是小于完整轮盘数的非负整数。0 关闭抽样，仍记录全轮试算。只采棋的尾轮若盘数小于或等于 N，照常采完并提示跳过抽样。中断或提交未核对成功的轮次不发布。
+`collect` 和 `mixed` 接受 `--show-games N` 或 [run_experiment](../run.py) 的 `show_games=N`。默认 `min(8, games_per_round - 1)`，首训为 8。显式数量必须是小于完整轮盘数的非负整数。0 关闭抽样，仍记录全轮试算。只采棋的尾轮若盘数小于或等于 N，照常采完并提示跳过抽样。混合轮中断时先保存独立诊断片段，补采后按整轮开局序号合并。若片段缺失，跳过不完整的展示和试算，训练只认数据库进度。只采棋中断或提交未核对成功的轮次不发布。
 
 1. Python 在发出请求前用独立随机源按开局序号均匀无放回抽样，避免先完成的短局更容易被选中。C++ 在真实搜索中只为抽中盘保留逐手数据，不重跑模型。只在含抽样盘的根批次附带复制 logits，叶批次照旧。全轮只累计每档首次触发与终局计数。[引擎字段](../../src/engine/协议.md#复盘与认输试算)
 2. [GameDelivery](../collection.py) 用已提交的 `game_id` 关联棋谱与诊断。[RoundPublisher](archive.py) 在轮末核对后交给后台线程，调用独立的 [xiaqi_replay](../../src/engine/replay_main.cpp) 一次复盘抽样局。复用 `replay_game` 和 `format_gtp_vertex`，核对动作、访问数及手数。最多一个后台发布任务，下一轮提交前和退出时排空。复盘失败报告到 stderr，保留前一份索引，采棋和训练继续。复盘程序默认与引擎同目录，可用 `XIAQI_REPLAY` 覆盖。
-3. [Archive](archive.py) 在实验目录写 `viewer/<run_id>-<轮号>.json`，再原子替换 `viewer/index.json`。轮号每次启动从 1 起算，跨重启滚动保留最近 **5 个已发布轮次**。跳过展示的轮次不会挤掉旧棋局。`resignation.jsonl` 逐轮长期追加汇总。棋谱仍由 PostgreSQL 保存，逐手诊断不进入棋谱、经验池、`events.jsonl` 或 TensorBoard。旧棋谱不能补出当时的模型估值。
+3. [Archive](archive.py) 在实验目录写 `viewer/<run_id>-<轮号>.json`，再原子替换 `viewer/index.json`。逻辑轮号由数据库分配，同一轮可跨进程，跨重启滚动保留最近 **5 个已发布轮次**。跳过展示的轮次不会挤掉旧棋局。`resignation.jsonl` 逐轮长期追加汇总。棋谱仍由 PostgreSQL 保存，逐手诊断不进入棋谱、经验池、`events.jsonl` 或 TensorBoard。旧棋谱不能补出当时的模型估值。
 4. [create_app](server.py) 通过 FastAPI 和 Uvicorn 提供只读 JSON 与[本地 SVG 页面](static/index.html)，不持实验写锁，无须重开棋谱库。关网页、停服务、训练结束都不删除数据。服务重启重新读索引。首版只支持本地单写入者，未来集中展示可将版本化快照交给中心发布，保留轮次标识并按轮次、棋局 ID 查阅。
 
 | 只读接口 | 内容 |

@@ -4,7 +4,7 @@ add_library(game_json game_json.cpp)
 target_link_libraries(game_json PUBLIC game_record nlohmann_json::nlohmann_json)
 add_executable(xiaqi_replay replay_main.cpp)
 target_link_libraries(xiaqi_replay PRIVATE game_json game_replay)
-add_library(engine_runtime protocol.cpp session.cpp server.cpp)
+add_library(engine_runtime protocol.cpp settings.cpp session.cpp server.cpp)
 target_link_libraries(engine_runtime PUBLIC training selfplay game_json Threads::Threads)
 add_executable(xiaqi_engine main.cpp)
 target_link_libraries(xiaqi_engine PRIVATE engine_runtime)
@@ -12,20 +12,20 @@ target_link_libraries(xiaqi_engine PRIVATE engine_runtime)
 if(BUILD_TESTING)
     add_executable(engine_test_driver test_driver.cpp)
     target_link_libraries(engine_test_driver PRIVATE engine_runtime)
-    foreach(suite IN ITEMS src.engine.protocol_test xiaqi.experiment_test xiaqi.database.store_test xiaqi.run_test)
-        add_test(NAME step5.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest ${suite})
-        set_tests_properties(step5.${suite} PROPERTIES LABELS step5 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    foreach(suite IN ITEMS launch_test xiaqi.schedule_test src.engine.protocol_test xiaqi.experiment_test xiaqi.database.store_test xiaqi.run_test)
+        add_test(NAME engine.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest ${suite})
+        set_tests_properties(engine.${suite} PROPERTIES LABELS engine WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
             ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>"
             TIMEOUT 240)
     endforeach()
-    add_test(NAME step6.collection COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.collection_test)
+    add_test(NAME collection.collection COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.collection_test)
     foreach(suite IN ITEMS viewer.viewer_test metrics.writer_test)
         add_test(NAME observation.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.${suite})
         set_tests_properties(observation.${suite} PROPERTIES LABELS observation WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
             ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_REPLAY=$<TARGET_FILE:xiaqi_replay>"
             TIMEOUT 180)
     endforeach()
-    set_tests_properties(step6.collection PROPERTIES LABELS step6 WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    set_tests_properties(collection.collection PROPERTIES LABELS collection WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>;XIAQI_REPLAY=$<TARGET_FILE:xiaqi_replay>"
         TIMEOUT 240)
 endif()

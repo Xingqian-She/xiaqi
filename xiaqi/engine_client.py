@@ -8,10 +8,18 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any
 
+from .events import warn
 
 Message = dict[str, Any]
 Trace = Callable[[str, Message], None]
 DEFAULT_ENGINE = Path(__file__).resolve().parents[1] / "build/src/engine/xiaqi_engine"
+
+
+def result(reply: Message) -> Message:
+    """提取成功回执，业务失败保留请求 ID、错误码和具体原因。"""
+    if not reply["ok"]:
+        raise RuntimeError(f"{reply['request_id']} {reply['error']['code']}：{reply['error']['message']}")
+    return reply["result"]
 
 
 class EngineClient:
@@ -26,8 +34,16 @@ class EngineClient:
         self._failure: Exception | None = None
         self._reader = asyncio.create_task(self._read_output())
 
-    async def request(self, command: str, *, on_event: Callable[[Message], None] | None = None,
-                      **arguments: Any) -> Message:
+    def _observe(self, direction: str, message: Message) -> None:
+        try:
+            self._trace(direction, message)
+        except Exception as exc:
+            warn(f"引擎观察回调已停用：{exc}")
+            self._trace = lambda *_: None
+
+    async def request(
+        self, command: str, *, on_event: Callable[[Message], None] | None = None, **arguments: Any
+    ) -> Message:
         """返回本请求的最终回执。在同一事件循环按序同步交付中间事件，断管或协议错误抛异常。"""
         if self._failure:
             raise self._failure
@@ -35,7 +51,7 @@ class EngineClient:
         key = f"r{self._sequence}"
         message = {**arguments, "request_id": key, "command": command}
         line = json.dumps(message, ensure_ascii=False, allow_nan=False).encode("utf-8") + b"\n"
-        self._trace("send", message)
+        self._observe("send", message)
         future = asyncio.get_running_loop().create_future()
         self._pending[key] = future
         if on_event:
@@ -55,7 +71,7 @@ class EngineClient:
         future = self._pending.get(message["request_id"])
         if future is None or future.done():
             raise ValueError(f"意外的引擎请求 ID：{message}")
-        self._trace("receive", message)
+        self._observe("receive", message)
         if "event" in message:
             callback = self._events.get(message["request_id"])
             if callback:
@@ -81,9 +97,11 @@ class EngineClient:
             self._failure = ConnectionError("引擎输出已关闭，请检查 stderr 与启动配置")
         except Exception as exc:
             self._failure = exc
-            if self._process.returncode is None:
-                with suppress(ProcessLookupError):
-                    self._process.terminate()
+            # 协议已不可信。关闭输入使引擎在安全边界看见 EOF，排空管道解除输出背压。
+            self._process.stdin.close()
+            with suppress(Exception):
+                while await self._process.stdout.read(65536):
+                    pass
         finally:
             for future in self._pending.values():
                 if not future.done():
@@ -99,13 +117,19 @@ class EngineClient:
 
 
 @asynccontextmanager
-async def open_engine(root: Path, settings: Message, trace: Trace, *, writer_fd: int | None = None
-                      ) -> AsyncIterator[EngineClient]:
+async def open_engine(
+    root: Path, settings: Message, trace: Trace, *, writer_fd: int | None = None
+) -> AsyncIterator[EngineClient]:
     """在独立会话启动引擎，继承 stderr 与可选的实验写锁。退出上下文时回收管道与进程。"""
     binary = os.environ.get("XIAQI_ENGINE", str(DEFAULT_ENGINE))
     process = await asyncio.create_subprocess_exec(
-        binary, str(root), json.dumps(settings, allow_nan=False), stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE, start_new_session=True, pass_fds=() if writer_fd is None else (writer_fd,),
+        binary,
+        str(root),
+        json.dumps(settings, allow_nan=False),
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        start_new_session=True,
+        pass_fds=() if writer_fd is None else (writer_fd,),
         limit=4 << 20,  # 一盘可选的 Encoder 请求轨迹随完局事件交付。
     )
     client = EngineClient(process, trace)

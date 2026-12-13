@@ -36,7 +36,7 @@ int main(int argc, char** argv) {
     };
     observer.queued = [&](const std::string& name) {
         if (name == "selfplay") ++collections;
-        if (name == "save_and_quit") {
+        if (name == "save_and_quit" || name == "stop_task") {
             std::lock_guard lock(mutex);
             quitting = true;
             changed.notify_one();

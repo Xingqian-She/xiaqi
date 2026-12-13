@@ -7,6 +7,7 @@
 namespace xiaqi::engine {
 
 struct Settings {
+    ModelOrigin origin;
     ModelConfig model;
     AdamWSettings optimizer;
     StepOptions training;
@@ -17,7 +18,7 @@ struct Settings {
     int64_t selfplay_seed = 0;  ///< 只控制新盘的随机流，独立于模型初始化与训练采样。
 };
 
-/// 校验 engine/model/optimizer/training/pool 及可选 selfplay。策略门槛由采棋预算推导。
+/// 校验 engine/model/optimizer/training/pool 及 selfplay，拒绝未知字段。策略门槛由采棋预算推导。
 Settings read_settings(const Json& config);
 /// 复制池状态或完整的训练指标到协议字段。指标中的深度从 ROOT 开始。
 Json pool_fields(ReplayBufferStatus status);

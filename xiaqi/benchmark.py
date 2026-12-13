@@ -4,16 +4,19 @@ import argparse
 import asyncio
 import copy
 import json
-import tomllib
 from contextlib import asynccontextmanager
 from pathlib import Path
 from time import monotonic
 
+import tomllib
+
 from .collection import GameDelivery
 from .database import open_database
 from .engine_client import EngineClient, Message, open_engine
-from .experiment import locked_experiment, read_config, select_checkpoint
-from .run import EventLog, _result, refill_from_database
+from .engine_client import result as _result
+from .events import EventLog
+from .experiment import locked_experiment, read_config
+from .pool import refill_from_database
 
 
 async def probe_roots(engine: EngineClient, prefixes: list[list[int]]) -> Message:
@@ -56,15 +59,18 @@ async def benchmark(name: str, config_file: Path, fill_budget: int = 400) -> Non
     if fill_budget < 1:
         raise ValueError("fill_budget must be positive")
     with locked_experiment(name, new=True) as exp:
-        select_checkpoint(exp.root, new=True)
+        if (exp.root / "config.toml").exists():
+            raise ValueError("请使用新基准实验名")
         cfg = read_config(exp.root, new=True, source=config_file)
         settings = copy.deepcopy(cfg.engine_settings)
+        # 对照实验需要覆盖预算、深度等配置，不可作为正式实验恢复点。
+        for key in cfg.identity:
+            settings["engine"].pop(key)
         settings.pop("benchmark", None)
         settings["selfplay"].update(budget_mode="fixed", fixed_budget=400)
         settings["training"]["min_policy_visits"] = 1
         concurrency = settings["selfplay"]["parallel_games"]
-        with open_database(exp, create=True) as store, (exp.root / "events.jsonl").open("a", encoding="utf8") as stream:
-            log = EventLog(stream)
+        with open_database(exp, create=True) as store, EventLog(exp.root / "events.jsonl") as log:
             async with open_engine(exp.root, settings, log.trace, writer_fd=exp.writer_fd) as engine:
                 source = _result(await engine.request("save"))["path"]
                 _result(await engine.request("save_and_quit"))
@@ -114,7 +120,7 @@ async def benchmark(name: str, config_file: Path, fill_budget: int = 400) -> Non
                 windows = await collect(engine)
                 collect_seconds = monotonic() - start
                 report("timed_games", {"windows": windows, "games": concurrency, "seconds": collect_seconds})
-            required = max(settings["pool"]["min_train_windows"], settings["training"]["batch_size"])
+            required = cfg.required_windows
             if windows < required:
                 # 使用不同的子进程序列起点，补池棋谱不会重新播放已计时的批次。
                 settings["engine"]["seed"] += 1

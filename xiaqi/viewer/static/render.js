@@ -119,7 +119,7 @@ export function renderTurn(round, game, step, position, view) {
   $("raw").textContent = action ?
     `子节点原值 · ${player === "B" ? "白" : "黑"}方 ${number(action.v)} · ${action.terminal ? "棋规终局" : "模型预测"}` : "";
   $("time").textContent = entry ? stamp(entry.time_ms) + "." + String(entry.time_ms%1000).padStart(3,"0") : "—";
-  $("model").textContent = `Step ${round.model_step} · ${round.checkpoint?.split("/").pop() ?? "内存权重"}`;
+  $("model").textContent = `Step ${round.model_step} · ${(round.checkpoint ? "已存档" : "内存权重") + " · " + round.model_version.slice(0,8)}`;
   const reason = {resignation:"认输",two_passes:"双停",move_limit:"手数上限"}[game.end_reason];
   const margin = game.black_margin == null ? "" : ` ${Math.abs(game.black_margin)} 目`;
   $("result").textContent = `${outcome(game)}${margin} · ${reason}${game.exempt?" · 认输豁免":""}`;

@@ -3,11 +3,6 @@
 namespace xiaqi::engine {
 namespace {
 
-template<typename T>
-void option(const Json& object, const char* key, T& value) {
-    if (object.contains(key)) value = field<T>(object, key);
-}
-
 Json loss_fields(LossMean value) { return {{"count", value.count}, {"mean", value.mean}}; }
 
 Json review_fields(const GameReview& review) {
@@ -35,86 +30,6 @@ Json review_fields(const GameReview& review) {
 }
 
 }  // namespace
-
-Settings read_settings(const Json& config) {
-    for (auto name : {"engine", "model", "optimizer", "training", "pool"})
-        if (!config.at(name).is_object()) throw std::invalid_argument(std::string("expected object: ") + name);
-    Settings s;
-    const auto& engine = config.at("engine");
-    s.device = torch::Device(field<std::string>(engine, "device"));
-    s.seed = field<int64_t>(engine, "seed");
-    s.selfplay_seed = s.seed;
-    option(engine, "selfplay_seed", s.selfplay_seed);
-    const auto& m = config.at("model");
-    option(m, "width", s.model.width);
-    option(m, "heads", s.model.heads);
-    option(m, "ffn_width", s.model.ffn_width);
-    option(m, "encoder_layers", s.model.encoder_layers);
-    option(m, "decoder_layers", s.model.decoder_layers);
-    option(m, "board_rope_base", s.model.board_rope_base);
-    option(m, "depth_rope_base", s.model.depth_rope_base);
-    option(m, "layer_scale", s.model.layer_scale);
-    const auto& a = config.at("optimizer");
-    option(a, "lr", s.optimizer.lr);
-    option(a, "warmup_steps", s.optimizer.warmup_steps);
-    option(a, "beta1", s.optimizer.beta1);
-    option(a, "beta2", s.optimizer.beta2);
-    option(a, "eps", s.optimizer.eps);
-    option(a, "weight_decay", s.optimizer.weight_decay);
-    option(a, "amsgrad", s.optimizer.amsgrad);
-    const auto& t = config.at("training");
-    s.training.batch_size = field<int64_t>(t, "batch_size");
-    s.training.mini_batch_size = field<int64_t>(t, "mini_batch_size");
-    s.training.unroll = field<int>(t, "unroll");
-    if (config.contains("selfplay")) {
-        const auto& p = config.at("selfplay");
-        if (!p.is_object()) throw std::invalid_argument("expected selfplay object");
-        auto& search = s.selfplay.search;
-        auto mode = p.value("budget_mode",std::string("fixed"));
-        if (mode == "mixed") search.budget_mode = SearchBudgetMode::Mixed;
-        else if (mode != "fixed") throw std::invalid_argument("unknown budget_mode: "+mode);
-        option(p,"max_depth",search.max_depth);
-        option(p,"segment_length",search.segment_length);
-        option(p,"root_noise_fraction",search.noise_fraction);
-        option(p,"root_noise_concentration",search.noise_concentration);
-        option(p,"temperature",search.temperature);
-        option(p,"fixed_budget",search.fixed_budget);
-        option(p,"fast_budget",search.fast_budget);
-        option(p,"slow_budget",search.slow_budget);
-        option(p,"slow_probability",search.slow_probability);
-        option(p,"parallel_games",s.selfplay.parallel_games);
-        option(p,"inference_batch_size",s.selfplay.inference_batch_size);
-        option(p,"profile_search",s.selfplay.profile);
-        auto& cache = s.selfplay.encoder_cache;
-        option(p,"encoder_cache_bytes",cache.bytes);
-        option(p,"forward_reserve_bytes",cache.forward_reserve_bytes);
-        option(p,"cache_across_moves",cache.across_moves);
-        option(p,"cache_lru",cache.lru);
-        option(p,"trace_encoder",cache.trace);
-        auto& resign = s.selfplay.resignation;
-        option(p,"resign_enabled",resign.enabled);
-        option(p,"resign_threshold",resign.threshold);
-        option(p,"resign_turns",resign.turns);
-        option(p,"resign_disable_probability",resign.disable_probability);
-        option(p,"use_kv_cache",s.selfplay.use_kv_cache);
-        option(p,"max_moves",s.selfplay.rules.max_moves);
-        option(p,"komi",s.selfplay.rules.komi);
-        s.selfplay.validate();
-        s.training.min_policy_visits = search.policy_visit_threshold();
-        if (t.contains("min_policy_visits") && field<int64_t>(t,"min_policy_visits") != s.training.min_policy_visits)
-            throw std::invalid_argument("min_policy_visits conflicts with selfplay budget_mode");
-    } else s.training.min_policy_visits = field<int64_t>(t, "min_policy_visits");
-    s.pool = {field<int64_t>(config.at("pool"), "target_windows"),
-              field<int64_t>(config.at("pool"), "min_train_windows")};
-    s.model.validate();
-    s.optimizer.validate();
-    ReplayBuffer{s.pool};
-    if (s.training.batch_size < 1 || s.training.mini_batch_size < 1 ||
-        s.training.batch_size % s.training.mini_batch_size || s.training.unroll < 0 ||
-        s.training.min_policy_visits < 1)
-        throw std::invalid_argument("invalid training batch_size, mini_batch_size, unroll or min_policy_visits");
-    return s;
-}
 
 Json pool_fields(ReplayBufferStatus s) {
     return {{"game_count", s.game_count}, {"window_count", s.window_count}, {"ready", s.ready}};

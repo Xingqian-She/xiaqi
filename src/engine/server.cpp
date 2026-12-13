@@ -66,7 +66,7 @@ private:
             {
                 std::lock_guard lock(mutex_);
                 bool control = name == "status" || name == "save" || name == "save_and_quit" ||
-                               name == "list_games" || name == "watch";
+                               name == "list_games" || name == "stop_task";
                 if (quitting_ || (active_ && !control)) {
                     send(id, failure("busy", "an engine task is active"));
                     return;
@@ -124,6 +124,7 @@ struct Job {
     Json id;
     std::string name;
     int64_t requested = 0, completed = 0;
+    TrainingProgress progress;
 };
 
 Json engine_error(const std::exception& e, const Session& session) {
@@ -156,14 +157,18 @@ int serve(Session& session, const ServerObserver& observer) {
             try {
                 if (job->name == "train") {
                     if (observer.before_update) observer.before_update(session.step() + 1, session.model());
-                    auto event = metric_fields(session.update());
+                    auto event = metric_fields(session.update(job->progress));
+                    event["model_version"] = session.version();
                     ++job->completed;
                     event["event"] = "train_metrics";
                     channel.send(job->id,std::move(event));
                 } else {
                     if (observer.before_inference) observer.before_inference(job->completed);
                     session.advance_selfplay([&](const FinishedGame& game) {
-                        channel.send(job->id,finished_fields(game));
+                        auto event = finished_fields(game);
+                        event["opening_index"] = session.opening(game.local_id);
+                        event["model_version"] = session.version();
+                        channel.send(job->id,std::move(event));
                         ++job->completed;
                     });
                 }
@@ -180,6 +185,13 @@ int serve(Session& session, const ServerObserver& observer) {
                 job = Job{id,name};
                 job->requested = field<int64_t>(request, "steps");
                 if (job->requested < 1) throw std::invalid_argument("steps must be positive");
+                if (request.contains("progress")) {
+                    const auto& p = request.at("progress");
+                    job->progress = {field<int64_t>(p,"game_id"),field<int64_t>(p,"round_id"),field<int64_t>(p,"remaining")};
+                    auto [id, round, left] = job->progress;
+                    if (job->requested != 1 || id < 0 || round < 0 || left < 0 || (round > 0) != (left > 0))
+                        throw std::invalid_argument("invalid training progress");
+                }
                 if (!session.can_train()) finish({{"ok", true}}, true);
                 continue;
             }
@@ -190,8 +202,12 @@ int serve(Session& session, const ServerObserver& observer) {
                 job->requested = games;
                 continue;
             }
-            if (name == "save_and_quit" && job)
-                finish(failure("interrupted", "任务因退出请求提前结束"));
+            if ((name == "save_and_quit" || name == "stop_task") && job)
+                finish(failure("interrupted", "任务在安全边界提前结束"));
+            if (name == "stop_task") {
+                channel.send(id, {{"ok",true},{"result",{{"model_step",session.step()}}}});
+                continue;
+            }
             auto result = session.command(name, request, job ? Json(job->name) : Json(nullptr));
             channel.send(id, {{"ok", true}, {"result", std::move(result)}});
             if (name == "save_and_quit") return 0;
@@ -212,6 +228,7 @@ int engine_main(int argc, char** argv, const ServerObserver& observer) {
     try {
         if (argc != 3) throw std::invalid_argument("usage: xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON");
         auto settings = read_settings(Json::parse(argv[2]));
+        if (std::string_view(argv[1]) == "--check") return 0;
         at::manual_seed(settings.seed);
         Session session(argv[1], settings);
         return serve(session, observer);
