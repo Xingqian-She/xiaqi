@@ -132,7 +132,8 @@ async def _run_engine(
         log.write("initial", initial)
     writer = TrainingWriter(root, selected.model_step if selected else None)
     publisher = RoundPublisher(root, log.run_id, config.engine_settings["selfplay"])
-    tasks = Tasks(saves, budget, summary, log, writer, publisher)
+    tasks = Tasks(saves, budget, summary, log, writer, publisher,
+                  store.dumper() if config.archive_on_checkpoint else None)
     failure = None
     try:
         if not selected:
@@ -143,6 +144,10 @@ async def _run_engine(
             budget.request_stop("仅初始化")
         elif not budget.finished():
             await _schedule(tasks, store, show)
+        if config.archive_on_checkpoint:
+            if tasks.dirty:
+                await tasks.save()
+            await tasks.export()
     except Exception as exc:
         failure = exc
         raise
@@ -163,6 +168,7 @@ async def _run_engine(
             await publisher.drain()
             await asyncio.to_thread(writer.close)
             summary.observations = f"TensorBoard {writer.status}，复盘 {publisher.status}"
+    await tasks.backup()
 
 
 async def run_experiment(
@@ -203,7 +209,9 @@ async def run_experiment(
         budget = Budget(limits, config.checkpoint_interval_seconds, started)
         loop = asyncio.get_running_loop()
         prior = signal.getsignal(signal.SIGINT)
+        prior_term = signal.getsignal(signal.SIGTERM)
         loop.add_signal_handler(signal.SIGINT, budget.request_stop, "前台 Ctrl+C")
+        loop.add_signal_handler(signal.SIGTERM, budget.request_stop, "收到 SIGTERM")
         timer = None
         if duration is not None:
             timer = loop.call_later(max(0, budget.deadline - monotonic()), budget.request_stop, "达到运行时长")
@@ -248,4 +256,6 @@ async def run_experiment(
                 timer.cancel()
             loop.remove_signal_handler(signal.SIGINT)
             signal.signal(signal.SIGINT, prior)
+            loop.remove_signal_handler(signal.SIGTERM)
+            signal.signal(signal.SIGTERM, prior_term)
             print(summary.report(reason, monotonic() - started), flush=True)

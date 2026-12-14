@@ -23,6 +23,8 @@ while (task.completed() < 3) {
 
 ## Encoder 缓存与认输
 
+自动认输请求的 `resign_allowed` 使用本次开局序号，预抽名单覆盖随机豁免概率，未入选盘强制完局。指定名单不推进根噪声随机流。实际认输与试算仍共用同一份连续计数实现。[自动策略](../../xiaqi/README.md#自动认输) · [名单测试](selfplay_test.cpp)
+
 若要同时评估认输阈值，可设置 `options.trial_resign = true`，完局后用 `task.trial_report()` 查询全部自然完局及随机豁免子集。真实认输与试算共用 `ResignStreak`，各自维护黑白计数。例中共有 3 盘，设 `options.review_games = {0,2}` 时，第 1 和第 3 盘的 `FinishedGame::review` 附带逐手搜索快照。两项均在构造任务前设置。[试算契约](resignation.h) · [计数实现](resignation.cpp) · [先验、原始 logit 和试算用例](selfplay_test.cpp) · [事件字段](../engine/协议.md#复盘与认输试算)
 
 `EncoderCache` 是一次固定权重任务内的按盘缓存。只保留独立的 FP32 `H₀` 行，以完整输入字节判等。每手保护真实根，分额不足一项时直接推理。换局清空，训练或重新加载权重后新建任务。CUDA 在模型与分支 KV 已驻留后，再从空闲显存扣除 `forward_reserve_bytes`（默认 1 GiB）和 2 GiB 运行余量，取剩余空间与 `encoder_cache_bytes` 的较小值，按并发盘数均分。该配置为非负字节数，缺省 256 MiB，0 关闭。按需存储，不预分配整笔预算。

@@ -16,7 +16,8 @@ public:
     TrainMetrics update(TrainingProgress progress);
     /// 空闲时创建本次采集上下文，自动暂存设备优化器。advance 一次推进每槽至多一个请求，可含多个物理批。
     /// collection_id 为已提交的采集序号，partial_round 表示补采。
-    /// 可选 review_games 为本次请求的开局序号数组，trial_resign 控制独立试算，参数无效抛异常。
+    /// 可选 review_games 为本次请求的开局序号数组，trial_resign 控制独立试算。
+    /// 自动模式同时提供 resign_threshold（试算档位或 null 关闭）及请求内 resign_allowed。非法参数抛异常。
     void begin_selfplay(int games, const Json& request = Json::object());
     void advance_selfplay(const OnFinishedGame& on_game);
     /// 先析构所有棋局和缓存，再返回本次实际工作量与适用的 CUDA 显存统计。

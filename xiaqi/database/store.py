@@ -1,9 +1,10 @@
 """在一个实验的独占写锁内管理 PostgreSQL 实例和棋谱事务。"""
 
 import json
+import random
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,8 +13,10 @@ from typing import Literal, TypedDict
 import psycopg
 from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from ..experiment import LockedExperiment
+from ..resignation import WINDOW, Decision, decide, merge_trials
 
 
 class Game(TypedDict):
@@ -75,6 +78,65 @@ class GameStore:
             raise ValueError("棋谱连接须开启 autocommit，逐盘开始独立事务")
         self._connection = connection
         self._dsn = connection.info.dsn
+        self._has_policy = connection.execute("SELECT to_regclass('resign_rounds') IS NOT NULL AS ok").fetchone()["ok"]
+
+    def dumper(self) -> Callable[[Path], None]:
+        """在交给提交工作者前取得导出函数。库关闭前可从其他线程调用，pg_dump 自建只读连接。"""
+        dsn = self._dsn
+
+        def dump(destination: Path) -> None:
+            subprocess.run(["pg_dump", "-Fc", "--no-owner", "--no-acl", "-f", str(destination),
+                            "--dbname", dsn], check=True, timeout=1200)
+            subprocess.run(["pg_restore", "--file=/dev/null", str(destination)], check=True, timeout=1200)
+
+        return dump
+
+    def resignation(self, turn: Round, *, auto: bool) -> Decision | None:
+        """开局前持久化决策。补采只读已提交名单，旧的未完成轮次按原固定规则走完。"""
+        if not self._has_policy:
+            if not auto:
+                return None
+            # v3 库按需增加独立表，不改旧棋谱、快照或实验身份。
+            self._connection.execute(
+                "CREATE TABLE resign_rounds (round_id bigint PRIMARY KEY REFERENCES rounds, "
+                "decision jsonb NOT NULL, reported integer NOT NULL DEFAULT 0, report jsonb)"
+            )
+            self._has_policy = True
+        prior = self._connection.execute(
+            "SELECT decision FROM resign_rounds WHERE round_id=%s", (turn.id,)
+        ).fetchone()
+        if prior:
+            return Decision(**prior["decision"])
+        if not auto or len(turn.missing) < turn.target:
+            return None
+        history = self._connection.execute(
+            "SELECT report FROM resign_rounds JOIN rounds USING (round_id) "
+            "WHERE reported=target AND target=%s AND report IS NOT NULL AND round_id<%s "
+            "AND model_step<=%s ORDER BY round_id DESC LIMIT %s",
+            (turn.target, turn.id, turn.step, WINDOW + 1),
+        )
+        decision = decide([row["report"] for row in history], turn.target, random.SystemRandom())
+        self._connection.execute("INSERT INTO resign_rounds(round_id,decision) VALUES(%s,%s)",
+                                 (turn.id, Jsonb(decision.fields())))
+        return decision
+
+    def record_trials(self, turn: Round, decision: Decision, report: dict, games: list[DeliveredGame]) -> None:
+        """提交核对成功后串行合并一次请求。旧片段缺失时整轮不再参与校准，不能重复累计。"""
+        previous = self._connection.execute(
+            "SELECT reported,report FROM resign_rounds WHERE round_id=%s", (turn.id,)
+        ).fetchone()
+        if previous["reported"] != turn.target - len(turn.missing):
+            return
+        allowed = set(decision.allowed)
+        resigned = [g for g in games if g["end_reason"] == "resignation"]
+        if any(g["opening"] not in allowed for g in resigned):
+            raise RuntimeError("发生名单外认输")
+        decision.validate(report, len(games), sum(g["opening"] in allowed for g in games), len(resigned))
+        merged = merge_trials(previous["report"], report)
+        self._connection.execute(
+            "UPDATE resign_rounds SET reported=reported+%s, report=%s WHERE round_id=%s",
+            (len(games), Jsonb(merged), turn.id),
+        )
 
     def find_round(self, version: str) -> Round | None:
         """查询当前权重最后一个未跳过的混合轮。旧权重采集记录不抵扣本轮。"""
@@ -192,12 +254,18 @@ class GameStore:
 
 
 @contextmanager
-def open_database(experiment: LockedExperiment, *, create: bool = False) -> Iterator[GameStore]:
+def open_database(experiment: LockedExperiment, *, create: bool = False,
+                  restore: Path | None = None) -> Iterator[GameStore]:
     """在实验写锁内启停 postgresql/，返回在本上下文有效的棋谱接口。
 
-    create 只允许在空位置初始化；已存在的库核对 games 字段后打开。续训遇缺库或坏库抛错。
+    create 只允许在空位置初始化。restore 仅向全新目录单事务恢复可信 pg_dump，
+    与 create 互斥。续训遇缺库、坏库或身份不符抛错。
     """
     data = experiment.root / "postgresql"
+    if restore is not None:
+        if create or data.exists() or not restore.is_file():
+            raise ValueError("恢复需要有效的备份和全新的数据库目录")
+        create = True
     if data.is_symlink():
         raise ValueError(f"数据库目录须属于本实验：{data}")
     if not (data / "PG_VERSION").is_file() and not create:
@@ -225,7 +293,10 @@ def open_database(experiment: LockedExperiment, *, create: bool = False) -> Iter
                     else {"experiment_id": "-", "config_hash": "-"}
                 )
                 try:
-                    if (
+                    if restore is not None:
+                        subprocess.run(["pg_restore", "--single-transaction", "--no-owner", "--no-acl",
+                                        "--dbname", conn.info.dsn, str(restore)], check=True, timeout=1200)
+                    elif (
                         create
                         and conn.execute(
                             "SELECT NOT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') AS empty"

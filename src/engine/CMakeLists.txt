@@ -12,7 +12,8 @@ target_link_libraries(xiaqi_engine PRIVATE engine_runtime)
 if(BUILD_TESTING)
     add_executable(engine_test_driver test_driver.cpp)
     target_link_libraries(engine_test_driver PRIVATE engine_runtime)
-    foreach(suite IN ITEMS launch_test xiaqi.schedule_test src.engine.protocol_test xiaqi.experiment_test xiaqi.database.store_test xiaqi.run_test)
+    foreach(suite IN ITEMS launch_test xiaqi.schedule_test src.engine.protocol_test xiaqi.experiment_test xiaqi.database.store_test xiaqi.run_test
+                           xiaqi.resignation_test xiaqi.backup.backup_test xiaqi.cloud.cloud_test)
         add_test(NAME engine.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest ${suite})
         set_tests_properties(engine.${suite} PROPERTIES LABELS engine WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
             ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>"

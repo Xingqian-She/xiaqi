@@ -50,7 +50,7 @@ public:
 
     void finished(const std::string& name) {
         std::lock_guard lock(mutex_);
-        if (name == "train" || name == "selfplay") active_ = false;
+        if (name == "train" || name == "selfplay") active_.clear();
         if (name == "save_and_quit") quitting_ = false;
     }
 private:
@@ -66,13 +66,14 @@ private:
             {
                 std::lock_guard lock(mutex_);
                 bool control = name == "status" || name == "save" || name == "save_and_quit" ||
-                               name == "list_games" || name == "stop_task";
-                if (quitting_ || (active_ && !control)) {
+                               name == "list_games" || name == "stop_task" ||
+                               (name == "export_weights" && active_ == "selfplay");
+                if (quitting_ || (!active_.empty() && !control)) {
                     send(id, failure("busy", "an engine task is active"));
                     return;
                 }
                 queue_.push_back(std::move(request));
-                if (name == "train" || name == "selfplay") active_ = true;
+                if (name == "train" || name == "selfplay") active_ = name;
                 if (name == "save_and_quit") quitting_ = true;
             }
             if (observer_.queued) observer_.queued(name);
@@ -115,7 +116,8 @@ private:
     std::condition_variable changed_;
     std::deque<Json> queue_;
     std::unordered_set<std::string> ids_;
-    bool active_ = false, quitting_ = false, closed_ = false;
+    std::string active_;
+    bool quitting_ = false, closed_ = false;
     int stop_fd_;
     std::thread reader_;
 };

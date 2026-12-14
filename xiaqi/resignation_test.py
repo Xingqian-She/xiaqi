@@ -1,0 +1,116 @@
+"""自动认输统计门槛、名单及已提交逻辑轮跨进程测试。"""
+
+import math
+import random
+import unittest
+from pathlib import Path
+
+from .database import open_database
+from .database.store_test import TWO_PASSES
+from .experiment import locked_experiment, parse_config
+from .resignation import Decision, THRESHOLDS, decide, merge_trials, safe_error_rate
+from .run_test import ExperimentCase
+
+
+def report(active=None, *, wins=0, draws=0, future=5, n=100, games=160):
+    def group(size):
+        return dict(games=size, rows=[
+            dict(threshold=t, wins=wins if size and i == 0 else 0, draws=draws if size and i == 0 else 0,
+                 losses=n - wins - draws if size and i == 0 else 0, turn_sum=n * 10 if size and i == 0 else 0,
+                 saved_moves=n * (1+future) if size and i == 0 else 0)
+            for i, t in enumerate(THRESHOLDS)
+        ])
+    return dict(enabled=active is not None, threshold=active or -.95, turns=3,
+                natural=group(games), exempt=group(games - games//5 if active else 0))
+
+
+class ResignationTest(unittest.TestCase):
+    def test_config_defaults_do_not_change_identity(self):
+        base = Path("xiaqi/configs/first_train.toml").read_bytes()
+        before = parse_config(base, "test")
+        self.assertFalse(before.archive_on_checkpoint)
+        self.assertEqual(before.resign_policy, "fixed")
+        updated = base.replace(b"7200", b"86400").replace(b"archive_interval_steps = 100",
+                                                          b"archive_interval_steps = 0")
+        cfg = parse_config(updated + b'\nresign_policy="auto_v1"\narchive_on_checkpoint=true', "test")
+        self.assertEqual(cfg.identity, before.identity)
+        for invalid in (b'resign_policy="auto"', b'archive_on_checkpoint=1', b'archive_on_checkpont=true'):
+            with self.assertRaises(ValueError):
+                parse_config(base + b"\n" + invalid, "test")
+
+    def test_exact_limits_vs_integer_tail(self):
+        for n in (0, 1, 216, 217, 550, 1024, 2560):
+            for e in range(min(50, n + 1)):
+                numerator = sum(math.comb(n, k) * 49 ** (n-k) for k in range(e + 1))
+                self.assertEqual(safe_error_rate(e, n), numerator * 80 <= 50 ** n, (e,n))
+
+    def test_evidence_gain_hysteresis_and_reenable(self):
+        def choose(reports):
+            return decide(reports, 160, random.Random(42))
+        self.assertIsNone(choose([]).threshold)
+        self.assertIsNone(choose([report()] * 4).threshold)
+        self.assertIsNone(choose([report(n=43)] * 5).threshold)
+        self.assertIsNone(choose([report(future=4)] * 16).threshold)
+        enabled = choose([report()] * 5)
+        self.assertEqual(enabled.threshold, -.9)
+        self.assertEqual(len(set(enabled.allowed)), 32)
+        self.assertFalse(choose([report(-.9, draws=4)] * 16).allowed)
+        self.assertEqual(choose([report()] * 17 + [report(wins=60)]).threshold, -.9)
+
+        # 自然完局在启用后有选择偏差。即使自然组完美，豁免组有过量误判仍须收紧。
+        bad = report(-.9)
+        bad["exempt"] = report(-.9, wins=10)["exempt"]
+        for group in (bad["natural"], bad["exempt"]):
+            group["rows"][1].update(losses=80, turn_sum=900, saved_moves=480)
+        self.assertEqual(choose([bad] * 4).threshold, -.95)
+        bad["exempt"]["rows"][1]["saved_moves"] = 400
+        self.assertIsNone(choose([bad] * 4).threshold)
+        safe = report(-.95, future=8)
+        self.assertEqual(choose([safe] * 4).threshold, None)
+        self.assertEqual(choose([safe] * 5).threshold, -.9)
+        self.assertEqual(choose([report()] * 17 + [bad]).threshold, -.9)
+
+    def test_missing_maps_to_request_indices(self):
+        d = Decision(-.99, [1, 5], [], 6)
+        self.assertEqual(d.request([0, 2, 3, 5, 6], 10)["resign_allowed"], [3])
+        with self.assertRaises(ValueError):
+            d.request([1], 9)
+        with self.assertRaises(ValueError):
+            merge_trials(report(-.9), report(-.95))
+
+
+class RoundTest(ExperimentCase):
+    def test_partial_allowlist_survives_reopen_and_missing_report_is_excluded(self):
+        self.create()
+        version = self.snapshot.model_version
+        with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
+            # 独立的历史统计夹具。每个决定先登记，再记录一次按当轮核对的汇总。
+            for _ in range(5):
+                turn = store.new_round(version, 0, 160, [], True)
+                d = store.resignation(turn, auto=True)
+                self.assertIsNone(d.threshold)
+                serial = store.reserve(turn.id)
+                games = [dict(TWO_PASSES, model_step=0, opening=i, round_id=turn.id, collection_id=serial)
+                         for i in range(160)]
+                for game in games:
+                    store.append_game(game)
+                store.record_trials(turn, d, report(), games)
+            turn = store.new_round(version, 0, 160, [], True)
+            d = store.resignation(turn, auto=True)
+            self.assertEqual(d.threshold, -.9)
+            serial = store.reserve(turn.id)
+            for i in range(62):
+                store.append_game(dict(TWO_PASSES, model_step=0, opening=i, round_id=turn.id, collection_id=serial))
+            # 模拟提交过 62 盘后没有试算回执而退出。
+        with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
+            resumed = store.find_round(version)
+            self.assertEqual(len(resumed.missing), 98)
+            self.assertEqual(d, store.resignation(resumed, auto=True))
+            allowed = d.request(resumed.missing, 160)["resign_allowed"]
+            self.assertEqual([i+62 for i in allowed], [i for i in d.allowed if i >= 62])
+        output = self.run_cli("resume", "go", "--mode", "mixed", "--steps", "1")
+        self.assertIn("已提交 98", output)
+        self.assertEqual(self.snapshot.remaining, 1)
+        with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
+            other = store.new_round(version, 0, 160, [], True)
+            self.assertEqual(store.resignation(other, auto=True).rounds, 5)

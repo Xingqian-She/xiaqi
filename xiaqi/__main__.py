@@ -13,7 +13,11 @@ def main() -> int:
     args = vars(parser().parse_args())
     command = args.pop("command")
     try:
-        if command in ("new", "resume"):
+        if command in ("pack", "restore"):
+            from .backup.transfer import pack, restore
+
+            asyncio.run((pack if command == "pack" else restore)(**args))
+        elif command in ("new", "resume"):
             source = args.pop("config", None)
             asyncio.run(run_experiment(**args, new=command == "new", config_file=source))
         else:

@@ -8,9 +8,10 @@ void ResignOptions::validate() const {
         throw std::invalid_argument("invalid resignation options");
 }
 
-Resignation::Resignation(ResignOptions options, std::mt19937_64& rng) : options_(options) {
+Resignation::Resignation(ResignOptions options, std::mt19937_64& rng, std::optional<bool> eligible)
+    : options_(options) {
     options.validate();
-    active_ = options.enabled && !std::bernoulli_distribution(options.disable_probability)(rng);
+    active_ = options.enabled && (eligible ? *eligible : !std::bernoulli_distribution(options.disable_probability)(rng));
 }
 
 bool ResignStreak::observe(Player player, double value, double threshold, int turns) {

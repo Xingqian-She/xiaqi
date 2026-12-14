@@ -25,6 +25,7 @@ class GameDelivery:
         self.step = step
         self.log = log
         self.started = monotonic()
+        self.seconds = 0.
         self.received = 0
         self.ids: set[str] = set()
         self.committed: list[Message] = []
@@ -98,6 +99,7 @@ class GameDelivery:
         """核对实际完局与已交付事件；即使引擎成功退出，提交失败或待核实也会抛 RuntimeError。"""
         result = reply.get("result", {})
         elapsed = monotonic() - self.started
+        self.seconds = elapsed
         self.log(
             "collection",
             {

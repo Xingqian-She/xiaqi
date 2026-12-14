@@ -18,6 +18,10 @@ with locked_experiment("demo") as experiment, open_database(experiment) as store
 
 ## 实验、逻辑轮与请求
 
+开启自动认输时 [GameStore.resignation](store.py) 按需创建 v3 附表 `resign_rounds`，以轮号关联不可重抽的决策、已核对盘数和合并试算。每次请求排空并核对后调用 `record_trials`。恢复时如已提交棋谱多于已核对统计，跳过这一轮校准，已提交棋谱仍可训练。[名单与恢复测试](../resignation_test.py)
+
+调用 `GameStore.dumper()` 取得仅在本次开库期间可用的导出函数，另用独立连接执行 pg_dump。恢复由 `open_database(..., restore=path)` 在新目录执行。参见[打包与恢复](../backup/README.md)。
+
 `experiment` 单行绑定格式 3、实验 ID 与配置摘要。普通训练和基准使用独立目录。`new_round` 保存整轮权重身份、全局步、目标盘数和抽样名单。`reserve` 在请求发送前独立提交 `collection_id`，即使没有完局也不再使用。采集交付时按 `(round_id, opening)` 唯一入库，`resolve` 在新连接上按业务键核对完整棋谱。连接失败不会自动重发。
 
 `find_round` 只返回当前权重未跳过的混合轮，按已入库的开局序号计算缺口。`skip` 标记起点不足的完整轮。`latest_game_id` 提供训练所见水位，`validate_progress` 核对水位行、待续轮及未来步的棋谱数量。恢复按最新已提交 ID 回填，数据库中比模型更新的棋谱会保留。调度器持有连接，采集期间交给一个提交工作者串行使用，提交队列排空后才恢复其他查询。[中断和提交不明测试](../collection_test.py) · [回填接口](../pool.py) · [数据库与文件错配](../run_test.py)

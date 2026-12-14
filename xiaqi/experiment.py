@@ -72,6 +72,8 @@ class RunConfig:
     mode: str
     games_per_round: int
     train_steps_per_round: int
+    resign_policy: str = "fixed"
+    archive_on_checkpoint: bool = False
 
     @property
     def required_windows(self) -> int:
@@ -123,8 +125,19 @@ def parse_config(data: bytes, experiment_id: str) -> RunConfig:
     if {"experiment_id", "config_hash"} & document["engine"].keys():
         raise ValueError("实验身份由程序管理")
     positive = ("steps", "checkpoint_interval_seconds", "page_size", "games_per_round", "train_steps_per_round")
-    if not isinstance(run, dict) or set(run) != {*positive, "mode", "archive_interval_steps"}:
+    if isinstance(run, dict):
+        run.setdefault("resign_policy", "fixed")
+        run.setdefault("archive_on_checkpoint", False)
+    if not isinstance(run, dict) or set(run) != {
+        *positive, "mode", "archive_interval_steps", "resign_policy", "archive_on_checkpoint"
+    }:
         raise ValueError(f"run 字段不完整或含未知项：{run}")
+    if run["resign_policy"] not in ("fixed", "auto_v1"):
+        raise ValueError("resign_policy 须为 fixed 或 auto_v1")
+    if run["resign_policy"] == "auto_v1" and document["selfplay"].get("resign_turns", 3) != 3:
+        raise ValueError("auto_v1 需要 resign_turns=3")
+    if type(run["archive_on_checkpoint"]) is not bool:
+        raise ValueError("archive_on_checkpoint 须为布尔值")
     if any(type(run[k]) is not int or run[k] <= 0 for k in positive):
         raise ValueError(f"{positive} 须为正整数")
     if type(run["archive_interval_steps"]) is not int or run["archive_interval_steps"] < 0:

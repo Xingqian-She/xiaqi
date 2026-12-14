@@ -303,6 +303,36 @@ TEST_CASE("review keeps the unmodified root logit and distinguishes terminal val
     CHECK(task.trial_report()->exempt.games == 2);
 }
 
+TEST_CASE("round eligibility replaces the exemption draw and applies across reused slots") {
+    ResignOptions rule{.enabled=true,.threshold=1,.turns=1,.disable_probability=1};
+    std::mt19937_64 seeds(42);
+    auto before = seeds;
+    CHECK(Resignation(rule, seeds, true).observe(Player::Black,-1));
+    CHECK(Resignation(rule, seeds, false).exempt());
+    CHECK(seeds == before);
+
+    c10::InferenceMode guard;
+    MuZeroModel model(test_model::small());
+    model.eval();
+    SelfPlayOptions options;
+    options.search.fixed_budget = 1;
+    options.rules.max_moves = 2;
+    options.parallel_games = 2;
+    options.resignation = rule;
+    options.trial_resign = true;
+    options.resign_allowed = std::vector<int>{3, 0};
+    SelfPlay task(model,options,10,0,10,seeds);
+    while (task.completed() < 10) {
+        task.advance([](FinishedGame game) {
+            CHECK((game.record.end_reason == EndReason::Resignation) ==
+                  (game.local_id == 10 || game.local_id == 13));
+        });
+    }
+    REQUIRE(task.trial_report());
+    CHECK(task.trial_report()->exempt.games == 8);
+    CHECK(task.trial_report()->natural.games == 8);
+}
+
 TEST_CASE("shadow resignations count the first crossing only and exclude actual resignations") {
     ResignTrials trials;
     trials.observe(Player::Black,-1,1,2);

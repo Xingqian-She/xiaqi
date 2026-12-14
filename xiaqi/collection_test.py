@@ -301,8 +301,11 @@ class CollectionTest(ExperimentCase):
                 self.assertEqual((await read())["error"]["code"], "busy")
                 send("state", "status")
                 send("list", "list_games")
+                send("archive", "export_weights", reuse=True)
                 send("q", "save_and_quit")
-                state, games, stopped, quit_reply = [await read() for _ in range(4)]
+                state, games, archive, stopped, quit_reply = [await read() for _ in range(5)]
+                self.assertTrue(_result(archive)["weights_only"])
+                self.assertEqual(_result(archive)["model_version"], _result(state)["model_version"])
                 self.assertEqual((_result(state)["task"], _result(state)["pool_allocated"]), ("selfplay", False))
                 self.assertEqual(_result(games)["local_game_ids"], ["g1", "g2"])
                 self.assertEqual((stopped["error"]["code"], stopped["result"]["completed_games"]), ("interrupted", 0))

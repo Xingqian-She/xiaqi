@@ -45,9 +45,9 @@ RootEvaluator model_root_evaluator(MuZeroModel& model) {
     };
 }
 
-SelfPlay::Game::Game(GoEnv start, uint64_t id, uint64_t seed, ResignOptions resign)
+SelfPlay::Game::Game(GoEnv start, uint64_t id, uint64_t seed, ResignOptions resign, std::optional<bool> eligible)
     : env(std::move(start)), id(id), budget_rng(seed), move_rng(seed ^ 0xb1243ef7ULL),
-      noise_seeds(seed ^ 0xc45aa618ULL), resignation(resign,noise_seeds) {}
+      noise_seeds(seed ^ 0xc45aa618ULL), resignation(resign,noise_seeds,eligible) {}
 
 void SelfPlayOptions::validate() const {
     search.validate();
@@ -66,6 +66,12 @@ SelfPlay::SelfPlay(MuZeroModel& model, SelfPlayOptions options, int games, int64
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
       backup_depths_(SearchLimits{options.search.maximum_budget(),options.search.max_depth}.depth_bins()) {
     options_.validate();
+    if (auto& allowed = options_.resign_allowed) {
+        std::ranges::sort(*allowed);
+        if ((!allowed->empty() && (allowed->front() < 0 || allowed->back() >= games)) ||
+            std::ranges::adjacent_find(*allowed) != allowed->end())
+            throw std::invalid_argument("invalid resignation game indices");
+    }
     auto& indices = options_.review_games;
     std::ranges::sort(indices);
     if (indices.size() > size_t(games) || (!options_.partial_round && indices.size() == size_t(games)) || (!indices.empty() && (indices.front()<0 || indices.back()>=games))
@@ -207,7 +213,9 @@ void SelfPlay::advance(const OnFinishedGame& on_game) {
         auto& g = games_[s];
         if (!g && started_ < requested_) {
             GoEnv start = probe_roots_.empty() ? GoEnv(options_.rules) : probe_roots_.at(started_);
-            g.emplace(std::move(start),first_id_+started_,seeds_(),options_.resignation);
+            std::optional<bool> eligible;
+            if (options_.resign_allowed) eligible = std::ranges::binary_search(*options_.resign_allowed,started_);
+            g.emplace(std::move(start),first_id_+started_,seeds_(),options_.resignation,eligible);
             if (std::ranges::binary_search(options_.review_games,started_))
                 g->review = std::make_unique<Game::Review>();
             ++started_;

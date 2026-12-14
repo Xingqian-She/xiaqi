@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ..engine_client import DEFAULT_ENGINE, Message
 from ..events import warn
+from ..resignation import merge_trials
 
 KEEP_ROUNDS = 5
 ROUND_ID = re.compile(r"[0-9a-f]{32}-[1-9][0-9]*")
@@ -189,15 +190,7 @@ class RoundPublisher:
             old = json.loads(path.read_bytes())
             snapshot.reviews.extend(old["reviews"])
             meta["collected"] += old["collected"]
-            for group in ("natural","exempt"):
-                current = meta["resignation"][group]
-                previous = old["resignation"][group]
-                current["games"] += previous["games"]
-                for a,b in zip(current["rows"],previous["rows"],strict=True):
-                    if a["threshold"] != b["threshold"]:
-                        raise ValueError("试算阈值不符")
-                    for key in ("wins","draws","losses","turn_sum","saved_moves"):
-                        a[key] += b[key]
+            meta["resignation"] = merge_trials(old["resignation"], meta["resignation"])
         if meta["collected"] < target:
             _replace(path,{"collected":meta["collected"],"reviews":snapshot.reviews,
                            "resignation":meta["resignation"]})

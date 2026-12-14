@@ -37,6 +37,30 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
     def engine(self, minimum=4):
         return open_engine(self.root, settings(minimum), lambda d, m: self.messages.append((d, m)))
 
+    async def test_resign_request_effective_policy_exempt_rng_and_invalid_indices(self):
+        config = settings()
+        config["selfplay"]["root_noise_fraction"] = .25
+        async with open_engine(self.root, config, lambda *_: None) as engine:
+            for options in ({"resign_allowed": []}, {"resign_threshold": -.95},
+                            {"resign_allowed": [1, 1], "resign_threshold": -.95},
+                            {"resign_allowed": [0], "resign_threshold": None},
+                            {"resign_allowed": [3], "resign_threshold": -.95},
+                            {"resign_allowed": [1], "resign_threshold": -.75}):
+                reply = await engine.request("selfplay", games=3, **options)
+                self.assertEqual(reply["error"]["code"], "invalid_request")
+            before, after = [], []
+            for games, threshold in [(before, None), (after, -.98)]:
+                reply = await engine.request("selfplay", games=3, trial_resign=True, collection_id=42,
+                                             resign_allowed=[], resign_threshold=threshold,
+                                             on_event=lambda e: games.append(e["game"]))
+                report = reply["result"]["resignation"]
+                self.assertEqual(report["enabled"], threshold is not None)
+                self.assertEqual(report["exempt"]["games"], 3 if threshold else 0)
+                self.assertEqual([r["threshold"] for r in report["natural"]["rows"]], [-.9, -.95, -.98, -.99])
+            self.assertEqual(report["threshold"], -.98)
+            self.assertEqual(before, after)
+            await engine.request("save_and_quit")
+
     async def test_probe_replays_real_histories_without_delivering_games_or_changing_collection(self):
         async def collect(probe):
             games = []

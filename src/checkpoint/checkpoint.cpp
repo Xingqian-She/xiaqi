@@ -364,6 +364,13 @@ AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& 
     return snapshot;
 }
 
+CheckpointInfo verify_weights(const fs::path& path, const ModelConfig& config) {
+    Reader reader(path, config);
+    if (!reader.header.info.weights_only) throw std::invalid_argument("not a weights archive");
+    reader.read_section(Section::Weights, nullptr);
+    return reader.header.info;
+}
+
 void verify_checkpoint(const CheckpointInfo& expected, const ModelConfig& config) {
     Reader reader(expected.path, config);
     reader.require_identity(expected);

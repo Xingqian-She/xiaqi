@@ -42,6 +42,10 @@ python launch.py resume go9 --mode train --steps 6
 
 手动停止只用前台 **Ctrl+C**，等待摘要和进程退出，再执行 `resume`。到时和 Ctrl+C 都等当前推理批或完整更新结束，提交已交付的完局，舍弃并行中的未完局，补存最新进度。下一次混合运行接着补齐本轮。详见[调度、归档和故障恢复](xiaqi/README.md)。旧实验和旧格式保留供分析，请用新名字开始。
 
+## 在 Docker 主机上续训 go9
+
+在实验停止时用 `python launch.py pack go9` 生成可上传的独立目录。按[云端启动与返回本机](xiaqi/cloud/README.md)填写北京时间截止时间，脚本从原实验续训并提前一小时收尾。已有 go9 使用[自动认输](xiaqi/README.md#自动认输)和[每日备份](xiaqi/backup/README.md)。新建实验的首训模板仍按原规则运行。
+
 ## 查看已完成的棋局和训练曲线
 
 在另外的终端分别启动。默认只向宿主回环地址发布端口，可用 `--port` 改端口。关闭查看服务不影响训练。

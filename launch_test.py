@@ -15,6 +15,16 @@ def command(*argv, tty=False):
 
 
 class LaunchTest(unittest.TestCase):
+    def test_transfer_paths(self):
+        self.assertEqual(command("pack", "go9")[-4:], ["-m", "xiaqi", "pack", "go9"])
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / ("backup-123-step-1-" + "c" * 64 + ".tar")
+            source.touch()
+            cmd = command("restore", "go9-return", "--from", str(source))
+            target = "/tmp/" + source.name
+            self.assertIn(f"{source.resolve()}:{target}:ro", cmd)
+            self.assertEqual(cmd[-4:], ["restore", "go9-return", "--from", target])
+
     def test_paths_tty_and_no_shell_interpolation(self):
         name = "九路 smoke & (2)"
         line = command("new", name, "--config=xiaqi/configs/small.toml", "--duration", "8.5h")

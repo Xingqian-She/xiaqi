@@ -15,6 +15,8 @@ struct SelfPlayOptions {
     bool profile = false;
     EncoderCacheOptions encoder_cache;
     ResignOptions resignation;
+    /// 指定时仅名单中的请求内开局序号可以认输。名单须互异、合法，空名单使全员豁免。
+    std::optional<std::vector<int>> resign_allowed;
     bool partial_round = false;  ///< 补采时允许本次所有盘都属于整轮样本。
     std::vector<int> review_games;  ///< 请求内从 0 起算的开局序号，须唯一、合法且少于总盘数。
     bool trial_resign = false;      ///< 全轮试算，不改变真实认输或消耗 RNG。
@@ -68,6 +70,8 @@ public:
     void advance(const OnFinishedGame& on_game);
     /// 只统计已完局，未请求试算时为空；借用至本任务析构。
     const std::optional<TrialReport>& trial_report() const { return report_; }
+    /// 本次采集实际使用的配置，借用至任务析构。
+    const ResignOptions& resignation() const { return options_.resignation; }
     /// 已开始数减去完成数即当前在途数。
     int started() const { return started_; }
     int completed() const { return completed_; }
@@ -82,7 +86,7 @@ public:
     std::vector<uint64_t> active_ids() const;
 private:
     struct Game {
-        Game(GoEnv start, uint64_t id, uint64_t seed, ResignOptions resign);
+        Game(GoEnv start, uint64_t id, uint64_t seed, ResignOptions resign, std::optional<bool> eligible);
         GoEnv env;
         uint64_t id;
         std::mt19937_64 budget_rng, move_rng, noise_seeds;

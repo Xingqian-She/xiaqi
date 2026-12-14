@@ -93,4 +93,7 @@ AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& 
 /// 复用已提交的完整恢复点前，核对身份、配置及两段内容校验和。流式读取，不创建模型或优化器。
 void verify_checkpoint(const CheckpointInfo& expected, const ModelConfig& config);
 
+/// 校验已存在的纯权重（头部、模型配置和 CRC），不加载张量。完整档或损坏时抛异常。
+CheckpointInfo verify_weights(const std::filesystem::path& path, const ModelConfig& config);
+
 }  // namespace xiaqi

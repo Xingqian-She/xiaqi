@@ -2,6 +2,7 @@
 
 #include "go_env/go_env.h"
 #include <array>
+#include <optional>
 #include <random>
 
 namespace xiaqi {
@@ -26,8 +27,9 @@ private:
 
 class Resignation {
 public:
-    /// 每盘仅在开启认输时抽一次豁免。无效选项抛 invalid_argument。
-    Resignation(ResignOptions options, std::mt19937_64& game_rng);
+    /// 未指定 eligible 时仅在开启认输时抽一次豁免。指定时按整轮预抽名单决定，
+    /// 不推进 game_rng。关闭总是优先。无效选项抛 invalid_argument。
+    Resignation(ResignOptions options, std::mt19937_64& game_rng, std::optional<bool> eligible = {});
     /// 每个搜满的真实根调用一次，值域同 ResignStreak。关闭或豁免时始终返回 false。
     bool observe(Player player, double search_value);
     bool exempt() const { return options_.enabled && !active_; }

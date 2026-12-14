@@ -1,5 +1,6 @@
 #include "engine/session.h"
 #include <ATen/DeviceAccelerator.h>
+#include <algorithm>
 #include <iomanip>
 #include <sstream>
 #include <numeric>
@@ -62,6 +63,24 @@ void Session::begin_selfplay(int games, const Json& request) {
     }
     collection_first_ = next_local_id_;
     if (request.contains("trial_resign")) options.trial_resign = field<bool>(request,"trial_resign");
+    if (request.contains("resign_allowed") || request.contains("resign_threshold")) {
+        const auto& indices = request.at("resign_allowed");
+        auto& rule = options.resignation;
+        rule.enabled = !request.at("resign_threshold").is_null();
+        if (rule.enabled) {
+            rule.threshold = field<double>(request,"resign_threshold");
+            if (std::ranges::find(kTrialThresholds,rule.threshold) == kTrialThresholds.end())
+                throw FieldError("resign_threshold","expected a trial threshold");
+        }
+        if (!indices.is_array() || (!rule.enabled && !indices.empty()))
+            throw FieldError("resign_allowed","expected array, empty when disabled");
+        options.resign_allowed.emplace();
+        for (const auto& index : indices) {
+            if (!index.is_number_integer() || index < 0 || index >= games)
+                throw FieldError("resign_allowed","expected integer in [0,games)");
+            options.resign_allowed->push_back(index.get<int>());
+        }
+    }
     if (request.contains("review_games")) {
         const auto& indices = request.at("review_games");
         if (!indices.is_array()) throw FieldError("review_games","expected array");
@@ -87,7 +106,7 @@ Json Session::end_selfplay() {
     result["started_games"] = collection_->started();
     result["model_version"] = version();
     if (const auto& report = collection_->trial_report())
-        result["resignation"] = trial_fields(*report,settings_.selfplay.resignation);
+        result["resignation"] = trial_fields(*report,collection_->resignation());
     result["slow_budget"] = settings_.selfplay.search.slow_budget;
     result["simulations"] = collection_->simulations();
     result["prepared_roots"] = collection_->prepared_roots();
@@ -184,6 +203,15 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         std::ostringstream stem;
         stem << "step-" << std::setw(6) << std::setfill('0') << step();
         auto path = dir / (stem.str()+".pt");
+        if (args.value("reuse",false)) {
+            for (const auto& prior : {path, dir / (stem.str()+"-"+version()+".pt")}) {
+                if (fs::is_symlink(prior)) throw std::invalid_argument("invalid weights path");
+                if (!fs::exists(prior)) continue;
+                auto info = verify_weights(prior,settings_.model);
+                if (info.model_step == step() && info.origin == trainer_.origin()) return checkpoint_fields(info);
+                if (prior != path) throw std::invalid_argument("conflicting weights identity");
+            }
+        }
         if (fs::exists(path)) path = dir / (stem.str()+"-"+version()+".pt");
         return checkpoint_fields(write_weights(path,trainer_.model(),step(),trainer_.origin()));
     }
