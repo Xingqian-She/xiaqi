@@ -1,7 +1,6 @@
 #pragma once
 
 #include "go_env/go_action.h"
-#include "mcts/score_utility.h"
 
 #include <array>
 #include <bitset>
@@ -18,40 +17,23 @@ namespace xiaqi {
 struct SearchPrediction {
     std::array<float, kActionCount> priors{};  ///< 按 ActionId 排列的非负有限权重，至少一项为正。
     float value = 0;                          ///< 此节点执子方视角的胜负预测，有限且在 [-1,1] 内。
-    float score_mean = 0;    ///< 此节点执子方终局净分差均值，有限目数。
-    float score_stdev = 0;   ///< 分差标准差，非负有限目数。
-};
-
-struct TerminalScore {
-    int value;      ///< 终局下一执子方胜负 -1/0/1，须与 margin 符号一致。
-    double margin;  ///< 同一视角的实际净目数，含贴目。
 };
 
 struct SearchLimits {
     int budget = 0;     ///< 正整数，完成到根边的回传次数。
     int max_depth = 0;  ///< 0 表示不限深度；正数为整树上限。根深度为 0。
 
-    double dynamic_score_utility_factor = kDefaultScoreFactor;  ///< [0,1]，零只优化胜负。
-
-    /// 预算非正、深度为负或效用权重越界时抛 std::invalid_argument，可在发起根推理前校验。
+    /// 预算非正或深度为负时抛 std::invalid_argument。
     void validate() const;
     /// 每次回传至多增加一层。按实际预算给深度直方图预留空间。
     size_t depth_bins() const;
 };
 
-/// 按真实回传次数平均。根统计属于根方，边统计属于父方，未访问各项为零。
-struct SearchAverages {
-    double mean_value = 0;     ///< 纯胜负 [-1,1]。
-    double mean_utility = 0;   ///< 逐叶综合效用的平均，绝对值不超过 1+分差权重。
-    double score_mean = 0;     ///< 目。
-    double score_mean_sq = 0;  ///< 二阶原点矩，目²。
-    double score_stdev() const;  ///< 同时计入叶内方差和叶间差异的标准差，目。
-};
-
-struct SearchEdgeStats : SearchAverages {
+struct SearchEdgeStats {
     ActionId action;
     double prior;           ///< 选边用的先验 P，真实根混入噪声后为混合值。
     std::uint32_t visits;   ///< 此边已完成的模拟数 N。
+    double mean_value = 0;  ///< 父方视角的平均胜负 Q，范围 [-1,1]，零访问时为零。
 };
 
 /// 可选的真实根诊断，按动作 ID 取值，仅合法边有意义。未实际抽样时 noise 为空。
@@ -84,8 +66,8 @@ public:
     SearchTree(const SearchTree&) = delete;
     SearchTree& operator=(const SearchTree&) = delete;
 
-    /// 从根按 PUCT 选路。遇到已评估的深度上限节点时直接回传并继续，预算完成时返回空指针。
-    /// 否则返回一个新请求，等待 complete_leaf。有请求待回填时再次调用抛 std::logic_error。
+    /// 从根按 PUCT 选路。遇到已确认的终局或已评估的深度上限节点时直接回传并继续，预算完成时返回空指针。
+    /// 否则返回一个新请求，等待 complete_leaf 或 complete_terminal。有请求待回填时再次调用抛 std::logic_error。
     LeafRequest next_leaf();
 
     /// 取得当前请求的节点路径副本供合批评估使用，错树或过期请求抛 logic_error。
@@ -97,8 +79,9 @@ public:
     /// legal 是该非终局叶完整、非空的合法集，语义与根相同。以上错误均保留请求与统计。
     void complete_leaf(const LeafRequest& request, const SearchPrediction& prediction,
                        std::span<const ActionId> legal);
-    /// 提交棋规面积计分终局，标准差为零。非法结果抛 invalid_argument 并保留请求。
-    void complete_terminal(const LeafRequest& request, TerminalScore score);
+    /// 以终局下一执子方的视角回填胜负（-1/0/+1）。请求校验同 complete_leaf。
+    /// 非法值抛 invalid_argument 并保留请求。再次到达该终局时复用胜负。
+    void complete_terminal(const LeafRequest& request, int value);
     /// 根构造后、首次选边前至多调用一次。对合法先验混入 Dirichlet(total_concentration/n)。
     /// fraction 属于 [0,1]，总浓度有限且为正。零比例不消耗 rng。
     /// snapshot 非空时同步写入混合前合法先验和实际使用的归一化噪声，不额外抽样。
@@ -107,17 +90,12 @@ public:
     /// 复制已回传的真实根边和子节点初值。非法或未访问的动作抛 invalid_argument。
     VisitedAction visited_action(ActionId action) const;
     /// 按各边访问数加权的根方纯胜负均值，范围 [-1,1]。零访问抛 logic_error。
-    double search_value() const { return search_stats().mean_value; }
-    /// 已回传根边按访问数加权的独立快照，不包含根网络初值。零访问抛 logic_error。
-    SearchAverages search_stats() const;
-    /// 根模型初值和本手固定中心，均为根方视角。
-    SearchAverages root_prediction() const { return nodes_.front().initial; }
-    double center() const { return center_; }
+    double search_value() const;
     /// 每次回传的完整路径深度直方图，索引 0 为真实根。视图有效至树销毁。
     std::span<const int> backup_depths() const { return backup_depths_; }
 
     /// 根预测时执子方的原始胜负价值。
-    float root_value() const { return nodes_.front().initial.mean_value; }
+    float root_value() const { return nodes_.front().initial_value; }
     /// 已回传到根边的模拟数，等于全部根边 visits 之和。
     int completed_simulations() const { return nodes_.front().visits; }
     /// 按动作编号升序返回全部合法根边的独立快照，含零访问边。
@@ -129,8 +107,7 @@ private:
         std::optional<std::size_t> child;
     };
     struct Node {
-        SearchAverages initial;
-        SearchAverages backed;
+        float initial_value;  // 此节点执子方的模型预测或终局胜负。
         int visits = 0;  // 从这个节点出发的各边访问数之和。
         std::vector<Edge> edges;
         bool terminal = false;
@@ -141,15 +118,14 @@ private:
     };
 
     Node make_node(const SearchPrediction&, const std::bitset<kActionCount>& candidates,
-                       bool at_depth_limit) const;
+                   bool at_depth_limit) const;
     std::size_t select_edge(const Node& node) const;
-    SearchAverages estimate(double value, double mean, double stdev) const;
-    void backup(SearchAverages sample);
+    void backup(double value);
     void check_pending(const LeafRequest& request) const;
     void attach(Node node);
 
     SearchLimits limits_;
-    double center_;
+    double root_mean_ = 0;
     double root_visited_mass_ = 0;
     std::vector<Node> nodes_;  // 子节点及路径都用下标，扩容后仍有效。
     std::vector<PathEdge> path_;

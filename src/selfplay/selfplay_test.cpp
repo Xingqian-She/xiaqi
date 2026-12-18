@@ -13,7 +13,7 @@ namespace xiaqi {
 namespace {
 
 // CLS 与 ROOT 共线，普通点为零。真实策略头令 pass 排在第一位。
-void prefer_pass(MuZeroModel& model) {
+void prefer_pass(PolicyValueModel& model) {
     torch::NoGradGuard guard;
     for (auto& p : model.parameters()) p.zero_();
     auto p = model.named_parameters();
@@ -21,14 +21,13 @@ void prefer_pass(MuZeroModel& model) {
     p["decoder.input.root"].fill_(1);
     auto identity = torch::eye(model.config().width);
     for (auto name : {"policy.q.weight", "policy.k.weight", "decoder.input.projection.weight",
-                      "value.first.weight", "score.first.weight"}) p[name].copy_(identity);
+                      "value.first.weight"}) p[name].copy_(identity);
     p["policy.gain_raw"].fill_(8);
     p["value.second.weight"].fill_(.01);
-    p["score.second.weight"].fill_(.1);
 }
 
 TEST_CASE("serial model and batched selfplay yield replayable area-scored games across slot reuse") {
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     prefer_pass(model);
     auto evaluate = model_root_evaluator(model);
     SelfPlayOptions options;
@@ -71,86 +70,58 @@ TEST_CASE("serial model and batched selfplay yield replayable area-scored games 
     }
 }
 
-TEST_CASE("score readout breaks a policy and win-loss tie, belief weights stay off the search path") {
-    MuZeroModel model(test_model::small());
+TEST_CASE("equal priors split visits evenly until the value head favors one move") {
+    PolicyValueModel model(test_model::small());
     prefer_pass(model);
     torch::NoGradGuard guard;
     auto parameters = model.named_parameters();
     parameters["policy.q.weight"].zero_();
-    parameters["value.second.weight"].zero_();
-    parameters["score.second.weight"][1].zero_();
-    GoEnv env;
-    auto search = [&] {
-        auto root = model_root_evaluator(model)(root_observation(env));
+    const auto obs = root_observation(GoEnv{});
+    for (float weight : {0.f, .1f, -.1f}) {
+        CAPTURE(weight);
+        // 落点 0 对应零向量，pass 读取 CLS。子节点胜负按下一方计。
+        parameters["value.second.weight"].fill_(weight);
+        auto root = model_root_evaluator(model)(obs);
         SearchTree tree(std::array{0,kPass}, root.prediction, {600,1});
         while (auto request = tree.next_leaf()) {
-            auto child = root.evaluate_leaf(*request);
-            REQUIRE(child.value == 0);
-            tree.complete_leaf(request,child,std::array{kPass});
+            tree.complete_leaf(request, root.evaluate_leaf(*request), std::array{kPass});
         }
-        CHECK(tree.search_value() == 0);
-        auto edges = tree.root_edges();
-        for (auto& edge : edges) {
-            CHECK(edge.prior == .5);
-            CHECK(edge.mean_value == 0);
+        const auto edges = tree.root_edges();
+        CHECK(edges[0].prior == .5);
+        CHECK(edges[1].prior == .5);
+        CHECK(edges[0].mean_value == 0);
+        if (weight == 0) {
+            CHECK(edges[0].visits == 300);
+            CHECK(edges[1].visits == 300);
+        } else {
+            CHECK((edges[1].mean_value > 0) == (weight < 0));
+            CHECK((edges[1].visits > edges[0].visits) == (weight < 0));
         }
-        return edges;
-    };
-    auto before = search();
-    REQUIRE(before[0].mean_utility > before[1].mean_utility);
-    CHECK(before[0].visits > before[1].visits);
-    parameters["score.second.weight"][0].neg_();
-    auto after = search();
-    REQUIRE(after[0].mean_utility < after[1].mean_utility);
-    CHECK(after[0].visits < after[1].visits);
-    parameters["belief.readout.weight"].fill_(std::numeric_limits<float>::quiet_NaN());
-    auto isolated = search();
-    CHECK(isolated[0].visits == after[0].visits);
-    CHECK(isolated[0].mean_utility == after[0].mean_utility);
-
-    // 两着在中心下方。均值固定时，方差增大会减轻负效用，暴露近似的风险偏好。
-    parameters["score.second.weight"][0].fill_(.01);
-    auto narrow = search();
-    parameters["score.second.weight"][1].fill_(.15);
-    auto wide = search();
-    CHECK(narrow[0].score_mean == wide[0].score_mean);
-    CHECK(narrow[1].score_mean == wide[1].score_mean);
-    CHECK(narrow[1].score_stdev() < wide[1].score_stdev());
-    CHECK(narrow[0].visits > narrow[1].visits);
-    CHECK(wide[0].visits < wide[1].visits);
+    }
 }
 
-TEST_CASE("resignation and trials read win-loss even when the terminal utility crosses a threshold") {
-    MuZeroModel model(test_model::small());
+TEST_CASE("resignation and trials use the backed value with a strict threshold") {
+    PolicyValueModel model(test_model::small());
     prefer_pass(model);
     SelfPlayOptions options;
     options.rules.max_moves = 1;
     options.search = {.fixed_budget=1, .temperature=0};
     options.review_games = {0};
     options.trial_resign = true;
-    // 同一手 pass 后黑负 7 目。只改变根预测的分差均值，让综合效用分居试算阈值两侧。
-    for (bool predicts_loss : {false, true}) {
-        torch::NoGradGuard guard;
-        model.named_parameters()["score.second.weight"][0].fill_(predicts_loss ? -.1 : .1);
-        options.resignation = {.enabled=true,.threshold=predicts_loss ? -.90 : -1.,.turns=1,.disable_probability=0};
+    // 唯一一次模拟中黑 pass 后到达手数上限，黑负。阈值相等时继续实走。
+    for (bool resign : {false, true}) {
+        options.resignation = {.enabled=true,.threshold=resign ? -.90 : -1.,.turns=1,.disable_probability=0};
         std::mt19937_64 seeds(42);
         SelfPlay task(model,options,2,0,0,seeds);
         bool reviewed = false;
         while (task.completed() < 2) {
             task.advance([&](FinishedGame game) {
-                CHECK(game.record.end_reason == (predicts_loss ? EndReason::Resignation : EndReason::MoveLimit));
+                CHECK(game.record.end_reason == (resign ? EndReason::Resignation : EndReason::MoveLimit));
                 if (!game.review) return;
                 reviewed = true;
                 const auto& turn = game.review->turns.front();
-                CHECK(turn.backed.mean_value == -1);
-                CHECK(turn.backed.score_mean == -7);
-                if (predicts_loss) {
-                    CHECK(turn.backed.mean_utility > -.90);
-                    CHECK_FALSE(turn.action);
-                } else {
-                    CHECK(turn.backed.mean_utility < -1);
-                    CHECK(turn.action.has_value());
-                }
+                CHECK(turn.search_value == -1);
+                CHECK(turn.action.has_value() == !resign);
                 REQUIRE(game.review->trials);
                 for (const auto& hit : game.review->trials->hits) CHECK(hit.turn == 1);
             });
@@ -160,7 +131,7 @@ TEST_CASE("resignation and trials read win-loss even when the terminal utility c
 }
 
 TEST_CASE("batched games draw the configured 100 or 600 visits independently at each real root") {
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     prefer_pass(model);
     SelfPlayOptions options;
     options.parallel_games = 3;
@@ -221,7 +192,7 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
         auto root = roots.handles.front();
         auto branch = arena.evaluate_segment(std::array{BranchInput{root, action, parent, 1}},memory);
         auto full = model.forward(obs, torch::full({1,1},kPass,torch::kInt64), torch::ones({1},torch::kInt64));
-        for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::score_mean, &ModelOutput::score_stdev}) {
+        for (auto field : {&ModelOutput::logits, &ModelOutput::v}) {
             CHECK(torch::allclose(roots.predictions.*field,(full.*field).narrow(1,0,1),1e-4,1e-5));
             CHECK(torch::allclose(branch.*field,(full.*field).narrow(1,1,1),1e-4,1e-5));
         }
@@ -257,7 +228,7 @@ TEST_CASE("resignation tracks each player, resets at equality and draws one exem
 
 TEST_CASE("review keeps the unmodified root logit and distinguishes terminal values from model values") {
     c10::InferenceMode guard;
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     prefer_pass(model);
     model.eval();
     auto empty = torch::empty({1,0},torch::kInt64);
@@ -285,17 +256,14 @@ TEST_CASE("review keeps the unmodified root logit and distinguishes terminal val
             REQUIRE(first.action);
             CHECK(first.action->selected.edge.action == kPass);
             CHECK(std::abs(first.action->logit - root.logits[0][0][kPass].item<float>()) < 1e-5);
-            CHECK(std::abs(first.initial.mean_value - root.v[0][0].item<float>()) < 1e-5);
+            CHECK(std::abs(first.root_value - root.v[0][0].item<float>()) < 1e-5);
             CHECK(std::abs(first.action->selected.child_value - child.v[0][1].item<float>()) < 1e-5);
             CHECK_FALSE(first.action->selected.terminal);
             const auto& last = game.review->turns.back();
             REQUIRE(last.action);
             CHECK(last.action->selected.terminal);
             CHECK(last.action->selected.child_value == -1);
-            CHECK(last.backed.mean_value == 1);
-            CHECK(last.backed.mean_utility != last.backed.mean_value);
-            CHECK(last.backed.score_mean == 7);
-            CHECK(last.backed.score_stdev() == 0);
+            CHECK(last.search_value == 1);
         });
     }
     REQUIRE(task.trial_report());
@@ -312,7 +280,7 @@ TEST_CASE("round eligibility replaces the exemption draw and applies across reus
     CHECK(seeds == before);
 
     c10::InferenceMode guard;
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     model.eval();
     SelfPlayOptions options;
     options.search.fixed_budget = 1;
@@ -361,7 +329,7 @@ TEST_CASE("shadow resignations count the first crossing only and exclude actual 
 TEST_CASE("encoder cache compares full inputs, isolates games and keeps live storage within the byte limit") {
     c10::InferenceMode guard;
     auto config = test_model::small();
-    MuZeroModel model(config);
+    PolicyValueModel model(config);
     const int64_t bytes = 82LL*config.width*4;
     SearchInference inference(model,9,2,8,5,false);
     EncoderCache cache(inference,model.device(),2,{.bytes=4*bytes,.across_moves=true,.trace=true});

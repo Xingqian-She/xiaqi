@@ -31,11 +31,11 @@ int main() {
 81 81:1
 ```
 
-上例使用固定预测器。确定性调用者传入 `SearchLimits`，取访问数最大的合法边，并列取较小动作编号。[双停、换根与回调生命周期测试](search_move_test.cpp#L21) · [棋谱编解码](../game_record/README.md)
+上例使用固定预测器。确定性调用者传入 `SearchLimits`，取访问数最大的合法边，并列取较小动作编号。[双停、换根与回调生命周期测试](search_move_test.cpp) · [棋谱编解码](../game_record/README.md)
 
 ## 接入真实模型
 
-`RootEvaluator` 每个真实根及首次建立的分段起点各调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。自对弈模块的 `model_root_evaluator` 在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h#L23) · [模型与根上下文](../model/README.md)
+`RootEvaluator` 每个真实根及首次建立的分段起点各调用一次，输入是独立的 CPU `float32 [18,9,9]` 张量，该引用只借给本次调用。自对弈模块的 `model_root_evaluator` 在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h) · [模型与根上下文](../model/README.md)
 
 ```text
 根回调(观测)
@@ -45,7 +45,7 @@ int main() {
         输出 = model.decode(root, actions, lengths)
         priors = softmax(输出.logits 的末位, 动作轴)
         value = 输出.v 的末位（已含 tanh）
-        返回 SearchPrediction{priors, value, 输出.score_mean 末位, 输出.score_stdev 末位}
+        返回 SearchPrediction{priors, value}
     返回 RootEvaluation{评估(空前缀), 评估}
 ```
 
@@ -58,13 +58,13 @@ int main() {
 | 13 | `A1 B1 pass A2 pass pass` | `J9 pass H9 pass G9 pass pass` | 深度 5 得 (7,6) | (6,7) |
 | 25 | `A1 J9 B1 H9 C1 G9 D1 F9 E1 E9 pass pass` | `J9 pass H9 pass G9 pass F9 pass E9 pass D9 pass pass` | 深度 10 得 (13,12) | (12,13) |
 
-第一组黑方分差为 −88 和 +74。第二组两条路线各在深度 5、10 建立新段，深度 12 和 13 双停，分别白胜和黑胜。终局走棋规回传，不调用模型。确定性入口 `search_and_play(env, evaluate, {.budget=25})` 只在真实根实走一次。
+第一组分别白胜和黑胜。第二组两条路线各在深度 5、10 建立新段，深度 12 和 13 双停，分别白胜和黑胜。终局走棋规回传，不调用模型。确定性入口 `search_and_play(env, evaluate, {.budget=25})` 只在真实根实走一次。
 
 树返回从真实根出发的动作，评估回调接收从所属分段起点出发的后缀。适配器返回的 82 个先验按 ID 排列，价值取末位执子方视角。实走或异常退出后释放本手回调，下一手重新编码。单盘可直接传入 `model_root_evaluator(model)`，多盘由 `SelfPlay` 合批建根并复用模型上下文。[模型适配器](../selfplay/README.md) · [调用次数测试](search_move_test.cpp) · [单盘与合批实走对照](../selfplay/selfplay_test.cpp)
 
 ## 自对弈预算与温度
 
-自对弈入口另接收调用方持有的随机数引擎。下面复用双停示例的 `evaluate`，从空盘实走一手。这里显式限制深度为 2。默认 `max_depth=0` 无硬上限，`segment_length=5` 周期性重编码。训练窗口允许 `K=0`。[搜索限制](../mcts/search_tree.h) · [根窗口测试](../training_window/training_window_test.cpp#L57)
+自对弈入口另接收调用方持有的随机数引擎。下面复用双停示例的 `evaluate`，从空盘实走一手。这里显式限制深度为 2。默认 `max_depth=0` 无硬上限，`segment_length=5` 周期性重编码。训练窗口允许 `K=0`。[搜索限制](../mcts/search_tree.h) · [根窗口测试](../training_window/training_window_test.cpp)
 
 ```cpp
 GoEnv selfplay;

@@ -8,28 +8,25 @@ namespace xiaqi {
 namespace {
 
 std::vector<SearchPrediction> predictions(const ModelOutput& out, torch::Tensor* raw = nullptr) {
-    // 单盘完整前缀和多盘已选好的末位均取最后一列，整批先验、胜负及分差统计量一次传回 CPU。
+    // 两种推理都取最后一列，只在需要复盘时附带原始策略分数。整批一次传回 CPU。
     auto logits = out.logits.select(1, -1);
-    auto priors = logits.softmax(-1);
-    auto last = [](const torch::Tensor& t) { return t.narrow(1,t.size(1)-1,1); };
-    std::vector<torch::Tensor> fields{priors,last(out.v),last(out.score_mean),last(out.score_stdev)};
+    auto value = out.v.select(1, -1).unsqueeze(1);
+    std::vector<torch::Tensor> fields{logits.softmax(-1), value};
     if (raw) fields.push_back(logits);
     auto packed = torch::cat(fields,1).cpu().contiguous();
-    if (raw) *raw = packed.narrow(1,kActionCount+3,kActionCount);
+    if (raw) *raw = packed.narrow(1, kActionCount + 1, kActionCount);
     auto data = packed.const_data_ptr<float>();
     std::vector<SearchPrediction> result(packed.size(0));
     for (auto& row : result) {
         std::copy_n(data, kActionCount, row.priors.begin());
         row.value = data[kActionCount];
-        row.score_mean = data[kActionCount+1];
-        row.score_stdev = data[kActionCount+2];
         data += packed.size(1);
     }
     return result;
 }
 }  // namespace
 
-RootEvaluator model_root_evaluator(MuZeroModel& model) {
+RootEvaluator model_root_evaluator(PolicyValueModel& model) {
     return [&model](const torch::Tensor& obs) {
         c10::InferenceMode guard;
         model.eval();
@@ -57,7 +54,7 @@ void SelfPlayOptions::validate() const {
     GoEnv{rules};
 }
 
-SelfPlay::SelfPlay(MuZeroModel& model, SelfPlayOptions options, int games, int64_t step,
+SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t step,
                    uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots)
     : options_(options), requested_(games), step_(step), first_id_(first_id), seeds_(seeds),
       inference_(model,kBoardSize,std::min(options.parallel_games,games),options.search.maximum_budget(),
@@ -99,8 +96,8 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
         g.nodes = g.tree->pending_nodes(g.pending);
         g.leaf = replay_search_leaf(g.env,*g.pending,options_.search.max_depth,options_.search.segment_length,
                                     options_.profile ? &rule_timing_ : nullptr);
-        if (!g.leaf.terminal) return;
-        g.tree->complete_terminal(g.pending,*g.leaf.terminal);
+        if (!g.leaf.terminal_value) return;
+        g.tree->complete_terminal(g.pending,*g.leaf.terminal_value);
     }
     auto depths = g.tree->backup_depths();
     for (size_t d = 1; d < depths.size(); ++d) backup_depths_[d] += depths[d];
@@ -110,7 +107,7 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     if (g.review) {
         auto now = std::chrono::system_clock::now().time_since_epoch();
         g.review->turns.push_back({std::chrono::duration_cast<std::chrono::milliseconds>(now).count(),
-                                   g.tree->root_prediction(),g.tree->search_stats(),g.tree->center(),g.tree->completed_simulations()});
+                                   g.tree->root_value(), mean, g.tree->completed_simulations()});
     }
     if (g.resignation.observe(player,mean)) {
         g.env.resign();

@@ -24,7 +24,7 @@ struct SelfPlayOptions {
 };
 
 /// 单盘完整前缀预测器。借用 model 至本手叶回调释放，期间保持模型权重/设备稳定并串行使用。
-RootEvaluator model_root_evaluator(MuZeroModel& model);
+RootEvaluator model_root_evaluator(PolicyValueModel& model);
 
 struct ActionReview {
     VisitedAction selected;
@@ -35,8 +35,8 @@ struct ActionReview {
 
 struct TurnReview {
     int64_t time_ms;  ///< 此真实根搜满时的 UTC Unix 毫秒。
-    SearchAverages initial, backed;  ///< 实走前执子方的网络初值与搜索均值。
-    double center;  ///< 本手整棵树使用的分差中心，目。
+    float root_value;     ///< 落子前执子方的模型初值。
+    double search_value;  ///< 同一视角，按访问次数平均的胜负价值。
     int visits;
     std::optional<ActionReview> action;  ///< 认输回合无实走。
 };
@@ -63,7 +63,7 @@ using OnFinishedGame = std::function<void(FinishedGame)>;
 class SelfPlay {
 public:
     /// 可选 probe_roots 为每盘提供独立非终局起点；各搜一手即完成，只计量、无完局交付。
-    SelfPlay(MuZeroModel& model, SelfPlayOptions options, int games, int64_t model_step,
+    SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t model_step,
              uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots = {});
     /// 每盘推进至多一个推理请求，按段起点/后缀合批，同步交付完局。已交付的完局仍有效。
     /// 回调和模型异常向外传播，此时调用方结束本任务。返回后可查询、保存或销毁任务。

@@ -51,7 +51,7 @@ if [[ ! -d "$work/project" ]]; then
 fi
 printf '%s\n' "$until_epoch" > "$work/until"
 project="$work/project"
-image="xiaqi/muzero-dev:go9-$id"
+image="xiaqi/dev:cloud-$id"
 if ! docker image inspect "$image" >/dev/null 2>&1; then
     export DOCKER_BUILDKIT=1
     docker build -t "$image" "$project/docker" ||

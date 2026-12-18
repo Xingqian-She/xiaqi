@@ -20,9 +20,6 @@ TEST_CASE("four-move example separates a missing policy, terminal value and padd
     CHECK(torch::equal(window.policy_mask, torch::tensor({true, false, false, false})));
     CHECK(torch::equal(window.value_mask, torch::tensor({true, true, true, false})));
     CHECK(torch::equal(window.value_target, torch::tensor({-1.f, 1.f, -1.f, 0.f})));
-    CHECK(window.score_target.scalar_type() == torch::kFloat64);
-    CHECK(torch::equal(window.score_target, torch::tensor({-7., 7., -7., 0.}, torch::kFloat64)));
-    CHECK(torch::equal(window.score_mask, torch::tensor({true, true, true, false})));
     auto expected = torch::zeros({4, 82}, torch::kFloat32);
     expected[0][81] = 0.9f;
     expected[0][31] = 0.1f;
@@ -79,15 +76,11 @@ TEST_CASE("terminal supervision follows the resigning player and includes draws"
     CHECK(torch::equal(window.actions, torch::zeros({2}, torch::kInt64)));
     CHECK(torch::equal(window.value_target, torch::tensor({1.f, -1.f, 0.f})));
     CHECK(torch::equal(window.value_mask, torch::tensor({true, true, false})));
-    CHECK_FALSE(window.score_mask.any().item<bool>());
-    CHECK(window.score_target.count_nonzero().item<int>() == 0);
     const auto draw = replay_game({.game_id = 5, .rules = {.komi = 0}, .move_count = 2,
                                    .black_result = 0, .record_text = "81\n81"});
     const auto drawn = make_training_window(draw, 0, 2);
     CHECK(drawn.value_mask.all().item<bool>());
     CHECK(drawn.value_target.count_nonzero().item<int>() == 0);
-    CHECK(drawn.score_mask.all().item<bool>());
-    CHECK(drawn.score_target.count_nonzero().item<int>() == 0);
 }
 
 TEST_CASE("only policy supervision depends on the sum of root visits") {
@@ -104,21 +97,19 @@ TEST_CASE("only policy supervision depends on the sum of root visits") {
     CHECK(torch::equal(mixed.policy_target, policies));
     CHECK(torch::equal(mixed.actions, torch::tensor({40, 41, 81, 81, 0}, torch::kInt64)));
     CHECK(torch::equal(mixed.value_target, torch::tensor({-1.f, 1.f, -1.f, 1.f, -1.f, 0.f})));
-    CHECK(torch::equal(mixed.score_offset,mixed.score_target));
-    CHECK(torch::equal(mixed.score_target, torch::tensor({-7., 7., -7., 7., -7., 0.}, torch::kFloat64)));
     const auto real = torch::tensor({true, true, true, true, true, false});
     CHECK(torch::equal(mixed.value_mask, real));
-    CHECK(torch::equal(mixed.score_mask, real));
 }
 
-TEST_CASE("move-limit score keeps double precision and the terminal player's perspective") {
-    constexpr double komi = 7.0000000001;
-    const auto game = replay_game({.game_id = 7, .rules = {.komi = komi, .max_moves = 1}, .move_count = 1,
-                                   .black_result = 1, .end_reason = EndReason::MoveLimit, .record_text = "0"});
-    const auto window = make_training_window(game, 0, 2);
-    const double margin = 81.0 - komi;
-    CHECK(torch::equal(window.score_target, torch::tensor({margin, -margin, 0.}, torch::kFloat64)));
-    CHECK(torch::equal(window.score_mask, torch::tensor({true, true, false})));
+TEST_CASE("a move-limit win has identical supervision across different winning margins") {
+    for (double komi : {78., 51., 7.5}) {
+        const auto game = replay_game({.game_id = 7, .rules = {.komi = komi, .max_moves = 1}, .move_count = 1,
+                                       .black_result = 1, .end_reason = EndReason::MoveLimit, .record_text = "0"});
+        CHECK(game.result().black_margin == 81.0 - komi);
+        const auto window = make_training_window(game, 0, 2);
+        CHECK(torch::equal(window.value_target, torch::tensor({1.f, -1.f, 0.f})));
+        CHECK(torch::equal(window.value_mask, torch::tensor({true, true, false})));
+    }
 }
 
 TEST_CASE("all eight views agree with live replay for all history planes, future actions and policies") {

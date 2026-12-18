@@ -17,7 +17,7 @@ from .engine_client import result as _result
 from .events import EventLog
 from .experiment import DEFAULT_CONFIG, locked_experiment, read_config
 from .pool import refill_from_database
-from .viewer.archive import replay
+from .replay import replay
 
 
 def shadow_misses(traces: list[list[int]], capacity: int, across: bool, lru: bool) -> int:
@@ -111,8 +111,8 @@ def measured_config(original: str, measurement: Message) -> str:
 
 
 def sample_counts(frames: list[Message], threshold: int, unroll: int) -> dict[str, int]:
-    """基于 xiaqi_replay 的结果，核算所有起点各取一次时的有效标签数。策略只统计实走，终局仅为胜负和有计分的分差提供监督。"""
-    visits = policy = value = scored = 0
+    """对复盘帧统计每个起点各展开一次时的有效标签数。终局仅有价值，低访问数仅屏蔽策略。"""
+    visits = policy = value = 0
     for game in frames:
         moves = game["moves"]
         for i, move in enumerate(moves):
@@ -120,11 +120,8 @@ def sample_counts(frames: list[Message], threshold: int, unroll: int) -> dict[st
             visits += count
             if count >= threshold:
                 policy += min(i + 1, unroll + 1)
-            targets = min(unroll + 1, len(moves) - i + 1)
-            value += targets
-            if game["black_margin"] is not None:
-                scored += targets
-    return dict(visits=visits, policy_labels=policy, value_labels=value, scored_labels=scored)
+            value += min(unroll + 1, len(moves) - i + 1)
+    return dict(visits=visits, policy_labels=policy, value_labels=value)
 
 
 async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int = 3) -> None:

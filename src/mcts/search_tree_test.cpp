@@ -166,7 +166,7 @@ TEST_CASE("noise mixes once on normalized real-root edges and terminal visits re
         else {
             REQUIRE(request->size() == 2);
             CHECK(request->back() == 40);
-            tree.complete_terminal(request,{1,7});
+            tree.complete_terminal(request, 1);
         }
     }
     CHECK(tree.backup_depths()[2] > 0);
@@ -181,7 +181,7 @@ TEST_CASE("a terminal root action is exact and a sole candidate has no noise sam
     tree.mix_root_noise(.25,10,rng,&policy);
     CHECK_FALSE(policy.noise);
     CHECK(rng == before);
-    tree.complete_terminal(tree.next_leaf(),{1,7});
+    tree.complete_terminal(tree.next_leaf(), 1);
     CHECK_FALSE(tree.next_leaf());
     auto action = tree.visited_action(kPass);
     CHECK(action.terminal);
@@ -240,36 +240,25 @@ TEST_CASE("root construction rejects invalid action sets, limits and predictions
         CHECK_THROWS_AS(SearchTree(actions, prediction, limits), std::invalid_argument);
     }
     CHECK_THROWS_AS(SearchTree(actions, {}, limits), std::invalid_argument);
-    prediction = single_prior(kPass);
-    prediction.score_stdev = -1;
-    CHECK_THROWS_AS(SearchTree(actions,prediction,limits),std::invalid_argument);
-    prediction.score_stdev = 0;
-    prediction.score_mean = std::numeric_limits<float>::infinity();
-    CHECK_THROWS_AS(SearchTree(actions,prediction,limits),std::invalid_argument);
-    CHECK_THROWS_AS(SearchTree(actions,single_prior(kPass),{2,0,-.01}),std::invalid_argument);
 }
 
-TEST_CASE("re-encoding at odd depth keeps the real center and the full-path perspective") {
-    auto root = single_prior(0);
-    root.score_mean = 8;  // 中心为 6。深度 5 换段时白方中心应为 -6。
-    SearchTree tree(std::array{0},root,{7,0});
-    for (int d = 1; d <= 5; ++d) {
+TEST_CASE("a deep draw is cached and invalid terminal results leave the request pending") {
+    SearchTree tree(std::array{0}, single_prior(0), {7,0});
+    for (int depth = 1; depth <= 5; ++depth) {
         auto request = tree.next_leaf();
-        REQUIRE(request->size() == d);
-        auto child = single_prior(d);
-        child.score_mean = d % 2 ? -10.5f : 10.5f;
-        child.value = d % 2 ? -.5f : .5f;
-        tree.complete_leaf(request,child,std::array{d});
-        CHECK(tree.search_stats().mean_utility == Catch::Approx(.6));
+        REQUIRE(request->size() == depth);
+        tree.complete_leaf(request, single_prior(depth, depth % 2 ? -.5f : .5f), std::array{depth});
+        CHECK(tree.search_value() == .5);
     }
     auto request = tree.next_leaf();
-    CHECK_THROWS_AS(tree.complete_terminal(request,{1,-2}),std::invalid_argument);
-    tree.complete_terminal(request,{0,0});
+    for (int invalid : {-2, 2}) {
+        CHECK_THROWS_AS(tree.complete_terminal(request, invalid), std::invalid_argument);
+        CHECK(tree.completed_simulations() == 5);
+    }
+    tree.complete_terminal(request, 0);
     REQUIRE_FALSE(tree.next_leaf());
-    auto result = tree.search_stats();
-    CHECK(result.mean_value == Catch::Approx(2.5/7));
-    CHECK(result.score_mean == Catch::Approx(52.5/7));
-    CHECK(result.mean_utility == Catch::Approx((3+.4*expected_score_utility(0,0,6,9))/7));
+    CHECK(tree.backup_depths()[6] == 2);
+    CHECK(tree.search_value() == Catch::Approx(2.5/7));
 }
 
 TEST_CASE("internal unvisited siblings keep zero urgency even when the network predicts a large lead") {
@@ -282,67 +271,6 @@ TEST_CASE("internal unvisited siblings keep zero urgency even when the network p
     tree.complete_leaf(first,single_prior(kPass,-.5f),std::array{kPass});
     CHECK_FALSE(tree.next_leaf());  // .5 > c/4，已访问子边再次回传。
     CHECK(tree.completed_simulations() == 3);
-}
-
-TEST_CASE("score utility scales, flips, and exposes a skewed distribution ranking reversal") {
-    CHECK(score_center(20,9) == 15.5);
-    CHECK(score_center(-20,9) == -15.5);
-    CHECK(score_center(4,9) == 3);
-    CHECK(expected_score_utility(4.5,0,0,9) == Catch::Approx(.5));
-    CHECK(expected_score_utility(-9.5,0,0,19) == Catch::Approx(-.5));
-    CHECK(expected_score_utility(1,6,0,9) == Catch::Approx(.07964).margin(.0001));
-    CHECK(expected_score_utility(-1,6,0,9) == Catch::Approx(-.07964).margin(.0001));
-    CHECK_THROWS(expected_score_utility(1,-1,0,9));
-    CHECK_THROWS(score_center(0,0));
-    // -7,3,33 各占 .5,.4,.1，均值 1、方差 136。和恒定零相比排序反转。
-    auto g = [](double m){return expected_score_utility(m,0,0,9);};
-    CHECK(.5*g(-7)+.4*g(3)+.1*g(33) < 0);
-    // 对称双峰和退化分布给出相同符号，正态近似保留中心对称性。
-    CHECK(.5*g(-20)+.5*g(20) == expected_score_utility(0,20,0,9));
-    CHECK(g(74) == expected_score_utility(74,0,0,9));
-    // 另一分布具有完全相同的均值和方差，直接期望却为正。
-    const double radius = std::sqrt(136.);
-    CHECK(.5*g(1-radius)+.5*g(1+radius) > 0);
-    CHECK(expected_score_utility(1,std::sqrt(136.),0,9) > 0);
-}
-
-TEST_CASE("dynamic score preserves points when saturated, but prioritizes a close win") {
-    struct Estimate { float v, mu, sd; };
-    auto compare = [](float center_mean, Estimate a, Estimate b, double weight=.2, int budget=600) {
-        SearchPrediction root{.score_mean=center_mean};
-        root.priors[0] = root.priors[1] = 1;
-        SearchTree tree(std::array{0,1},root,{budget,1,weight});
-        while (auto leaf = tree.next_leaf()) {
-            auto [v,m,s] = leaf->front() ? b : a;
-            auto child = single_prior(kPass,-v);
-            child.score_mean = -m;
-            child.score_stdev = s;
-            tree.complete_leaf(leaf,child,std::array{kPass});
-        }
-        return std::pair(tree.root_edges(),tree.search_stats());
-    };
-    auto [lead,win] = compare(20,{.98f,20,3},{.98f,16,3});
-    CHECK(lead[0].visits > lead[1].visits);
-    CHECK(lead[0].mean_utility == Catch::Approx(1.067618).margin(.00001));
-    CHECK(win.mean_value == Catch::Approx(.98));
-    auto [behind,loss] = compare(-20,{-.98f,-20,3},{-.98f,-16,3});
-    CHECK(behind[0].visits < behind[1].visits);
-    CHECK(loss.mean_value == Catch::Approx(-.98));
-    Estimate a{.12f,1,6}, b{.04f,5,8};
-    auto close = compare(0,a,b).first;
-    CHECK(close[0].visits > close[1].visits);
-    auto higher = compare(0,a,b,.4).first;
-    CHECK(higher[0].visits < higher[1].visits);
-    auto varying = compare(0,{0,4,1},{0,4,12}).first;
-    CHECK(varying[0].visits > varying[1].visits);
-    auto pure = compare(0,{0,4,1},{0,4,12},0).first;
-    CHECK(pure[0].visits == pure[1].visits);
-    auto swapped = compare(0,{0,4,12},{0,4,1}).first;
-    CHECK(swapped[0].visits < swapped[1].visits);
-    auto mix = compare(0,{0,10,2},{0,-10,2},.2,2).second;
-    CHECK(mix.score_mean == 0);
-    CHECK(mix.score_stdev() == Catch::Approx(std::sqrt(104.)));
-    CHECK(std::abs(mix.mean_utility) < 1e-10);
 }
 
 }  // namespace

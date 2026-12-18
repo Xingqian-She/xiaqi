@@ -43,6 +43,8 @@ void check_score(const GoEnv& env, EndReason reason, int black_result, double ma
     CHECK(result->reason == reason);
     CHECK(result->black_result == black_result);
     CHECK(result->black_margin == margin);
+    CHECK(result->outcome_for(Player::Black) == black_result);
+    CHECK(result->outcome_for(Player::White) == -black_result);
 }
 
 TEST_CASE("black starts on an empty board with all 82 actions") {
@@ -222,6 +224,7 @@ TEST_CASE("resignation records the winner without adding a move") {
         CHECK(env.result()->reason == EndReason::Resignation);
         CHECK(env.result()->black_result == (resigning == Player::Black ? -1 : 1));
         CHECK_FALSE(env.result()->black_margin);
+        CHECK(env.result()->outcome_for(resigning) == -1);
         CHECK(env.move_count() == moves);
         CHECK(env.board() == before);
         CHECK(env.to_play() == resigning);

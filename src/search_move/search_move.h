@@ -39,7 +39,7 @@ std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator&
                                                 int segment_length = kDefaultSegmentLength);
 
 struct RuleLeaf {
-    std::optional<TerminalScore> terminal;  ///< 终局下一执子方的胜负和精确净目数。
+    std::optional<int> terminal_value;  ///< 非终局为空，否则是终局下一执子方的胜负，和棋为 0。
     std::vector<ActionId> legal;
     size_t anchor_depth = 0;  ///< 该请求依赖的局部 ROOT 在整树的深度。
     torch::Tensor observation;  ///< 首次建立分段时的独立 CPU FP32 [18,9,9]，其余未定义。
@@ -67,7 +67,6 @@ struct SelfPlaySearchOptions {
     double slow_probability = .25;
     int segment_length = kDefaultSegmentLength;  ///< 正数为重编码周期。
     double noise_fraction = 0, noise_concentration = 10;
-    double dynamic_score_utility_factor = kDefaultScoreFactor;
     std::optional<double> temperature_end;  ///< [0,temperature]。缺省保持固定温度。
     /// 根据已实走手数从 temperature 向终值衰减，半衰期为两倍边长。负手数抛 invalid_argument。
     double move_temperature(int played) const;

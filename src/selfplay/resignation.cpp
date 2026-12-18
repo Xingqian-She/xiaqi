@@ -39,7 +39,7 @@ void TrialGroup::add(const ResignTrials& trials, GameResult result, int moves) {
         auto hit = trials.hits[i];
         if (!hit.turn) continue;
         auto& total = counts[i];
-        int outcome = hit.player == Player::Black ? result.black_result : -result.black_result;
+        const int outcome = result.outcome_for(hit.player);
         if (outcome > 0) ++total.wins;
         else if (outcome < 0) ++total.losses;
         else ++total.draws;

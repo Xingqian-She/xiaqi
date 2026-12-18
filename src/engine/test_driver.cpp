@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
             throw std::runtime_error("test timed out waiting for save_and_quit");
     };
     xiaqi::engine::ServerObserver observer;
-    observer.before_update = [&](int64_t next, const xiaqi::MuZeroModel& model) {
+    observer.before_update = [&](int64_t next, const xiaqi::PolicyValueModel& model) {
         if (next != step) return;
         model.named_parameters()["value.second.weight"].register_hook([&](const torch::Tensor&) {
             pause("backward_started", step);

@@ -100,30 +100,36 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((await engine.request("eval_move", prefix=invalid, budget=4))["ok"])
             await engine.request("save_and_quit")
 
-    async def test_score_probe_tracks_komi_and_omits_censored_scores(self):
+    async def test_value_probe_uses_turn_perspective_and_leaves_the_pool_unallocated(self):
         async with self.engine() as engine:
-            check = await engine.request("score_probe", game=dict(game(1), komi=7.5))
-            rows = check["result"]["rows"]
-            self.assertEqual([row["points"] for row in rows], [-7.5, 7.5])
+            async def probe(record):
+                reply = await engine.request("value_probe", game=record)
+                self.assertTrue(reply["ok"], reply)
+                rows = reply["result"]["rows"]
+                for i, row in enumerate(rows):
+                    self.assertEqual(set(row), {"ply", "target", "v"})
+                    self.assertEqual(row["ply"], i)
+                    self.assertTrue(-1 <= row["v"] <= 1)
+                return rows
+
+            rows = await probe(dict(game(1), komi=7.5))
             self.assertEqual([row["target"] for row in rows], [-1, 1])
-            for row in rows:
-                self.assertLessEqual(row["lo"], row["hi"])
-                self.assertLessEqual(abs(row["exact"]), 1)
-                self.assertGreaterEqual(row["nll"], 0)
-                self.assertGreaterEqual(row["cdf"], 0)
-                self.assertGreater(row["stdev"], 0)
-            resign = dict(game(2), record_text="0", move_count=1, black_result=1, end_reason="resignation")
-            row, = (await engine.request("score_probe", game=resign))["result"]["rows"]
-            self.assertEqual(set(row), {"ply", "target", "v"})
-            metrics = summarize(rows+[row])
-            self.assertEqual((metrics["roots"], metrics["scored"]), (3, 2))
-            self.assertNotIn("nll", summarize([row]))
-            self.assertLessEqual(metrics["combined_mae"],
-                                 metrics["statistics_mae"] + metrics["approximation_mae"] + 1e-8)
+            draw = await probe(dict(game(2), komi=0, black_result=0))
+            self.assertEqual([row["target"] for row in draw], [0, 0])
+            resign = dict(game(3), record_text="0", move_count=1, black_result=1, end_reason="resignation")
+            row, = await probe(resign)
+            self.assertEqual(row["target"], 1)
+            self.assertEqual(await probe(dict(resign, record_text="", move_count=0, black_result=-1)), [])
             self.assertFalse((await engine.request("status"))["result"]["pool_allocated"])
             await engine.request("save_and_quit")
 
-    async def test_four_move_trace_keeps_the_slow_mask_and_restores_both_score_predictions(self):
+    def test_value_brier_counts_a_draw_as_half_a_win(self):
+        rows = [{"v": 1, "target": 1}, {"v": -1, "target": 0}, {"v": 1, "target": -1}]
+        self.assertEqual(summarize(rows), {"roots": 3, "value_brier": 1.25 / 3})
+        with self.assertRaises(ValueError):
+            summarize([])
+
+    async def test_four_move_trace_keeps_the_slow_mask_and_restores_values(self):
         cfg = settings()
         cfg["training"].update(unroll=5)
         cfg["selfplay"].update(budget_mode="mixed", fast_budget=100, slow_budget=600)
@@ -133,22 +139,21 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
         async with open_engine(self.root, cfg, lambda *_: None) as engine:
             state = (await engine.request("add_games", games=[traced]))["result"]
             self.assertEqual(state["accepted"], [51])
-            before = (await engine.request("score_probe", game=traced))["result"]["rows"]
-            self.assertEqual([r["points"] for r in before], [-7, 7, -7, 7])
+            before = (await engine.request("value_probe", game=traced))["result"]["rows"]
             self.assertEqual([r["target"] for r in before], [-1, 1, -1, 1])
             self.assertTrue((await engine.request("train", steps=1, on_event=metrics.append))["ok"])
             heads = metrics[0]["heads"]
             self.assertEqual([s["count"] for s in heads["policy"]["by_depth"]], [2, 1, 1, 0, 0, 0])
-            for key in ("value", "score_pdf", "score_cdf", "score_mean", "score_stdev"):
-                self.assertEqual([s["count"] for s in heads[key]["by_depth"]], [4, 4, 3, 2, 1, 0])
-            after = (await engine.request("score_probe", game=traced))["result"]["rows"]
-            for key in ("mean", "stdev", "nll"):
-                self.assertNotEqual(before[0][key], after[0][key])
+            self.assertEqual(set(heads), {"policy", "value"})
+            self.assertEqual([s["count"] for s in heads["value"]["by_depth"]], [4, 4, 3, 2, 1, 0])
+            self.assertEqual([heads[h]["weight"] for h in ("policy", "value")], [1, 1])
+            after = (await engine.request("value_probe", game=traced))["result"]["rows"]
+            self.assertNotEqual(before[0]["v"], after[0]["v"])
             saved = (await engine.request("save_and_quit"))["result"]
         async with open_engine(self.root, cfg, lambda *_: None) as engine:
             self.assertTrue((await engine.request("load_checkpoint", path=saved["path"],
                                                   snapshot_id=saved["snapshot_id"]))["ok"])
-            self.assertEqual((await engine.request("score_probe", game=traced))["result"]["rows"], after)
+            self.assertEqual((await engine.request("value_probe", game=traced))["result"]["rows"], after)
             await engine.request("save_and_quit")
 
     async def test_fixed_pool_overfit_with_failing_trace(self):

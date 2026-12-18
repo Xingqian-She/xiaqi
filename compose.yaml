@@ -1,9 +1,12 @@
-name: xiaqi-muzero
+name: xiaqi-go
 
 services:
   dev:
-    build: ./docker
-    image: xiaqi/muzero-dev:local
+    build:
+      context: ./docker
+      args:
+        - PYTORCH_REGISTRY
+    image: xiaqi/dev:local
     init: true
     gpus: all
     entrypoint: []

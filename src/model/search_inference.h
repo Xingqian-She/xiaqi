@@ -39,7 +39,7 @@ struct InferenceStats {
 class SearchInference {
 public:
     /// max_prefix_length 是单段最多解码的动作数，须为正；整树可跨越任意多个段。
-    SearchInference(MuZeroModel& model, int board_size, int slots, int max_budget, int max_prefix_length, bool cached,
+    SearchInference(PolicyValueModel& model, int board_size, int slots, int max_budget, int max_prefix_length, bool cached,
                     bool profile = false);
     SearchInference(const SearchInference&) = delete;
     SearchInference& operator=(const SearchInference&) = delete;
@@ -66,7 +66,7 @@ private:
                              const PreparedRoot& root, const torch::Tensor& cross);
     PreparedRoot real_context(std::span<const int> slots, const torch::Tensor& ids, const torch::Tensor& memory);
     torch::Tensor real_cross(std::span<const int> slots, const torch::Tensor& ids) const;
-    MuZeroModel& model_;
+    PolicyValueModel& model_;
     int side_, slots_, depth_;
     int64_t capacity_;
     uint64_t task_;

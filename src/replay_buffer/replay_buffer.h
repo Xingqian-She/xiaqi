@@ -60,9 +60,6 @@ struct TrainingBatch {
     torch::Tensor value_target;      ///< float32 [B,K+1]，各位置执子方视角
     torch::Tensor policy_mask;       ///< bool [B,K+1]
     torch::Tensor value_mask;        ///< bool [B,K+1]，含真实终局
-    torch::Tensor score_target;      ///< float64 [B,K+1]，各位置执子方视角的终局净分差（目）
-    torch::Tensor score_offset;  ///< float64 [B,K+1]，有计分时黑为负贴目、白为正贴目，其余为零。
-    torch::Tensor score_mask;        ///< bool [B,K+1]，真实位置有终局计分时为真
     std::vector<BoardSymmetry> symmetries;  ///< 每行的坐标变换，与 starts 一一对应。
 };
 

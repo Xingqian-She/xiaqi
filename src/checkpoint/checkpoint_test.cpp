@@ -6,7 +6,7 @@
 
 namespace xiaqi {
 namespace {
-AdamWSnapshot initial_record(const MuZeroModel& model) {
+AdamWSnapshot initial_record(const PolicyValueModel& model) {
     AdamWSnapshot state;
     state.groups.emplace_back();
     for (const auto& p : model.named_parameters()) state.groups.front().names.push_back(p.key());
@@ -16,7 +16,7 @@ AdamWSnapshot initial_record(const MuZeroModel& model) {
 TEST_CASE("weights are independently readable while resume verifies the training section") {
     test_checkpoint::Directory directory;
     auto path = directory.path / "checkpoints" / "state.pt";
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     auto saved = write_checkpoint(path,model,0,initial_record(model));
     CHECK_NOTHROW(verify_checkpoint(saved,model.config()));
     auto loaded = read_checkpoint(path,model.config(),torch::kCPU);
@@ -48,9 +48,9 @@ TEST_CASE("weights are independently readable while resume verifies the training
 TEST_CASE("reusing a disk recovery point also checks its weights and version metadata") {
     test_checkpoint::Directory directory;
     auto path = directory.path / "latest.pt";
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     auto saved = write_checkpoint(path,model,0,initial_record(model));
-    // v4 的模型段紧接在 1024 字节头之后。两种损坏分别发生在相互独立的区域。
+    // 模型段紧接在 1024 字节头之后。两种损坏分别发生在相互独立的区域。
     std::streamoff offset = 0;
     SECTION("weight section") { offset = 1024; }
     SECTION("snapshot header") { offset = 48; }
@@ -68,7 +68,7 @@ TEST_CASE("reusing a disk recovery point also checks its weights and version met
 
 TEST_CASE("exported weights carry model identity but cannot resume") {
     test_checkpoint::Directory directory;
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     ModelOrigin origin{"experiment","digest"};
     auto saved = write_weights(directory.path/"weights.pt",model,10,origin);
     REQUIRE(saved.weights_only);
@@ -78,7 +78,7 @@ TEST_CASE("exported weights carry model identity but cannot resume") {
 }
 
 TEST_CASE("snapshot validation checks stable parameter identity tensor shape and per-parameter steps") {
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     auto snapshot = initial_record(model);
     auto& group = snapshot.groups.front();
     auto name = group.names.front();

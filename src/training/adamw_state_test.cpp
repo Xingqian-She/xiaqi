@@ -6,7 +6,7 @@ namespace {
 using namespace training_test;
 
 TEST_CASE("each registered parameter has the specified decoupled shrinkage with a defined zero gradient") {
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     AdamWSettings options{.lr = .1, .weight_decay = .2, .amsgrad = true};
     auto config = initial_adamw(model,options);
     auto opt = restore_adamw(model,config,0);

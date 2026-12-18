@@ -28,7 +28,7 @@ int main() {
 const auto mixed = pool.sample_batch(2, 3, rng, {.augment_symmetries = true, .min_policy_visits = 600});
 ```
 
-固定预算训练也开启增强，将 `min_policy_visits` 设为 1。起点抽完后，每行独立等概率抽一个变换，使用调用方传入的同一随机数引擎。`starts[b]` 给出 `(game_id,t)`，用 `symmetries[b]` 和相同访问门槛调用确定性窗口即可逐行复核。批次含各自带掩码的策略、胜负与净分差，以及同形状的 `score_offset` 有符号贴目，张量在棋局淘汰后仍可使用。 [字段和采样契约](replay_buffer.h) · [窗口示例](../training_window/README.md)
+固定预算训练也开启增强，将 `min_policy_visits` 设为 1。起点抽完后，每行独立等概率抽一个变换，使用调用方传入的同一随机数引擎。`starts[b]` 给出 `(game_id,t)`，用 `symmetries[b]` 和相同访问门槛调用确定性窗口即可逐行复核。批次包含策略和胜负标签以及各自的掩码，张量在棋局淘汰后仍可使用。 [字段和采样契约](replay_buffer.h) · [窗口示例](../training_window/README.md)
 
 `target_windows` 计量目标起点数。只要去掉当前最小 `game_id` 的整盘后仍能达到目标，池就淘汰该盘。例如目标为 5，最新两盘各有 3 手，池会保留这两盘的全部 6 个起点。零手认输按整盘接收，贡献零个起点。`status().ready` 表示起点总数已达 `min_train_windows`。
 

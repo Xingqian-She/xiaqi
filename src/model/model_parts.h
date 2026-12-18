@@ -84,22 +84,13 @@ private:
     torch::Tensor gain_raw_;
 };
 
-class PredictionHead : public torch::nn::Module {
+class ValueHead : public torch::nn::Module {
 public:
-    /// initial_scale 仅缩放末层初始权重。forward 将最后一维 width 映射到 output。
-    PredictionHead(int width, int output, double initial_scale = 1.);
+    explicit ValueHead(int width);
+    /// Decoder 的 FP32 隐状态 [B,L,D] -> 各位置执子方的胜负价值 [B,L]，范围 [-1,1]。
     torch::Tensor forward(const torch::Tensor& hidden);
 private:
     torch::nn::Linear first_, second_;
-};
-
-class ScoreBelief : public torch::nn::Module {
-public:
-    explicit ScoreBelief(int width);
-    /// 已校验的 hidden[B,L,D] 和棋盘边长 -> 所有面积差的原始 logits。
-    torch::Tensor forward(const torch::Tensor& hidden, int64_t side);
-private:
-    torch::nn::Linear state_, coordinate_, readout_;
 };
 
 }  // namespace xiaqi

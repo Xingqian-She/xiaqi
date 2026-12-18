@@ -26,6 +26,11 @@ struct GameResult {
     EndReason reason;
     int black_result;                    ///< 黑胜 +1、和棋 0、白胜 -1。
     std::optional<double> black_margin;  ///< 黑面积减白面积再减贴目。认输时为空。
+
+    /// 以 player 为己方，胜、和、负分别返回 +1、0、−1。计分与认输共用此约定。
+    int outcome_for(Player player) const noexcept {
+        return player == Player::Black ? black_result : -black_result;
+    }
 };
 
 /// 一盘固定 9×9、禁止自杀、采用位置超级劫和面积计分的真实对局。

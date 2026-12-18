@@ -109,12 +109,6 @@ export function renderTurn(round, game, step, position, view) {
     ["p_logit","—",number(action?.p_logit)], ["p_noise","—",number(action?.p_noise)],
     ["v",number(v),action ? number(-k * action.v) : "—"],
     ["mean",number(mean),action ? number(k * action.mean) : "—"],
-    ["综合效用",number(root && k * root.utility),action ? number(k * action.utility) : "—"],
-    ["回传均值（目）",number(root && k * root.score_mean),action ? number(k * action.score_mean) : "—"],
-    ["回传标准差（目）",number(root?.score_stdev),number(action?.score_stdev)],
-    ["模型均值（目）",number(root && k * root.model_score_mean),"—"],
-    ["模型标准差（目）",number(root?.model_score_stdev),"—"],
-    ["动态中心（目）",number(root && k * root.score_center),"—"],
     ["count",root?.count ?? "—",action?.count ?? "—"]
   ];
   $("fields").replaceChildren(...fields.map(cells => {
@@ -162,7 +156,8 @@ export function renderPlot(round, game, step, jump) {
   }
   if (step) shape(plot,"path",{d:`M${x(step-1)} 5v125`,stroke:"#3d514b","stroke-dasharray":"3,3"});
   plot.onclick = event => jump(1+Math.round((event.clientX-plot.getBoundingClientRect().left-left)/span*(n-1)));
-  $("hits").replaceChildren(`黑 / 白触发线 ±${Math.abs(threshold)} · 点击曲线跳转。`);
+  const hint = threshold == null ? "" : `黑 / 白触发线 ±${Math.abs(threshold)} · `;
+  $("hits").replaceChildren(hint + "点击曲线跳转。");
   if (!game.hits.length) $("hits").append("本盘未触发试算。");
   for (const hit of game.hits) {
     const button = element("button",`${hit.threshold} · ${side[hit.player]} 第 ${hit.turn} 手`);

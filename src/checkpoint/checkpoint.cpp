@@ -25,8 +25,8 @@ namespace {
 using Tuple = c10::ivalue::Tuple;
 using Bytes = std::vector<char>;
 constexpr size_t header_size = 1024;
-constexpr const char* format = "XIAQI-4/row-major-cls-pi-root-0/mt19937_64";
-constexpr const char* weights_format = "XIAQI-4/row-major-cls-pi-root-0/weights";
+constexpr const char* format = "XIAQI-5/row-major-cls-pi-root-0/mt19937_64";
+constexpr const char* weights_format = "XIAQI-5/row-major-cls-pi-root-0/weights";
 
 struct Header {
     CheckpointInfo info;
@@ -249,7 +249,7 @@ double AdamWSettings::learning_rate(int64_t t) const {
     return t >= warmup_steps ? lr : lr * (static_cast<double>(t) / warmup_steps);
 }
 
-void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, int64_t model_step) {
+void validate_snapshot(const AdamWSnapshot& snapshot, const PolicyValueModel& model, int64_t model_step) {
     auto parameters = model.named_parameters();
     std::set<std::string> seen;
     for (const auto& group : snapshot.groups) {
@@ -280,7 +280,7 @@ void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, 
 
 std::string snapshot_token() { return new_id(); }
 
-static CheckpointInfo write_file(const fs::path& path, const MuZeroModel& model, int64_t step,
+static CheckpointInfo write_file(const fs::path& path, const PolicyValueModel& model, int64_t step,
                                  const ModelOrigin& origin, const AdamWSnapshot* optimizer,
                                  const std::mt19937_64* sampler) {
     if (optimizer) validate_snapshot(*optimizer, model, step);
@@ -314,12 +314,12 @@ static CheckpointInfo write_file(const fs::path& path, const MuZeroModel& model,
     return h.info;
 }
 
-CheckpointInfo write_checkpoint(const fs::path& path, const MuZeroModel& model, int64_t step,
+CheckpointInfo write_checkpoint(const fs::path& path, const PolicyValueModel& model, int64_t step,
                                 const AdamWSnapshot& optimizer, const ModelOrigin& origin, const std::mt19937_64& sampler) {
     return write_file(path,model,step,origin,&optimizer,&sampler);
 }
 
-CheckpointInfo write_weights(const fs::path& path, const MuZeroModel& model, int64_t step, const ModelOrigin& origin) {
+CheckpointInfo write_weights(const fs::path& path, const PolicyValueModel& model, int64_t step, const ModelOrigin& origin) {
     return write_file(path,model,step,origin,nullptr,nullptr);
 }
 
@@ -328,7 +328,7 @@ LoadedCheckpoint read_checkpoint(const fs::path& path, const ModelConfig& expect
     Reader reader(fs::absolute(path), expected);
     if (mode == LoadMode::Resume && reader.header.info.weights_only)
         throw std::runtime_error("training_state_required: weights archive");
-    auto model = std::make_shared<MuZeroModel>(expected);
+    auto model = std::make_shared<PolicyValueModel>(expected);
     {  // 训练段反序列化前释放独立的 FP32 权重副本。
         auto weights = reader.section(Section::Weights).toGenericDict();
         auto params = model->named_parameters();
@@ -354,7 +354,7 @@ LoadedCheckpoint read_checkpoint(const fs::path& path, const ModelConfig& expect
     return {reader.header.info, std::move(model), std::move(optimizer), sampler};
 }
 
-AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& model) {
+AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const PolicyValueModel& model) {
     Reader reader(expected.path, model.config());
     reader.require_identity(expected);
     reader.read_section(Section::Weights, nullptr);

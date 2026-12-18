@@ -217,7 +217,7 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
     }
     if (name == "eval_move") {
         auto env = probe_position(settings_.selfplay.rules,args.at("prefix"));
-        // 配对评测统一预算、分段和效用，两个训练配置各自的采棋参数不带入比赛。
+        // 换色对弈统一预算并使用默认段长，双方各自的采棋参数不带入比赛。
         auto move = search_and_play(env,model_root_evaluator(trainer_.model()),SearchLimits{field<int>(args,"budget")});
         Json result{{"action",move->move.action},{"v",move->root_value},{"terminal",env.result().has_value()}};
         if (auto end = env.result()) {
@@ -226,8 +226,8 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         }
         return result;
     }
-    if (name == "score_probe") {
-        return {{"rows",score_probe(trainer_.model(),game_from_row(args.at("game")),settings_.training.mini_batch_size)}};
+    if (name == "value_probe") {
+        return {{"rows",value_probe(trainer_.model(),game_from_row(args.at("game")),settings_.training.mini_batch_size)}};
     }
     if (name == "search_probe") {
         if (collection_) throw std::logic_error("selfplay already active");

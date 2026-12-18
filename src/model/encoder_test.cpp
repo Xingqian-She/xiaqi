@@ -12,7 +12,7 @@ TEST_CASE("stem normalizes channels independently and root memory follows board 
     torch::NoGradGuard guard;
     auto c = test_model::small();
     c.layer_scale = 0;  // Encoder 的残差分支关闭，直接读到 stem 的输出。
-    MuZeroModel model(c);
+    PolicyValueModel model(c);
     auto p = model.named_parameters();
     auto conv = p["encoder.stem.input.weight"];
     conv.zero_();
@@ -54,7 +54,7 @@ TEST_CASE("axial RoPE rotates every CLS plane by pi and places tengen at the ori
 }
 
 TEST_CASE("first training configuration has exactly the six registered parameter subtotals") {
-    MuZeroModel model;
+    PolicyValueModel model;
     std::array<int64_t,6> totals{};
     for (const auto& p : model.named_parameters()) {
         const auto& name = p.key();
@@ -66,12 +66,12 @@ TEST_CASE("first training configuration has exactly the six registered parameter
         else if (name == "encoder.cls" || name == "decoder.input.root") totals[3] += p.value().numel();
         else if (name == "decoder.input.projection.weight") totals[4] += p.value().numel();
         else {
-            REQUIRE((name.starts_with("policy.") || name.starts_with("score.") || name.starts_with("belief.") || name.starts_with("value.")));
+            REQUIRE((name.starts_with("policy.") || name.starts_with("value.")));
             totals[5] += p.value().numel();
         }
     }
-    CHECK(totals == std::array<int64_t,6>{10742784,231309312,38356992,1536,589824,2411009});
-    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 283411457);
+    CHECK(totals == std::array<int64_t,6>{10742784,231309312,38356992,1536,589824,1770241});
+    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 282770689);
 }
 
 }  // namespace

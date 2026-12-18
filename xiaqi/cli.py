@@ -8,7 +8,7 @@ from .schedule import duration_seconds
 
 def parser(*, host: bool = False) -> argparse.ArgumentParser:
     """构造业务参数，启动器可在此基础上添加构建和只读服务命令。"""
-    cli = argparse.ArgumentParser(description="9×9 MuZero 自对弈与训练")
+    cli = argparse.ArgumentParser(description="Xiaqi 9×9 围棋自对弈与训练")
     if host:
         cli.add_argument("--build", action="store_true", help="在子命令前显式重建开发镜像")
     commands = cli.add_subparsers(dest="command", required=True)

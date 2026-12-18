@@ -36,7 +36,7 @@ struct AdamWSnapshot {
 };
 
 /// 验证组选项、所有注册参数恰属一组、每参步数与矩的形状和类型。错误抛 invalid_argument。
-void validate_snapshot(const AdamWSnapshot& snapshot, const MuZeroModel& model, int64_t model_step);
+void validate_snapshot(const AdamWSnapshot& snapshot, const PolicyValueModel& model, int64_t model_step);
 
 enum class LoadMode { Weights, Resume };
 /// 仅在成功更新时提交。game_id 是参与本步抽样的池所见的最大持久 ID。
@@ -66,19 +66,19 @@ struct CheckpointInfo {
 };
 struct LoadedCheckpoint {
     CheckpointInfo info;
-    std::shared_ptr<MuZeroModel> model;
+    std::shared_ptr<PolicyValueModel> model;
     std::optional<AdamWSnapshot> optimizer;
     std::mt19937_64 sampler;  ///< 仅 Resume 模式有效。
 };
 
 /// 串行借用同一步的模型及具名 CPU 状态。写同目录临时文件，关闭后原子替换。
 /// 失败抛异常，原目标可读，调用方继续持有传入状态。第 0 步允许空历史。
-CheckpointInfo write_checkpoint(const std::filesystem::path& path, const MuZeroModel& model,
+CheckpointInfo write_checkpoint(const std::filesystem::path& path, const PolicyValueModel& model,
                                 int64_t model_step, const AdamWSnapshot& optimizer,
                                 const ModelOrigin& origin = {}, const std::mt19937_64& sampler = std::mt19937_64{});
 
 /// 仅导出 FP32 权重和来源，不可续训。独占临时文件，验证后替换，失败保留旧文件。
-CheckpointInfo write_weights(const std::filesystem::path& path, const MuZeroModel& model,
+CheckpointInfo write_weights(const std::filesystem::path& path, const PolicyValueModel& model,
                              int64_t step, const ModelOrigin& origin);
 
 /// 先校验格式、配置和独立数据段，再产生指定设备的新模型。Weights 只读模型段。
@@ -88,7 +88,7 @@ LoadedCheckpoint read_checkpoint(const std::filesystem::path& path, const ModelC
 
 /// 已卸载的优化器按快照标识和步数取回。流式核对权重，只反序列化训练段。
 /// 路径被替换、内容损坏或模型配置不匹配时抛异常。
-AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const MuZeroModel& model);
+AdamWSnapshot read_optimizer(const CheckpointInfo& expected, const PolicyValueModel& model);
 
 /// 复用已提交的完整恢复点前，核对身份、配置及两段内容校验和。流式读取，不创建模型或优化器。
 void verify_checkpoint(const CheckpointInfo& expected, const ModelConfig& config);

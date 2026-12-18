@@ -44,7 +44,7 @@ flowchart LR
 
 开启或放宽需同一档在相邻两个窗口都合格，当前档不合格立即收紧或关闭。合格档优先节省总手数多者，并列优先更严格者。用独立随机源无放回选定最多五分之一开局可认输，其余强制完局。单轮允许名单在数据库持久化，补采仅将仍缺少的开局映射到本次序号。详见[统计与中断测试](resignation_test.py)。
 
-在 `events.jsonl` 查 `resign_decision` 的阈值、各档误判数和可节省搜索手数，`collection_health` 的实际认输率、缓存与吞吐，以及 `score_coverage` 的分差标签数与胜负标签数之比。每次采棋结束检查缓存为零、宽样本命中率低于 50% 或完整轮次吞吐较上次减半等异常。仅报警，保留原搜索预算。
+在 `events.jsonl` 查 `resign_decision` 的阈值、各档误判数和可节省搜索手数，`collection_health` 的实际认输率、缓存与吞吐。每次采棋结束检查缓存为零、宽样本命中率低于 50% 或完整轮次吞吐较上次减半等异常。仅报警，保留原搜索预算。
 
 ## 实验目录与续训
 
@@ -57,7 +57,7 @@ flowchart LR
 | `viewer/`、`resignation.jsonl` | 五轮展示、未完成轮次的诊断片段和长期试算，独立于棋谱 |
 | `backups/backup-*.tar` | 开启 `run.archive_on_checkpoint` 后保留两份独立恢复包，详见[备份手册](backup/README.md) |
 
-已有 go9 设置 `checkpoint_interval_seconds=86400`、`archive_interval_steps=0`、`archive_on_checkpoint=true`，每 24 小时和正常结束时归档。相同版本复用已验证的纯权重，退出时有新棋谱也会保存。普通本机运行不触发网盘同步。迁移时用[云端续训手册](cloud/README.md)的打包、启动与恢复命令。
+计划在云端续训时，在新实验配置的 `[run]` 中设置 `archive_on_checkpoint=true`。完整归档随检查点产生，普通本机运行不会触发网盘同步。详见[云端续训手册](cloud/README.md)。
 
 [首训配置](configs/first_train.toml) 使用空间/深度 RoPE **24/14**，配置字段以模板为准。`[run]` 中 `steps=100` 只作为缺省任务量，`page_size=64` 控制回填。`checkpoint_interval_seconds=7200` 按实际耗时触发，采棋时允许在推理批之间保存，整步执行中顺延到步末。没有新更新就不重复写大文件，已过期时首次完成更新即可保存。成功发布才重置周期。退出补存未发布更新。`archive_interval_steps=100` 每百步另导出权重，0 关闭周期归档。第 0 步单独导出。配置摘要绑定引擎与逻辑轮长，禁止换实验、改训练配置后直接续训。
 
@@ -71,14 +71,14 @@ flowchart LR
 4. 断电或重启后先停写，备份实验目录，执行下列命令。`inspect` 即使索引损坏仍能列出文件。`doctor NAME` 只核对配置和索引，`--verify` 会实际加载完整文件并开库核对。只在需要切换恢复点时运行 `recover`，将示例路径换成检查过的候选。该命令核对身份、步数、内容与库后切换索引，保留其他候选。确认后再续训。
 
 ```sh
-python launch.py inspect go9
-python launch.py doctor go9 --verify
-python launch.py recover go9 --snapshot checkpoints/state-000120-0123456789abcdef0123456789abcdef.pt
-python launch.py doctor go9 --verify
-python launch.py resume go9 --mode mixed --duration 8.5h
+python launch.py inspect model-a
+python launch.py doctor model-a --verify
+python launch.py recover model-a --snapshot checkpoints/state-000120-0123456789abcdef0123456789abcdef.pt
+python launch.py doctor model-a --verify
+python launch.py resume model-a --mode mixed --duration 8.5h
 ```
 
-`python launch.py export go9` 可在停机时再次导出**当前**权重。完整文件均不可用时，只能找回同实验完整备份。历史权重不能恢复 AdamW 和采样流。不要重命名旧文件伪装当前进度，勿用空库覆盖损坏的库。所有维护命令都要取得实验锁。
+`python launch.py export model-a` 可在停机时再次导出**当前**权重。完整文件均不可用时，只能找回同实验完整备份。历史权重不能恢复 AdamW 和采样流。不要重命名旧文件伪装当前进度，勿用空库覆盖损坏的库。所有维护命令都要取得实验锁。
 
 ## 随机性与恢复边界
 
@@ -100,7 +100,7 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 | [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [混合闭环](collection_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
 | [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
 
-## 离线校准与换色对弈
+## 离线评估与换色对弈
 
 先用独立实验采集并冻结留出棋谱。测试集按整盘划分，使用不同的采棋种子。以下命令在容器的 `/workspace` 运行，`model-a` 和 `model-b` 表示有完整最新快照的训练实验，`test-games` 是另一次采集的实验。评测期间各实验须空闲。
 
@@ -109,10 +109,8 @@ python -m xiaqi.evaluate model-a test-games --games 32
 python -m xiaqi.match model-a model-b test-games --pairs 8 --plies 6 --budget 64
 ```
 
-[校准](evaluate.py) 核对实验身份后加载最新快照的模型段，从留出库取最近的完整对局。按所有实走前局面等权汇总，长局占比会更高。`value_brier` 和 `belief_win_brier` 以和棋半胜计算。`nll` 与 `cdf` 沿用训练定义。`coverage_90` 是真实分差落入预测 5% 至 95% 分位区间的比例，离散端点可使覆盖偏高。按预测标准差每 5 目分组，比较组内 RMSE 与标准差的均方根，并检查均值偏差。认输盘只参与纯胜负评估。
+[价值评估](evaluate.py) 加载最新快照的模型段，逐盘调用 [`value_probe`](../src/engine/value_probe.cpp)。每个实走前的局面权重相同，长局贡献更多。`value_brier` 是 `((v − target) / 2)²` 的平均值，和棋折算为半胜。零手认输不产生评估局面。留出集没有可评估局面时报错。
 
-在同一根中心下，`approximation_mae` 比较按完整分布直接加权与只用分布矩求期望，`statistics_mae` 比较用分布矩与用统计头，`combined_mae` 比较最终近似与完整分布。各项为未乘权重的平均绝对差，不能直接相加。留出集的结果来自采集策略，换策略后需另做对局验证。
+[换色对弈](match.py) 同时加载两份权重，取留出棋谱前若干手，开局去重后每个开局换色两局。两方统一用确定性 `search_and_play`，段长 5，关闭根噪声、认输和温度采样，规则与手数上限设置须一致。返回左方折算胜率、平均净分、快照身份及逐盘实走序列。小样本用来发现异常，评估棋力还需要多种子和更多配对开局。
 
-[换色对弈](match.py) 同时加载两份权重，取留出棋谱前若干手，开局去重后每个开局换色两局。两方统一用确定性 `search_and_play`，分差权重 0.20，段长 5，关闭根噪声、认输和温度采样，规则与手数上限设置须一致。返回左方折算胜率、平均净分、快照身份及逐盘实走序列。小样本用来发现异常，评估棋力还需要多种子和更多配对开局。
-
-改变模型、预算、效用或训练字段会影响 `config_hash`，直接改 `runs/<实验名>/config.toml` 会被一致性校验拒绝。对照实验在创建前生成各自配置，保留原始实验目录和快照。
+改变模型、预算或训练字段会影响 `config_hash`，直接改 `runs/<实验名>/config.toml` 会被一致性校验拒绝。对照实验在创建前生成各自配置，保留原始实验目录和快照。

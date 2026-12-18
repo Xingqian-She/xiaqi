@@ -10,12 +10,18 @@ void check_chunk(int64_t B, int64_t m) {
 
 }  // namespace
 
+void StepOptions::validate() const {
+    check_chunk(batch_size, mini_batch_size);
+    if (unroll < 0 || min_policy_visits < 1)
+        throw std::invalid_argument("invalid unroll or min_policy_visits");
+}
+
 CheckpointSaveError::CheckpointSaveError(const std::string& reason, std::optional<CheckpointInfo> previous)
     : std::runtime_error(reason), last_checkpoint(std::move(previous)) {}
 
 Trainer::Trainer(ModelConfig config, torch::Device device, AdamWSettings options,
                  uint64_t seed, ModelOrigin origin)
-    : model_(std::make_shared<MuZeroModel>(config)), options_(options), sampler_(seed), origin_(std::move(origin)) {
+    : model_(std::make_shared<PolicyValueModel>(config)), options_(options), sampler_(seed), origin_(std::move(origin)) {
     options.validate();
     model_->to(device);
 }
@@ -24,12 +30,12 @@ void Trainer::require_usable_model() const {
     if (failed_update_) throw std::logic_error("failed optimizer update requires checkpoint recovery");
 }
 
-MuZeroModel& Trainer::model() {
+PolicyValueModel& Trainer::model() {
     require_usable_model();
     return *model_;
 }
 
-const MuZeroModel& Trainer::model() const {
+const PolicyValueModel& Trainer::model() const {
     require_usable_model();
     return *model_;
 }
@@ -48,20 +54,19 @@ void Trainer::require_training() const {
     require_usable_model();
 }
 
-TrainMetrics backward_batch(MuZeroModel& model, const TrainingBatch& batch, int64_t mini_batch_size) {
+TrainMetrics backward_batch(PolicyValueModel& model, const TrainingBatch& batch, int64_t mini_batch_size) {
     model.zero_grad(true);
     try {
         auto counts = count_labels(batch);
         const auto B = batch.actions.size(0);
         check_chunk(B, mini_batch_size);
         if (counts.total == std::array<int64_t, HeadCount>{}) throw std::invalid_argument("batch has no supervision");
-        auto sums = torch::zeros({SumRows, batch.actions.size(1) + 1}, torch::kFloat64);
+        auto sums = torch::zeros({HeadCount, batch.actions.size(1) + 1}, torch::kFloat64);
         model.train();
         for (int64_t first = 0; first < B; first += mini_batch_size) {
             auto rows = [&](const torch::Tensor& t) { return t.narrow(0, first, mini_batch_size).to(model.device()); };
             auto predictions = model.forward(rows(batch.root_observation), rows(batch.actions), rows(batch.action_lengths));
-            auto belief = model.score_logits(predictions.hidden, batch.root_observation.size(-1));
-            auto block = loss_for_rows(predictions, belief, batch, first, mini_batch_size, counts);
+            auto block = loss_for_rows(predictions, batch, first, mini_batch_size, counts);
             if (block.loss.defined()) block.loss.backward();
             sums += block.sums;
         }
@@ -74,7 +79,7 @@ TrainMetrics backward_batch(MuZeroModel& model, const TrainingBatch& batch, int6
 
 TrainMetrics Trainer::sample_and_train(const ReplayBuffer& pool, StepOptions o, TrainingProgress progress) {
     require_training();
-    check_chunk(o.batch_size, o.mini_batch_size);
+    o.validate();
     auto rng = sampler_;
     auto batch = pool.sample_batch(o.batch_size, o.unroll, rng, {.augment_symmetries = true,
                                                                  .min_policy_visits = o.min_policy_visits});

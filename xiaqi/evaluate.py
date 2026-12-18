@@ -1,4 +1,4 @@
-"""在独立实验的完整棋谱上评估最新快照。只读权重，逐手统计校准与效用近似误差。"""
+"""在独立实验的完整棋谱上评估最新快照。按落子前局面统计胜负预测误差。"""
 
 import argparse
 import asyncio
@@ -6,7 +6,6 @@ import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from itertools import islice
-from math import sqrt
 from statistics import fmean
 
 from .checkpoints import Snapshot, latest, load
@@ -16,38 +15,10 @@ from .experiment import locked_experiment, read_config
 
 
 def summarize(rows: list[Message]) -> Message:
-    """按实走根等权，胜负以和棋半胜折算。只在真实计分盘统计分差，无标签时省略。"""
+    """按实走根等权，返回局面数和胜负 Brier 分数。和棋按半胜折算，空输入抛 ValueError。"""
     if not rows:
         raise ValueError("没有可评估的实走根")
-    stats = dict(roots=len(rows), value_brier=fmean(((r["v"] - r["target"]) / 2)**2 for r in rows))
-    scored = [r for r in rows if "points" in r]
-    if not scored:
-        return stats
-    stats.update(
-        scored=len(scored), nll=fmean(r["nll"] for r in scored), cdf=fmean(r["cdf"] for r in scored),
-        coverage_90=fmean(r["lo"] <= r["points"] <= r["hi"] for r in scored),
-        belief_win_brier=fmean((r["belief_win"] - (r["target"]+1)/2)**2 for r in scored),
-        value_belief_gap=fmean(abs(r["belief_win"] - (r["v"]+1)/2) for r in scored),
-        mean_gap=fmean(abs(r["mean"]-r["belief_mean"]) for r in scored),
-        stdev_gap=fmean(abs(r["stdev"]-r["belief_stdev"]) for r in scored),
-        approximation_mae=fmean(abs(r["gaussian"]-r["exact"]) for r in scored),
-        statistics_mae=fmean(abs(r["predicted"]-r["gaussian"]) for r in scored),
-        combined_mae=fmean(abs(r["predicted"]-r["exact"]) for r in scored),
-    )
-    for prefix in ("", "belief_"):
-        def calibration(group: list[Message]) -> Message:
-            return dict(count=len(group),
-                        bias=fmean(r[prefix+"mean"]-r["points"] for r in group),
-                        rmse=sqrt(fmean((r[prefix+"mean"]-r["points"])**2 for r in group)),
-                        rms_stdev=sqrt(fmean(r[prefix+"stdev"]**2 for r in group)))
-
-        buckets = {}
-        for r in scored:
-            lower = int(r[prefix+"stdev"] // 5) * 5
-            buckets.setdefault(lower, []).append(r)
-        stats[prefix+"calibration"] = calibration(scored)
-        stats[prefix+"by_stdev_5pt"] = {k: calibration(group) for k, group in sorted(buckets.items())}
-    return stats
+    return {"roots": len(rows), "value_brier": fmean(((r["v"] - r["target"]) / 2) ** 2 for r in rows)}
 
 
 def holdout_games(name: str, games: int) -> list[Message]:
@@ -80,7 +51,7 @@ async def evaluate(name: str, holdout: str, games: int) -> Message:
     async with evaluation_engine(name) as (engine, snap, _):
         rows = []
         for game in records:
-            rows.extend(result(await engine.request("score_probe", game=game))["rows"])
+            rows.extend(result(await engine.request("value_probe", game=game))["rows"])
         return dict(experiment=name, step=snap.model_step, snapshot_id=snap.snapshot_id, holdout=holdout,
                     game_ids=[r["game_id"] for r in records], **summarize(rows))
 

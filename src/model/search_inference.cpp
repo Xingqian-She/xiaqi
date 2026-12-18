@@ -51,7 +51,7 @@ torch::Tensor visible_prefix_keys(const torch::Tensor& depths, int64_t T) {
     return (torch::arange(T,depths.options()).unsqueeze(0) <= depths.unsqueeze(1)).unsqueeze(1).unsqueeze(1);
 }
 
-SearchInference::SearchInference(MuZeroModel& model, int side, int slots, int budget, int depth, bool cached,
+SearchInference::SearchInference(PolicyValueModel& model, int side, int slots, int budget, int depth, bool cached,
                                  bool profile)
     : model_(model), side_(side), slots_(slots), depth_(depth), capacity_(int64_t{budget}+1), task_(next_task++),
       profile_(profile) {
@@ -203,7 +203,7 @@ ModelOutput SearchInference::decode_batch(std::span<const int> slots, std::span<
             auto out = model_.decode(root,indices(actions,dev).view({B,K}),depths);
             if (!K) return out;
             auto last = [&](const torch::Tensor& t) { return t.index({rows,depths}).unsqueeze(1); };
-            return {last(out.hidden),last(out.logits),last(out.v),last(out.score_mean),last(out.score_stdev)};
+            return {last(out.logits), last(out.v)};
         }
 
         // 填充列及尚待写入的当前列均指向本盘已初始化的 ROOT。根初始化本身不读祖先。
@@ -230,7 +230,7 @@ ModelOutput SearchInference::decode_batch(std::span<const int> slots, std::span<
         auto hidden = model_.decoder_->incremental(root.memory_,coords,root_token,self_angles,spatial,
             cross,window,rows,depths,visible_prefix_keys(depths,T));
         self_kv_.index_copy_(0,indices(targets,dev),window.index({rows,depths}));
-        return model_.readout(hidden,spatial,root.policy_keys_);
+        return model_.readout({hidden, spatial}, root.policy_keys_);
     });
 }
 

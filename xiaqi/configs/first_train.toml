@@ -39,7 +39,6 @@ cache_lru = false
 inference_batch_size = 32
 parallel_games = 32
 use_kv_cache = true
-dynamic_score_utility_factor = 0.20
 temperature = 1.0
 temperature_end = 0.5
 budget_mode = "mixed"

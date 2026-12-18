@@ -20,9 +20,10 @@ struct Settings {
 
 /// 校验 engine/model/optimizer/training/pool 及 selfplay，拒绝未知字段。策略门槛由采棋预算推导。
 Settings read_settings(const Json& config);
-/// 离线复盘一盘棋，逐个实走根输出执子方预测、真实标签和分布校准量。认输只输出胜负。
-/// 同步借用且切换到 eval，按正数 batch_size 分块。非法棋谱或无效分布报错，不写入经验池。
-Json score_probe(MuZeroModel& model, const GameRecord& record, int64_t batch_size);
+/// 复用棋谱与窗口规则，按实走顺序返回每个落子前局面的 {ply,v,target}，均按当时执子方。
+/// 同步借用模型并切到 eval，按正 batch_size 分块，不写经验池。零手返回空数组。
+/// 非正批量抛 invalid_argument，非法棋谱沿用 replay_game 的异常。
+Json value_probe(PolicyValueModel& model, const GameRecord& record, int64_t batch_size);
 /// 复制池状态或完整的训练指标到协议字段。指标中的深度从 ROOT 开始。
 Json pool_fields(ReplayBufferStatus status);
 Json metric_fields(const TrainMetrics& metrics);

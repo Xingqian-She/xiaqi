@@ -20,8 +20,8 @@ std::bitset<kActionCount> legal_mask(std::span<const ActionId> actions) {
 }  // namespace
 
 void SearchLimits::validate() const {
-    if (budget <= 0 || max_depth < 0 || !(dynamic_score_utility_factor >= 0 && dynamic_score_utility_factor <= 1)) {
-        throw std::invalid_argument("invalid budget, maximum depth or score weight");
+    if (budget <= 0 || max_depth < 0) {
+        throw std::invalid_argument("invalid budget or maximum depth");
     }
 }
 
@@ -31,7 +31,7 @@ size_t SearchLimits::depth_bins() const {
 }
 
 SearchTree::SearchTree(std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits)
-    : limits_(limits), center_(score_center(root.score_mean,kBoardSize)) {
+    : limits_(limits) {
     backup_depths_.resize(limits.depth_bins());
     nodes_.push_back(make_node(root, legal_mask(legal_actions), false));
 }
@@ -68,28 +68,15 @@ VisitedAction SearchTree::visited_action(ActionId action) const {
     for (const auto& edge : nodes_.front().edges) {
         if (edge.stats.action == action && edge.child) {
             const auto& child = nodes_[*edge.child];
-            return {edge.stats, float(child.initial.mean_value), child.terminal};
+            return {edge.stats, child.initial_value, child.terminal};
         }
     }
     throw std::invalid_argument("expected a visited root action");
 }
 
-double SearchAverages::score_stdev() const {
-    return std::sqrt(std::max(0.,score_mean_sq-score_mean*score_mean));
-}
-
-SearchAverages SearchTree::search_stats() const {
+double SearchTree::search_value() const {
     if (!completed_simulations()) throw std::logic_error("root has no backed-up value");
-    return nodes_.front().backed;
-}
-
-SearchAverages SearchTree::estimate(double value, double mean, double stdev) const {
-    // path_ 始终从真实根开始，重编码不会改变中心或走子奇偶。
-    const double c = path_.size()%2 ? -center_ : center_;
-    const double g = expected_score_utility(mean,stdev,c,kBoardSize);
-    const double m2 = mean*mean + stdev*stdev;
-    if (!std::isfinite(m2)) throw std::invalid_argument("score second moment overflow");
-    return {value,value + limits_.dynamic_score_utility_factor*g,mean,m2};
+    return root_mean_;
 }
 
 SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const std::bitset<kActionCount>& candidates,
@@ -113,7 +100,7 @@ SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const
         throw std::invalid_argument("search priors require a positive weight");
     }
 
-    Node node{.initial = estimate(prediction.value,prediction.score_mean,prediction.score_stdev)};
+    Node node{.initial_value = prediction.value};
     if (at_depth_limit) {
         return node;
     }
@@ -122,7 +109,7 @@ SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const
     for (ActionId action = 0; action < kActionCount; ++action) {
         if (candidates[action]) {
             const double prior = candidate_mass > 0 ? prediction.priors[action] / candidate_mass : 1.0 / count;
-            node.edges.push_back({{{},action,prior,0},std::nullopt});
+            node.edges.push_back({{action, prior, 0}, std::nullopt});
         }
     }
     return node;
@@ -133,13 +120,16 @@ std::size_t SearchTree::select_edge(const Node& node) const {
     constexpr double c_base = 19652;
     const double exploration = std::sqrt(node.visits) * (c_init + std::log1p((node.visits + 1.0) / c_base));
     // 真实根按访问过的先验质量估计未访问价值。内部节点保持零初值，避免早期偏置逐层放大。
-    const double m = std::clamp(root_visited_mass_,0.,1.);
-    const double fpu = &node == &nodes_.front() ? std::lerp(node.initial.mean_utility,node.backed.mean_utility,m*m) : 0.;
+    double fpu = 0;
+    if (&node == &nodes_.front()) {
+        const double mass = std::clamp(root_visited_mass_, 0., 1.);
+        fpu = std::lerp(double(node.initial_value), root_mean_, mass * mass);
+    }
     double best_score = -std::numeric_limits<double>::infinity();
     std::size_t best = 0;
     for (std::size_t i = 0; i < node.edges.size(); ++i) {
         const auto& edge = node.edges[i].stats;
-        const double score = (edge.visits ? edge.mean_utility : fpu) + exploration * edge.prior / (1.0 + edge.visits);
+        const double score = (edge.visits ? edge.mean_value : fpu) + exploration * edge.prior / (1.0 + edge.visits);
         // 边按动作编号升序，同分同先验时保留最先遇到的边。
         if (score > best_score || (score == best_score && edge.prior > node.edges[best].stats.prior)) {
             best = i;
@@ -171,13 +161,13 @@ LeafRequest SearchTree::next_leaf() {
             }
             node = *child;
         }
-        backup(nodes_[node].initial);
+        backup(nodes_[node].initial_value);
     }
     return {};
 }
 
 LeafNodes SearchTree::pending_nodes(const LeafRequest& request) const {
-    if (!pending_ || request != pending_) throw std::logic_error("stale leaf request");
+    check_pending(request);
     LeafNodes result{.child = static_cast<int64_t>(nodes_.size())};
     for (const auto& edge : path_) result.ancestors.push_back(static_cast<int64_t>(edge.parent));
     return result;
@@ -195,15 +185,14 @@ void SearchTree::complete_leaf(const LeafRequest& request, const SearchPredictio
     attach(make_node(prediction, legal_mask(legal), path_.size() == size_t(limits_.max_depth)));
 }
 
-void SearchTree::complete_terminal(const LeafRequest& request, TerminalScore score) {
+void SearchTree::complete_terminal(const LeafRequest& request, int value) {
     check_pending(request);
-    if (score.value != (score.margin > 0) - (score.margin < 0))
-        throw std::invalid_argument("inconsistent terminal score");
-    attach(Node{.initial=estimate(score.value,score.margin,0), .terminal=true});
+    if (value < -1 || value > 1) throw std::invalid_argument("terminal value must be -1, 0 or 1");
+    attach(Node{.initial_value = static_cast<float>(value), .terminal = true});
 }
 
 void SearchTree::attach(Node node) {
-    const auto value = node.initial;
+    const auto value = node.initial_value;
     const auto child = nodes_.size();
     nodes_.push_back(std::move(node));
     const auto step = path_.back();
@@ -212,24 +201,18 @@ void SearchTree::attach(Node node) {
     pending_.reset();
 }
 
-void SearchTree::backup(SearchAverages sample) {
-    auto update = [&](SearchAverages& avg, double n) {
-        avg.mean_value += (sample.mean_value-avg.mean_value)/n;
-        avg.mean_utility += (sample.mean_utility-avg.mean_utility)/n;
-        avg.score_mean += (sample.score_mean-avg.score_mean)/n;
-        avg.score_mean_sq += (sample.score_mean_sq-avg.score_mean_sq)/n;
-    };
+void SearchTree::backup(double value) {
     ++backup_depths_[path_.size()];
     for (auto it = path_.rbegin(); it != path_.rend(); ++it) {
-        sample.mean_value *= -1;
-        sample.mean_utility *= -1;
-        sample.score_mean *= -1;
+        value = -value;  // 从子节点执子方换到父方，跨段时同样翻转。
         auto& parent = nodes_[it->parent];
         auto& edge = parent.edges[it->edge].stats;
-        if (!edge.visits && it->parent == 0) root_visited_mass_ += edge.prior;
-        update(parent.backed,++parent.visits);
-        update(edge,++edge.visits);
+        ++parent.visits;
+        if (it->parent == 0 && !edge.visits) root_visited_mass_ += edge.prior;
+        ++edge.visits;
+        edge.mean_value += (value - edge.mean_value) / edge.visits;
     }
+    root_mean_ += (value - root_mean_) / completed_simulations();
 }
 
 std::vector<SearchEdgeStats> SearchTree::root_edges() const {

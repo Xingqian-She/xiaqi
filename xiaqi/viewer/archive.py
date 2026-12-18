@@ -4,15 +4,15 @@ import asyncio
 import json
 import os
 import re
-import subprocess
 import tempfile
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..engine_client import DEFAULT_ENGINE, Message
+from ..engine_client import Message
 from ..events import warn
+from ..replay import replay
 from ..resignation import merge_trials
 
 KEEP_ROUNDS = 5
@@ -26,17 +26,6 @@ def display_count(requested: int | None, games_per_round: int) -> int:
     if type(requested) is not int or not 0 <= requested < games_per_round:
         raise ValueError("--show-games 须为 0 或严格小于 games_per_round 的正整数")
     return requested
-
-
-def replay(games: list[Message]) -> list[Message]:
-    """调用无模型的 C++ 复盘程序，同序返回每盘 T+1 帧、执子方及 T 个动作，失败抛异常。"""
-    engine = Path(os.environ.get("XIAQI_ENGINE", DEFAULT_ENGINE))
-    binary = os.environ.get("XIAQI_REPLAY", str(engine.with_name("xiaqi_replay")))
-    result = subprocess.run([binary], input=json.dumps(games, allow_nan=False), capture_output=True,
-                            text=True, encoding="utf-8", timeout=30, start_new_session=True)
-    if result.returncode:
-        raise ValueError(f"展示复盘失败 {result.stderr.strip()}")
-    return json.loads(result.stdout)
 
 
 def _game(row: Message, review: Message, frames: Message) -> Message:

@@ -12,29 +12,11 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 from src.engine.protocol_test import settings
 from ..engine_client import open_engine
 from ..run_test import ExperimentCase
-from .archive import Archive, display_count, replay, RoundSnapshot
+from .archive import Archive, display_count, RoundSnapshot
 from .server import create_app
 
 
 class ReviewTest(unittest.TestCase):
-    def test_replay_capture_pass_and_zero_move_resignation(self):
-        row = dict(game_id=7, model_step=0, komi=7, max_moves=163, ko_rule="positional", board_size=9,
-                   move_count=5, record_text="9\n0\n1 1:7 81:2\n81\n81", end_reason="two_passes", black_result=1)
-        resign = dict(row, game_id=8, move_count=0, record_text="", end_reason="resignation", black_result=-1)
-        game, empty = replay([row, resign])
-        self.assertEqual(game["columns"],"ABCDEFGHJ")
-        self.assertEqual(game["players"], list("BWBWBW"))
-        self.assertEqual(game["boards"][2][0], "W")
-        self.assertEqual(game["boards"][3][0], ".")
-        self.assertEqual(game["boards"][3], game["boards"][5])
-        self.assertEqual(game["moves"][2], {"id": 1, "vertex": "B1", "total": 9, "selected": 7})
-        self.assertEqual(game["moves"][4]["vertex"], "pass")
-        self.assertEqual(game["black_margin"], 74)
-        self.assertEqual(empty["boards"], ["."*81])
-        self.assertIsNone(empty["black_margin"])
-        with self.assertRaises(ValueError):
-            replay([dict(row, black_result=-1)])
-
     def test_sample_count_and_no_writer_lock_on_empty_page(self):
         self.assertEqual(display_count(None,160), 8)
         self.assertEqual(display_count(None,2), 1)
@@ -126,13 +108,13 @@ class ReviewIntegrationTest(ExperimentCase):
                 self.assertEqual(len(game["turns"]),game["move_count"])
                 for turn in game["turns"]:
                     root = turn["root"]
-                    self.assertIn("score_center", root)
-                    self.assertGreaterEqual(root["model_score_stdev"], 0)
+                    self.assertEqual(set(root), {"v", "mean", "count"})
+                    self.assertEqual(set(turn["action"]),
+                                     {"id", "vertex", "terminal", "v", "mean", "count",
+                                      "p", "p_model", "p_noise", "p_logit"})
                     for row in (root, turn["action"]):
+                        self.assertLessEqual(abs(row["v"]), 1)
                         self.assertLessEqual(abs(row["mean"]), 1)
-                        self.assertLessEqual(abs(row["utility"] - row["mean"]), .200001)
-                        self.assertGreaterEqual(row["score_stdev"], 0)
-                        self.assertIn("score_mean", row)
                 self.assertEqual(len(game["boards"]),game["move_count"]+1)
                 self.assertTrue(all(t["action"]["p_noise"] is None for t in game["turns"]))
         with patch("xiaqi.viewer.archive.replay", side_effect=ValueError("bad snapshot")):
@@ -151,7 +133,9 @@ class ReviewIntegrationTest(ExperimentCase):
         self.run_cli("resume","go","--mode","train","--steps","1")
         events = EventAccumulator(str(self.root/"tensorboard")).Reload()
         self.assertEqual([x.step for x in events.Scalars("loss/total")],[1,2,3,4])
-        for head in ("policy","value","score_pdf","score_cdf","score_mean","score_stdev"):
+        labels = {k.split("/")[1] for k in events.Tags()["scalars"] if k.startswith("labels/")}
+        self.assertEqual(labels, {"policy", "value"})
+        for head in labels:
             for level in ("d00_ROOT","d01","d02"):
                 self.assertEqual([x.step for x in events.Scalars(f"labels/{head}/{level}")],[1,2,3,4])
         total = events.Scalars("loss/total")[-1].value

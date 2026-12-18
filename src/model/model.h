@@ -21,18 +21,16 @@ struct ModelConfig {
     bool operator==(const ModelConfig&) const = default;
 };
 
+/// FP32，L=K+1 包含 ROOT。每行只使用 ROOT 至该行有效动作长度的输出。
 struct ModelOutput {
-    torch::Tensor hidden;  ///< FP32 [B,L,D]，L=K+1。
-    torch::Tensor logits;  ///< FP32 [B,L,N²+1]，行优先落点，末项为 pass 的原始分数。
-    torch::Tensor v;       ///< FP32 [B,L]，各深度轮到一方的胜负预测，范围 [-1,1]。
-    torch::Tensor score_mean;   ///< FP32 [B,L]，各深度轮到一方的终局净分差均值，目。
-    torch::Tensor score_stdev;  ///< FP32 [B,L]，同一分差的非负标准差，目。
+    torch::Tensor logits;  ///< [B,L,N²+1]，落点行优先，末项为 pass。尚未应用合法掩码或 softmax。
+    torch::Tensor v;       ///< [B,L]，对应位置轮到一方的胜负价值，范围 [-1,1]。
 };
 
+struct DecodedPrefix;
 class RootEncoder;
 class CausalDecoder;
-class PredictionHead;
-class ScoreBelief;
+class ValueHead;
 class SpatialPolicyHead;
 
 /// 持有一批同尺寸的根记忆、二维相位及已融合策略增益的 K。复制只读上下文共享张量。
@@ -41,7 +39,7 @@ class PreparedRoot {
 public:
     int64_t board_size() const { return board_size_; }
 private:
-    friend class MuZeroModel;
+    friend class PolicyValueModel;
     friend class SearchInference;
     PreparedRoot() = default;
     int64_t board_size_;
@@ -50,10 +48,10 @@ private:
     std::weak_ptr<SpatialPolicyHead> owner_;
 };
 
-/// 一个在线 FP32 模型。训练、迁移设备和推理由调用方串行组织。
-class MuZeroModel : public torch::nn::Module {
+/// 从根观测和动作前缀预测策略与胜负价值。模型使用 FP32。训练、迁移设备和推理由调用方串行组织。
+class PolicyValueModel : public torch::nn::Module {
 public:
-    explicit MuZeroModel(ModelConfig config = {});
+    explicit PolicyValueModel(ModelConfig config = {});
     const ModelConfig& config() const { return config_; }
     torch::Device device() const;
 
@@ -79,20 +77,14 @@ public:
     ModelOutput forward(const torch::Tensor& observation, const torch::Tensor& actions,
                         const torch::Tensor& action_lengths);
 
-    /// 仅供训练和离线评估。输入本模型同设备 FP32 hidden[B,L,D] 和正奇数边长 N。
-    /// 返回 [B,L,2N²+1] 原始 logits，索引 j 表示当前方面积差 j-N²，净分差还需加
-    /// 对应位置的有符号贴目。保留至 hidden 的梯度。形状、类型、设备或边长有误抛 invalid_argument。
-    torch::Tensor score_logits(const torch::Tensor& hidden, int64_t board_size);
-
 private:
     friend class SearchInference;
-    ModelOutput readout(const torch::Tensor& hidden, const RotaryAngles& spatial, const torch::Tensor& keys);
+    ModelOutput readout(const DecodedPrefix& prefix, const torch::Tensor& keys);
     ModelConfig config_;
     std::shared_ptr<RootEncoder> encoder_;
     std::shared_ptr<CausalDecoder> decoder_;
     std::shared_ptr<SpatialPolicyHead> policy_;
-    std::shared_ptr<PredictionHead> value_, score_;
-    std::shared_ptr<ScoreBelief> belief_;
+    std::shared_ptr<ValueHead> value_;
 };
 
 }  // namespace xiaqi

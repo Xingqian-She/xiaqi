@@ -66,11 +66,11 @@ class CollectionTest(ExperimentCase):
         with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
             return [row for page in store.pages(10) for row in page]
 
-    def test_label_rates_count_overlapping_windows_and_censoring(self):
-        game = dict(moves=[{"total": n} for n in (600, 100, 600, 100)], black_margin=-7)
-        resign = dict(moves=[{"total": 100}], black_margin=None)
+    def test_label_rates_count_overlapping_windows_including_terminal_values(self):
+        game = dict(moves=[{"total": n} for n in (600, 100, 600, 100)])
+        resign = dict(moves=[{"total": 100}])
         self.assertEqual(sample_counts([game, resign], 600, 5),
-                         dict(visits=1500, policy_labels=4, value_labels=16, scored_labels=14))
+                         dict(visits=1500, policy_labels=4, value_labels=16))
 
     def test_benchmarks_and_paired_evaluation_use_immutable_independent_experiments(self):
         config = Path("xiaqi/configs/small.toml")
@@ -80,8 +80,9 @@ class CollectionTest(ExperimentCase):
             asyncio.run(benchmark_games("left", config, groups=1, updates=0))
             asyncio.run(benchmark_roots("right", config, prefixes=None, repeats=1))
             before = (self.runs / "left/checkpoints/latest.json").read_bytes()
-            scores = asyncio.run(evaluate("left", "go", games=1))
-            self.assertEqual((scores["step"], scores["roots"], scores["scored"]), (0, 2, 2))
+            report = asyncio.run(evaluate("left", "go", games=1))
+            self.assertEqual((report["step"], report["roots"]), (0, 2))
+            self.assertTrue(0 <= report["value_brier"] <= 1)
             paired = asyncio.run(match("left", "right", "go", pairs=1, plies=1, budget=2))
             self.assertEqual(paired["games"][0]["moves"], paired["games"][1]["moves"])
             self.assertEqual((paired["win_half"], paired["mean_margin"]), (.5, 0.))
@@ -106,7 +107,7 @@ class CollectionTest(ExperimentCase):
     def test_invalid_engine_options_fail_before_creating_database(self):
         for old, bad in (("fixed_budget = 4","fixed_budgte = 4"), ("target_windows = 8", "target_windows = 3"),
                          ("max_depth = 3", "max_depth = 3\nencoder_cache_bytes = -1"),
-                          ("max_depth = 3", "max_depth = 3\ndynamic_score_utility_factor = -0.1"),
+                         ("mini_batch_size = 2", "mini_batch_size = 3"),
                          ("max_depth = 3", "max_depth = 3\ntemperature_end = 1.1"),
                          ("max_depth = 3", "max_depth = 3\nsegment_length = 0")):
             cfg = self.config({old: bad})
@@ -175,8 +176,9 @@ class CollectionTest(ExperimentCase):
             self.assertAlmostEqual(metric["learning_rate"], .0002*(i+1)/30)
             heads = metric["heads"]
             self.assertEqual(heads["policy"]["full"]["count"], budgets[i*8:i*8+16].count(600))
-            for head in ("value", "score_pdf", "score_cdf", "score_mean", "score_stdev"):
-                self.assertEqual(heads[head]["full"]["count"], 16)
+            self.assertEqual(set(heads), {"policy", "value"})
+            self.assertEqual(heads["value"]["full"]["count"], 16)
+            self.assertAlmostEqual(metric["total_loss"], sum(h["full"]["mean"] for h in heads.values()))
         imported = [r["result"]["status"] for r in log if "accepted" in r.get("result", {})]
         self.assertEqual([(p["window_count"],p["ready"]) for p in imported], [(8,False),(16,True),(16,True)])
         self.run_cli("resume", "go", "--mode", "train", "--steps", "1")

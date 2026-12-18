@@ -1,4 +1,4 @@
-"""按引擎全局步数记录各头损失和分差诊断，不在子进程的 JSONL 读取回调中等待磁盘。"""
+"""按引擎全局步数记录各头损失和有效标签数，不在子进程的 JSONL 读取回调中等待磁盘。"""
 
 from pathlib import Path
 from queue import Full, Queue
@@ -29,10 +29,6 @@ def scalars(event: Message) -> dict[str, float]:
             if count:
                 values[f"loss/{key}"] = item["mean"]
                 values[f"contribution/{key}"] = head["weight"] * (count / n) * item["mean"]
-    for key in ("score_mae_points", "score_rmse_points", "mean_gap_points", "stdev_gap_points",
-                "predicted_stdev_points"):
-        if key in event:
-            values[f"score/{key.removeprefix('score_')}"] = event[key]
     for key in ("peak_allocated_bytes", "peak_reserved_bytes"):
         if key in event:
             values[f"cuda/{key}"] = event[key]

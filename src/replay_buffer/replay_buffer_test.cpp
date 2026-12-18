@@ -127,9 +127,6 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
     check_tensor(batch.value_target, torch::kFloat32, {5, 4});
     check_tensor(batch.policy_mask, torch::kBool, {5, 4});
     check_tensor(batch.value_mask, torch::kBool, {5, 4});
-    check_tensor(batch.score_offset, torch::kFloat64, {5, 4});
-    check_tensor(batch.score_target, torch::kFloat64, {5, 4});
-    check_tensor(batch.score_mask, torch::kBool, {5, 4});
     REQUIRE(batch.starts.size() == 5);
     std::set<std::pair<GameId, int>> roots;
     for (int b = 0; b < 5; ++b) {
@@ -146,9 +143,6 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
         CHECK(torch::equal(batch.value_target[b], expected.value_target));
         CHECK(torch::equal(batch.policy_mask[b], expected.policy_mask));
         CHECK(torch::equal(batch.value_mask[b], expected.value_mask));
-        CHECK(torch::equal(batch.score_offset[b], expected.score_offset));
-        CHECK(torch::equal(batch.score_target[b], expected.score_target));
-        CHECK(torch::equal(batch.score_mask[b], expected.score_mask));
     }
     const std::set<std::pair<GameId, int>> all{{100, 0}, {100, 1}, {100, 2}, {100, 3}, {102, 0}};
     CHECK(roots == all);

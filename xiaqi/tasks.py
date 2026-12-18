@@ -149,11 +149,6 @@ class Tasks:
         self.summary.step = step
         self.version = version
         self.progress = dict(progress)
-        heads = events[0]["heads"]
-        value_count = heads["value"]["full"]["count"]
-        if value_count:
-            self.log.write("score_coverage", {"model_step": step,
-                           "fraction": heads["score_pdf"]["full"]["count"] / value_count})
         self.budget.completed += 1
         try:
             self.writer.record(events[0])

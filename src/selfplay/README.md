@@ -1,6 +1,6 @@
 # 真实模型自对弈
 
-`model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对段内动作前缀读出末位 logits、胜负值和分差均值、标准差。策略按动作轴取 softmax，价值采用末位轮到一方的视角。适配器将整批先验、胜负和两项统计量合并传回 CPU。搜索不调用 `score_logits`。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
+`model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对段内动作前缀读出末位 logits 和胜负价值。适配器沿动作轴做 softmax，把整批先验和价值一次传回 CPU，复盘时另保留原始 logits。价值采用末位轮到一方的视角。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
 
 `SelfPlay` 每轮从各盘收一项请求，分别合批真实根、段起点和段内后缀。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，段长必须为正。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)
 
@@ -29,8 +29,8 @@ while (task.completed() < 3) {
 
 `EncoderCache` 是一次固定权重任务内的按盘缓存。只保留独立的 FP32 `H₀` 行，以完整输入字节判等。每手保护真实根，分额不足一项时直接推理。换局清空，训练或重新加载权重后新建任务。CUDA 在模型与分支 KV 已驻留后，再从空闲显存扣除 `forward_reserve_bytes`（默认 1 GiB）和 2 GiB 运行余量，取剩余空间与 `encoder_cache_bytes` 的较小值，按并发盘数均分。该配置为非负字节数，缺省 256 MiB，0 关闭。按需存储，不预分配整笔预算。
 
-正式配置的总上限为 2 GiB，32 盘均分、每行 251,904 字节时每盘最多 266 行。只保留本手，按 FIFO 淘汰并保护真实根。缓存随采棋任务释放，训练前向与反向不使用它。分支 KV 容量由最大搜索预算单独决定。`cache_across_moves` 打开同局跨手保留，`cache_lru` 切换至 LRU，`trace_encoder` 在完局事件附带逐盘输入 ID 轨迹。[缓存契约](encoder_cache.h) · [缓存实现](encoder_cache.cpp) · [命中与上限测试](selfplay_test.cpp) · [容量和淘汰对照](../../docs/实验记录.md#扩大-encoder-缓存)
+正式配置的总上限为 2 GiB，32 盘均分、每行 251,904 字节时每盘最多 266 行。只保留本手，按 FIFO 淘汰并保护真实根。缓存随采棋任务释放，训练前向与反向不使用它。分支 KV 容量由最大搜索预算单独决定。`cache_across_moves` 打开同局跨手保留，`cache_lru` 切换至 LRU，`trace_encoder` 在完局事件附带逐盘输入 ID 轨迹。[缓存契约](encoder_cache.h) · [缓存实现](encoder_cache.cpp) · [命中与上限测试](selfplay_test.cpp) · [缓存测量](../../docs/实验记录.md#缓存与吞吐)
 
 正式自对弈在真实根按合法动作数 n 混入 25% 的对称 Dirichlet 噪声。总浓度 10，空盘 n=82 时每项约 0.122，n=40 时每项 0.25。这样在候选变少时仍保持相同的总浓度，原先验占 75%。树只在首次选边前混合一次。单候选时先验已经是 1。低层确定性测试默认不加噪声。
 
-`resign_enabled` 默认关闭。开启后每局以 `resign_disable_probability`（0.1）抽一次整局豁免。其余对局在当前方纯胜负搜索均值 `search_value()` 严格小于 `resign_threshold`（−0.95）的连续 `resign_turns`（3）个己方回合后认输。另一方独立计数，回到阈值即清零。最后这个根计入回传总数，此前实走保留访问标签，分差整盘屏蔽。[完局与回传协议](../engine/协议.md)
+`resign_enabled` 默认关闭。开启后每局以 `resign_disable_probability`（0.1）抽一次整局豁免。其余对局在当前方搜索胜负均值 `search_value()` 严格小于 `resign_threshold`（−0.95）的连续 `resign_turns`（3）个己方回合后认输。另一方独立计数，回到阈值即清零。最后这个根计入回传总数，此前实走保留原始访问次数，胜负由棋规给出。[完局与回传协议](../engine/协议.md)

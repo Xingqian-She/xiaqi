@@ -31,7 +31,7 @@ public:
     /// 当前采集请求内的开局序号，独立于完局顺序。
     uint64_t opening(uint64_t local_id) const { return local_id - collection_first_; }
     /// 仅供同步诊断借用当前模型；重新加载后须重新借用。
-    const MuZeroModel& model() const { return trainer_.model(); }
+    const PolicyValueModel& model() const { return trainer_.model(); }
 private:
     std::filesystem::path save_path() const;
     Json checkpoint_fields(const CheckpointInfo& info) const;

@@ -1,4 +1,5 @@
 #include "model/model_parts.h"
+#include "model/search_inference.h"
 #include "model/test_config.h"
 #include "training_window/training_window.h"
 #include "training_window/test_games.h"
@@ -97,9 +98,46 @@ TEST_CASE("attention uses independent query and key positions and unrotated valu
     CHECK(torch::allclose(causal,prefix.cumsum(1)/visible));
 }
 
-TEST_CASE("each depth shares the three heads and any suffix leaves the earlier prefix causal") {
+TEST_CASE("incremental decoder states match the complete prefix before both readouts") {
+    torch::NoGradGuard guard;
     torch::manual_seed(42);
-    MuZeroModel model(test_model::small());
+    const auto config = test_model::small();
+    const int d = config.width / config.heads;
+    CausalDecoder decoder(config);
+    auto memory = torch::randn({2, 82, config.width});
+    auto board = board_angles(9, d / 4, config.board_rope_base, torch::kCPU);
+    auto actions = torch::tensor({{0, 81, 80}, {81, 40, 0}}, torch::kInt64);
+    auto full = decoder.forward(memory, 9, board, actions, torch::full({2}, 3, torch::kInt64));
+
+    auto slots = torch::cat({torch::zeros({2, 1}, actions.options()), action_memory_indices(actions, 81)}, 1);
+    auto phases = prefix_angles_3d(9, slots, d, config.board_rope_base, config.depth_rope_base);
+    auto cross = decoder.root_kv(memory, board);
+    auto rows = torch::arange(2, actions.options());
+    const auto length = slots.size(1);
+    auto cache = torch::zeros({2, length, config.decoder_layers, 2, config.heads, d});
+    for (int64_t i = 0; i < length; ++i) {
+        CAPTURE(i);
+        auto depths = torch::full_like(rows, i);
+        auto spatial = select_angles(board, slots.narrow(1, i, 1));
+        RotaryAngles phase{phases.cosine.narrow(2, i, 1), phases.sine.narrow(2, i, 1)};
+        auto state = decoder.incremental(memory, slots.select(1, i), i == 0, phase, spatial,
+                                         cross, cache, rows, depths, visible_prefix_keys(depths, length));
+        CHECK(torch::allclose(state, full.hidden.narrow(1, i, 1), 1e-4, 1e-5));
+    }
+}
+
+TEST_CASE("value head applies the same scalar readout to each prefix") {
+    ValueHead head(8);
+    const auto p = head.named_parameters();
+    auto hidden = torch::randn({2,4,8});
+    auto features = torch::silu(hidden.matmul(p["first.weight"].t()));
+    auto expected = features.matmul(p["second.weight"].t()).squeeze(-1).tanh();
+    CHECK(torch::allclose(head.forward(hidden), expected));
+}
+
+TEST_CASE("each depth shares both heads and any suffix leaves the earlier prefix causal") {
+    torch::manual_seed(42);
+    PolicyValueModel model(test_model::small());
     auto obs = torch::randn({2,18,9,9});
     auto memory = model.encode(obs);
     auto actions = torch::tensor({{0,81,80},{81,0,0}}, torch::kInt64);
@@ -109,18 +147,14 @@ TEST_CASE("each depth shares the three heads and any suffix leaves the earlier p
     auto altered = actions.clone();
     altered[0][2] = 1;
     auto other = model.decode(memory, altered, lengths);
-    for (auto field : {&ModelOutput::hidden, &ModelOutput::logits, &ModelOutput::v, &ModelOutput::score_mean, &ModelOutput::score_stdev}) {
+    for (auto field : {&ModelOutput::logits, &ModelOutput::v}) {
         CHECK(torch::allclose(root.*field, (out.*field).narrow(1,0,1), 1e-4, 1e-5));
         CHECK(torch::allclose((out.*field).narrow(1,0,3), (other.*field).narrow(1,0,3), 1e-4, 1e-5));
     }
     auto p = model.named_parameters();
-    auto head = [&](std::string name) {
-        return torch::silu(out.hidden.matmul(p[name+".first.weight"].t())).matmul(p[name+".second.weight"].t());
-    };
     REQUIRE(out.logits.sizes().vec() == std::vector<int64_t>{2,4,82});
-    CHECK(torch::allclose(out.v, head("value").squeeze(-1).tanh()));
-    CHECK(torch::allclose(out.score_mean, 18*head("score").select(-1,0)));
-    CHECK(torch::allclose(out.score_stdev, 18*torch::softplus(head("score").select(-1,1))));
+    REQUIRE(out.v.sizes().vec() == std::vector<int64_t>{2,4});
+    CHECK((out.v.abs() <= 1).all().item<bool>());
     out.v.sum().backward();
     CHECK(p["encoder.stem.input.weight"].grad().norm().item<float>() > 0);
     CHECK(p["decoder.input.projection.weight"].grad().norm().item<float>() > 0);

@@ -115,7 +115,6 @@ TEST_CASE("each mixed root draws once and its recorded budget determines the tra
         for (int t = 0; t < 2; ++t) {
             CHECK(window.policy_mask[t].item<bool>() == (budgets[t] == 600));
             CHECK(window.value_mask[t].item<bool>());
-            CHECK(window.score_mask[t].item<bool>());
         }
         saw_both_in_one_game = saw_both_in_one_game || budgets[0] != budgets[1];
     }

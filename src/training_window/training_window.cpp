@@ -32,9 +32,6 @@ TrainingWindow make_training_window(const ReplayedGame& game, int t, int K, Trai
         .value_target = torch::zeros({depths}, cpu.dtype(torch::kFloat32)),
         .policy_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
         .value_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
-        .score_target = torch::zeros({depths}, cpu.dtype(torch::kFloat64)),
-        .score_offset = torch::zeros({depths}, cpu.dtype(torch::kFloat64)),
-        .score_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
     };
 
     auto actions = window.actions.accessor<std::int64_t, 1>();
@@ -42,20 +39,11 @@ TrainingWindow make_training_window(const ReplayedGame& game, int t, int K, Trai
     auto values = window.value_target.accessor<float, 1>();
     auto policy_mask = window.policy_mask.accessor<bool, 1>();
     auto value_mask = window.value_mask.accessor<bool, 1>();
-    auto offsets = window.score_offset.accessor<double, 1>();
-    auto scores = window.score_target.accessor<double, 1>();
-    auto score_mask = window.score_mask.accessor<bool, 1>();
     const auto result = game.result();
     for (std::int64_t depth = 0; depth <= window.action_length; ++depth) {
         const auto position = t + depth;
-        const int perspective = turns[position] == Player::Black ? 1 : -1;
         value_mask[depth] = true;
-        values[depth] = perspective * result.black_result;
-        if (result.black_margin.has_value()) {
-            score_mask[depth] = true;
-            offsets[depth] = -perspective * game.rules().komi;
-            scores[depth] = perspective * result.black_margin.value();
-        }
+        values[depth] = result.outcome_for(turns[position]);
         if (depth < window.action_length) {
             actions[depth] = mapping[moves[position].action];
         }

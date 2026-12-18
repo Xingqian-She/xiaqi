@@ -12,7 +12,7 @@ torch::Tensor copy_to(const torch::Tensor& value, torch::Device device) {
 
 }  // namespace
 
-AdamWSnapshot initial_adamw(const MuZeroModel& model, AdamWSettings options) {
+AdamWSnapshot initial_adamw(const PolicyValueModel& model, AdamWSettings options) {
     options.validate();
     AdamWSnapshot result{{{options, {}}, {options, {}}}, {}};
     result.groups[1].options.weight_decay = 0;
@@ -24,7 +24,7 @@ AdamWSnapshot initial_adamw(const MuZeroModel& model, AdamWSettings options) {
     return result;
 }
 
-std::unique_ptr<torch::optim::AdamW> restore_adamw(MuZeroModel& model, const AdamWSnapshot& snapshot, int64_t step) {
+std::unique_ptr<torch::optim::AdamW> restore_adamw(PolicyValueModel& model, const AdamWSnapshot& snapshot, int64_t step) {
     validate_snapshot(snapshot, model, step);
     auto parameters = model.named_parameters();
     std::vector<torch::optim::OptimizerParamGroup> groups;
@@ -49,7 +49,7 @@ std::unique_ptr<torch::optim::AdamW> restore_adamw(MuZeroModel& model, const Ada
     return optimizer;
 }
 
-AdamWSnapshot snapshot_adamw(const MuZeroModel& model, const torch::optim::AdamW& optimizer,
+AdamWSnapshot snapshot_adamw(const PolicyValueModel& model, const torch::optim::AdamW& optimizer,
                              std::span<const AdamWSettings> schedules) {
     if (!schedules.empty() && schedules.size() != optimizer.param_groups().size())
         throw std::invalid_argument("expected one learning rate schedule per optimizer group");

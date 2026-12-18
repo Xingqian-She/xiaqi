@@ -88,7 +88,6 @@ Settings read_settings(const Json& config) {
         option(p,"use_kv_cache",s.selfplay.use_kv_cache);
         option(p,"max_moves",s.selfplay.rules.max_moves);
         option(p,"komi",s.selfplay.rules.komi);
-        option(p,"dynamic_score_utility_factor",search.dynamic_score_utility_factor);
         if (p.contains("temperature_end")) search.temperature_end = take<double>(p,"temperature_end");
         checked(p,"selfplay");
         s.selfplay.validate();
@@ -105,10 +104,7 @@ Settings read_settings(const Json& config) {
     s.model.validate();
     s.optimizer.validate();
     ReplayBuffer{s.pool};
-    if (s.training.batch_size < 1 || s.training.mini_batch_size < 1 ||
-        s.training.batch_size % s.training.mini_batch_size || s.training.unroll < 0 ||
-        s.training.min_policy_visits < 1)
-        throw std::invalid_argument("invalid training batch_size, mini_batch_size, unroll or min_policy_visits");
+    s.training.validate();
     return s;
 }
 

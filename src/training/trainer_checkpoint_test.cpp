@@ -139,7 +139,6 @@ TEST_CASE("root-only sparse history survives disk relocation and previously unus
     auto history = trainer.optimizer_snapshot();
     CHECK_FALSE(history.moments.contains("policy.gain_raw"));
     CHECK_FALSE(history.moments.contains("policy.k.weight"));
-    CHECK_FALSE(history.moments.contains("score.first.weight"));
     CHECK_FALSE(history.moments.contains("decoder.input.projection.weight"));
     CHECK(history.moments.at("value.first.weight").step == 1);
     auto next = example_batch();
@@ -193,12 +192,12 @@ TEST_CASE("a partial temporary write preserves the old target and the next in-me
     test_checkpoint::Directory directory;
     auto path = directory.path / "latest.pt";
     auto a = fresh(), baseline = fresh(), reader = fresh();
-    auto scored = example_batch(), fast = example_batch(false);
-    a.train_step(scored,2);
-    baseline.train_step(scored,2);
+    auto mixed = example_batch(), fast = example_batch(false);
+    a.train_step(mixed,2);
+    baseline.train_step(mixed,2);
     auto old = a.save_checkpoint(path);
     auto old_state = a.optimizer_snapshot();
-    auto old_prediction = infer(a,scored);
+    auto old_prediction = infer(a,mixed);
     a.train_step(fast,2);
     baseline.train_step(fast,2);
     auto location = OptimizerLocation::Device;
@@ -221,9 +220,9 @@ TEST_CASE("a partial temporary write preserves the old target and the next in-me
     REQUIRE(a.optimizer_location() == location);
     REQUIRE(reader.load_checkpoint(path) == old);
     same_history(old_state, reader.optimizer_snapshot());
-    same_predictions(old_prediction,infer(reader,scored));
+    same_predictions(old_prediction,infer(reader,mixed));
     CHECK(std::distance(std::filesystem::directory_iterator(directory.path), {}) == 1);
-    same_metrics(a.train_step(scored,2),baseline.train_step(scored,2));
+    same_metrics(a.train_step(mixed,2),baseline.train_step(mixed,2));
     same_progress(a,baseline);
 }
 

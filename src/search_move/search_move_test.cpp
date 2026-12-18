@@ -222,7 +222,7 @@ TEST_CASE("periodic re-encoding follows arbitrary segment lengths and stops on r
         for (int period : {3,5}) {
             auto leaf = replay_search_leaf(game,prefix,0,period);
             CHECK(leaf.observation.defined() == (d < 21 && d % period == 0));
-            CHECK(leaf.terminal.has_value() == (d == 21));
+            CHECK(leaf.terminal_value.has_value() == (d == 21));
             if (d < 21) CHECK(leaf.anchor_depth == size_t(d/period*period));
         }
     }
@@ -241,20 +241,19 @@ TEST_CASE("branch replay retains pre-root superko history, last pass and the rea
     CHECK(game.move_count() == 14);
     GoEnv passes;
     REQUIRE(passes.play(kPass));
-    auto terminal = replay_search_leaf(passes,std::array{kPass},10,5).terminal;
+    auto terminal = replay_search_leaf(passes,std::array{kPass},10,5).terminal_value;
     REQUIRE(terminal);
-    CHECK(terminal->value == -1);
-    CHECK(terminal->margin == -7);
+    CHECK(*terminal == -1);
     GoEnv limited({.komi=0,.max_moves=2});
     REQUIRE(limited.play(0));
-    auto draw = replay_search_leaf(limited,std::array{80},10,5).terminal;
+    auto draw = replay_search_leaf(limited,std::array{80},10,5).terminal_value;
     REQUIRE(draw);
-    CHECK(draw->value == 0);
-    CHECK(draw->margin == 0);
-    auto white = replay_search_leaf(GoEnv({.komi=7.5,.max_moves=1}),std::array{0},10,5).terminal;
-    REQUIRE(white);
-    CHECK(white->margin == -73.5);
-    CHECK(white->value == -1);
+    CHECK(*draw == 0);
+    // 同为黑胜，真实目数随贴目改变，搜索只收到白方的负值。
+    for (double komi : {78., 51., 7.5}) {
+        const auto leaf = replay_search_leaf(GoEnv({.komi=komi,.max_moves=1}),std::array{0},10,5);
+        CHECK(leaf.terminal_value == -1);
+    }
 }
 
 TEST_CASE("configuration and prediction failures leave the real game available for retry") {

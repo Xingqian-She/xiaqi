@@ -10,6 +10,9 @@ struct StepOptions {
     int unroll = 5;
     int64_t mini_batch_size = 32;
     int64_t min_policy_visits = 1;  ///< 固定预算用 1，混合预算由调用方传入慢搜预算。
+
+    /// 要求正批量、正分块且整除，展开深度非负，策略门槛为正。无效时抛 invalid_argument。
+    void validate() const;
 };
 
 enum class OptimizerLocation { Fresh, Device, Cpu, Disk, WeightsOnly, FailedUpdate };
@@ -21,8 +24,9 @@ public:
 };
 
 /// 对已有 CPU 批次执行完整反向。清除旧梯度，返回全批损失和计数，保留裁剪前参数梯度。
-/// mini_batch_size 须为正且整除 B。校验或反向异常时清空本次梯度，参数尚未更新。
-TrainMetrics backward_batch(MuZeroModel& model, const TrainingBatch& batch, int64_t mini_batch_size);
+/// mini_batch_size 须为正且整除 B。整批两头均无标签时抛 invalid_argument。
+/// 校验或反向异常时清空本次梯度，参数尚未更新。
+TrainMetrics backward_batch(PolicyValueModel& model, const TrainingBatch& batch, int64_t mini_batch_size);
 
 /// 持有一个在线模型与对应训练状态。所有调用串行，在完整更新或推理批次之间切换资源。
 class Trainer {
@@ -31,8 +35,8 @@ public:
     explicit Trainer(ModelConfig config = {}, torch::Device device = torch::kCPU, AdamWSettings options = {},
                      uint64_t seed = std::mt19937_64::default_seed, ModelOrigin origin = {});
     /// 借用当前模型用于推理/检查，成功 load 后重新借用。参数与设备的变更由训练器负责。
-    MuZeroModel& model();
-    const MuZeroModel& model() const;
+    PolicyValueModel& model();
+    const PolicyValueModel& model() const;
     int64_t model_step() const { return step_; }
     OptimizerLocation optimizer_location() const;
     const std::optional<CheckpointInfo>& last_checkpoint() const { return last_; }
@@ -64,7 +68,7 @@ private:
     void require_usable_model() const;
     void require_training() const;
     void ensure_optimizer();
-    std::shared_ptr<MuZeroModel> model_;
+    std::shared_ptr<PolicyValueModel> model_;
     AdamWSettings options_;
     int64_t step_ = 0;
     std::mt19937_64 sampler_;

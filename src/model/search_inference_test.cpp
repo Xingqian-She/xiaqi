@@ -10,7 +10,7 @@
 namespace xiaqi {
 namespace {
 void same_last(const ModelOutput& out, int row, const ModelOutput& reference) {
-    for (auto field : {&ModelOutput::hidden,&ModelOutput::logits,&ModelOutput::v,&ModelOutput::score_mean, &ModelOutput::score_stdev}) {
+    for (auto field : {&ModelOutput::logits, &ModelOutput::v}) {
         auto actual = (out.*field)[row][0];
         auto expected = (reference.*field)[0][-1];
         CAPTURE((actual-expected).abs().max().item<float>());
@@ -37,7 +37,7 @@ void check_mask(torch::Device device) {
 void check_branches(torch::Device device) {
     c10::InferenceMode guard;
     torch::manual_seed(73);
-    MuZeroModel model(test_model::small());
+    PolicyValueModel model(test_model::small());
     model.to(device);
     auto obs = torch::randn({2,18,9,9}).to(device);
     auto reference = [&](int slot, std::span<const int> actions) {
@@ -91,7 +91,7 @@ TEST_CASE("mixed length slots and sibling appends match complete prefixes on CUD
 TEST_CASE("fresh 32-4 segment ROOT and mixed-length siblings agree with full CUDA forwards") {
     c10::InferenceMode guard;
     torch::manual_seed(42);
-    MuZeroModel model;
+    PolicyValueModel model;
     model.to(torch::kCUDA);
     GoEnv black, white;
     REQUIRE(white.play(40));

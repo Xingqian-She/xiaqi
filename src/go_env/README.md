@@ -29,6 +29,6 @@ int main() {
 }
 ```
 
-第三手黑 B1 提掉白 A1。双方随后停一手，黑方面积为 81，白方获贴 7 目，输出 `5 1 74`。空盘连停时双方棋盘面积均为零，白胜 7 目，棋规测试单独覆盖了这个与 MiniZero 参考实现有差异的局面。`black_result` 固定按黑方视角表示胜负。 [MiniZero 计分实现](../../third_party/minizero/minizero/environment/go/go.cpp#L703)
+第三手黑 B1 提掉白 A1。双方随后停一手，黑方面积为 81，白方获贴 7 目，输出 `5 1 74`。空盘连停时双方棋盘面积均为零，白胜 7 目，棋规测试单独覆盖了这个与 MiniZero 参考实现有差异的局面。`black_result` 固定按黑方视角表示胜负。搜索、训练和认输试算用 `result.outcome_for(player)` 换算为指定一方的胜负。 [MiniZero 计分实现](../../third_party/minizero/minizero/environment/go/go.cpp#L703)
 
 按[根目录构建说明](../../README.md#构建和测试)编译后，运行 `docker compose run --rm -T dev ctest --test-dir build -L go_env --output-on-failure`。

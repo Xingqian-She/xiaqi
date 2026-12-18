@@ -7,7 +7,7 @@ from statistics import fmean
 
 from .engine_client import Message, result
 from .evaluate import evaluation_engine, holdout_games
-from .viewer.archive import replay
+from .replay import replay
 
 
 async def match(left: str, right: str, holdout: str, pairs: int, plies: int, budget: int) -> Message:
