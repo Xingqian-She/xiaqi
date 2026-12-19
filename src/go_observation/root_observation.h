@@ -9,6 +9,10 @@ namespace xiaqi {
 inline constexpr int kObservationFrames = 8;
 inline constexpr int kObservationChannels = 2 * kObservationFrames + 2;
 
+/// 同步检查单个 CPU float32 根观测 [18,N,N] 并返回支持的棋盘尺寸。
+/// 不读取盘面内容，不保留张量。形状、类型、设备或尺寸非法抛 std::invalid_argument。
+BoardSize observation_board_size(const torch::Tensor& observation);
+
 /// 读取一盘 N 路环境（含终局），返回新分配、连续的 CPU float32 张量 [18,N,N]。
 /// [2*i, row, col] 和 [2*i+1, row, col] 是 i 手前的己方和对方棋子，
 /// 所有帧均相对当前执子方，i=0 为当前帧。缺帧补零，pass 也占一帧。

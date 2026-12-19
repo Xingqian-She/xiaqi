@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
 from src.engine.protocol_test import settings
+from ..database.store_test import TWO_PASSES
 from ..engine_client import open_engine
 from ..run_test import ExperimentCase
 from .archive import Archive, display_count, RoundSnapshot
@@ -31,6 +32,24 @@ class ReviewTest(unittest.TestCase):
                 self.assertEqual(web.get("/api/resignation").json(), [])
                 self.assertEqual(web.get("/events.jsonl").status_code,404)
             self.assertFalse(list(root.iterdir()))
+
+    def test_corner_and_pass_follow_the_record_on_every_board(self):
+        for n, corner in ((9, "J9"), (11, "L11"), (13, "N13"), (15, "P15"), (17, "R17"), (19, "T19")):
+            with self.subTest(n=n):
+                stop = n*n
+                ids = [stop-1, stop, stop]
+                row = dict(TWO_PASSES, game_id=n, board_size=n, black_result=1, move_count=3,
+                           record_text="\n".join(f"{i} {i}:1" for i in ids))
+                review = dict(index=0, exempt=False,
+                              turns=[dict(root=dict(count=1), action=dict(id=i, count=1)) for i in ids])
+                snapshot = RoundSnapshot({}, [(row, review)], [0])
+                _, (game,) = snapshot.build()
+                self.assertEqual([t["action"]["vertex"] for t in game["turns"]], [corner, "pass", "pass"])
+                self.assertEqual(game["columns"][-1], corner[0])
+                self.assertEqual(game["boards"][1:], ["." * (stop-1) + "B"] * 3)
+                with patch("xiaqi.viewer.archive.replay", return_value=[dict(game, moves=[], board_size=n+2)]):
+                    with self.assertRaisesRegex(ValueError, "board_size"):
+                        snapshot.build()
 
     def test_seeded_sampling_is_observational_and_counts_all_games(self):
         async def collect(review, resign=False):

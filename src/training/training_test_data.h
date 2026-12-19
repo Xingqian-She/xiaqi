@@ -10,7 +10,7 @@ namespace xiaqi::training_test {
 
 inline TrainingBatch window_batch(const GameRecord& record, int t, int K) {
     auto w = make_training_window(replay_game(record), t, K);
-    return {.starts = {{record.game_id,t}}, .root_observation = w.root_observation.unsqueeze(0),
+    return {.board_size = record.rules.board_size, .starts = {{record.game_id,t}}, .root_observation = w.root_observation.unsqueeze(0),
             .actions = w.actions.unsqueeze(0), .action_lengths = torch::tensor({w.action_length},torch::kInt64),
             .policy_target = w.policy_target.unsqueeze(0), .value_target = w.value_target.unsqueeze(0),
             .policy_mask = w.policy_mask.unsqueeze(0), .value_mask = w.value_mask.unsqueeze(0),
@@ -28,7 +28,7 @@ inline ReplayBuffer example_pool(bool with_policy = true) {
                              .end_reason = EndReason::Resignation, .record_text = "2 2:100"});
         }
     }
-    ReplayBuffer pool({4,4});
+    ReplayBuffer pool(kBoard9, {4,4});
     REQUIRE(pool.add_games(games).accepted.size() == 4);
     return pool;
 }

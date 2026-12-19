@@ -87,6 +87,59 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await collect(True), await collect(False))
 
+    async def test_board_size_is_checked_before_work_and_during_import(self):
+        async with self.engine() as engine:
+            state = (await engine.request("status"))["result"]
+            self.assertEqual(state["board_size"], 9)
+            for command, args in (("selfplay", dict(games=1)), ("train", dict(steps=1)),
+                                  ("add_games", dict(games=[game(1)])), ("search_probe", dict(prefixes=[[]])),
+                                  ("eval_move", dict(prefix=[], budget=1))):
+                for size in (13, 10, 9., True, None):
+                    with self.subTest(command=command, size=size):
+                        reply = await engine.request(command, board_size=size, **args)
+                        self.assertEqual(reply["error"]["code"], "invalid_request")
+                        self.assertIn("board_size", reply["error"]["message"])
+            self.assertEqual((await engine.request("status"))["result"], state)
+            other = dict(game(1), board_size=13, record_text="169\n169")
+            added = (await engine.request("add_games", games=[other, game(1), other]))["result"]
+            self.assertEqual(added["accepted"], [1])
+            self.assertEqual(added["duplicates"], [])
+            self.assertEqual([r["field"] for r in added["rejected"]], ["board_size", "board_size"])
+            await engine.request("save_and_quit")
+
+    async def test_six_sizes_evaluation_and_default_move_limits(self):
+        for n in (9, 11, 13, 15, 17, 19):
+            with self.subTest(n=n):
+                root = self.root / str(n)
+                root.mkdir()
+                cfg = settings()
+                options = cfg["selfplay"]
+                options.pop("max_moves")
+                options.update(board_size=n, resign_enabled=True, resign_threshold=1.,
+                               resign_turns=1, resign_disable_probability=0.)
+                stop = n*n
+                async with open_engine(root, cfg, lambda *_: None) as engine:
+                    events = []
+                    result = await engine.request("selfplay", games=1, on_event=events.append)
+                    self.assertEqual(result["result"]["board_size"], n)
+                    row = events[0]["game"]
+                    self.assertEqual((row["board_size"], row["max_moves"]), (n, 2*stop+1))
+                    # 若把大盘上的 81 误解为 pass，此前缀会因连续双停而被拒绝。
+                    prefix = [stop-1, stop, 81] if n > 9 else [stop-1, 81]
+                    reply = await engine.request("eval_move", board_size=n, prefix=prefix, budget=2)
+                    self.assertTrue(reply["ok"], reply)
+                    move = reply["result"]
+                    self.assertEqual(move["board_size"], n)
+                    self.assertTrue(0 <= move["action"] <= stop)
+                    self.assertNotEqual(move["action"], stop-1)
+                    probe = await engine.request("search_probe", board_size=n, prefixes=[prefix])
+                    self.assertEqual(probe["result"]["board_size"], n)
+                    record = dict(game(1), board_size=n, move_count=3, black_result=1,
+                                  record_text=f"{stop-1}\n{stop}\n{stop}")
+                    values = (await engine.request("value_probe", game=record))["result"]["rows"]
+                    self.assertEqual([r["target"] for r in values], [1, -1, 1])
+                    await engine.request("save_and_quit")
+
     async def test_eval_move_is_deterministic_and_uses_the_actual_rules(self):
         async with self.engine() as engine:
             prefix = [0, 2, 4, 6, 8]  # small.toml 的第六手触发上限

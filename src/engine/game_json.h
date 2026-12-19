@@ -40,6 +40,9 @@ T field(const Json& object, const char* name) {
     throw FieldError(name, "missing field or incompatible JSON value");
 }
 
+/// 同步读取配置、请求或棋谱中的整数 board_size。缺失、类型错误或边长不支持时抛 FieldError。
+BoardSize read_board_size(const Json& row);
+
 /// 返回棋谱协议中的终局原因字符串。视图可在程序生命周期内并发读取，未知枚举抛 FieldError。
 std::string_view end_reason_name(EndReason reason);
 

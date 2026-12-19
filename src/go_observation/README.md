@@ -9,6 +9,8 @@
 
 `root_observation(size, history, current)` 接收棋盘尺寸、按时间排列的非空盘面前缀和其末帧的执子方。可选第四个参数 `BoardSymmetry` 指定所有历史平面的坐标，默认取恒等变换。两个入口共用同一份编码，按本盘边长 N 返回 `[18,N,N]`。若所读历史帧的长度与 N² 不符则抛出 `std::invalid_argument`。训练窗口用同一置换对齐观测、实走动作和策略。[动作置换](../go_env/go_action.h) · [八种变换与实走对照](../training_window/training_window_test.cpp)
 
+`observation_board_size(obs)` 为[单盘模型评估和 Encoder 缓存](../selfplay/README.md)读取单个根观测的 `BoardSize`。输入须为 CPU `float32 [18,N,N]`，N 须属于 `kBoardSides`，否则抛出 `std::invalid_argument`。
+
 ## 读取落子后的模型输入
 
 ```cpp

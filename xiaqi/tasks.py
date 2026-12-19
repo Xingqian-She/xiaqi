@@ -97,7 +97,9 @@ class Tasks:
     async def train(self, progress: dict[str, int]) -> bool:
         """一次完整更新，核对实际指标、权重身份与步数，更新成功后才递增目标计数。"""
         events = []
-        reply = await self._business("train", events.append, steps=1, progress=progress)
+        reply = await self._business(
+            "train", events.append, board_size=self.saves.config.board_size, steps=1, progress=progress
+        )
         if self._interrupted(reply) and reply["result"]["completed_steps"] == 0 and not events:
             return False
         state = result(reply)
@@ -171,7 +173,9 @@ class Tasks:
         self.log.write(
             "collection_seed", {"collection_id": serial, "round_id": turn.id, "version": turn.version}
         )
-        delivery = GameDelivery(store, turn.step, self.log.write, turn, serial)
+        delivery = GameDelivery(
+            store, self.summary.step, self.log.write, turn, serial, board_size=config.board_size, version=self.version
+        )
         # 请求本身限制事件数。读取协程不等待磁盘或数据库，提交失败也要排空在途消息。
         queue: asyncio.Queue[Message | None] = asyncio.Queue(len(turn.missing) + 1)
 
@@ -187,6 +191,7 @@ class Tasks:
                 "selfplay",
                 queue.put_nowait,
                 games=len(turn.missing),
+                board_size=config.board_size,
                 collection_id=serial,
                 partial_round=len(turn.missing) < turn.target,
                 review_games=selected,

@@ -20,13 +20,14 @@ if(BUILD_TESTING)
             TIMEOUT 240)
     endforeach()
     add_test(NAME collection.collection COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.collection_test)
+    add_test(NAME collection.board_size COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.board_size_test)
     foreach(suite IN ITEMS replay_test viewer.viewer_test metrics.writer_test)
         add_test(NAME observation.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.${suite})
         set_tests_properties(observation.${suite} PROPERTIES LABELS observation WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
             ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_REPLAY=$<TARGET_FILE:xiaqi_replay>"
             TIMEOUT 180)
     endforeach()
-    set_tests_properties(collection.collection PROPERTIES LABELS collection WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    set_tests_properties(collection.collection collection.board_size PROPERTIES LABELS collection WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>;XIAQI_REPLAY=$<TARGET_FILE:xiaqi_replay>"
         TIMEOUT 240)
 endif()

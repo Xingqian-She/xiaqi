@@ -2,22 +2,24 @@
 
 `SearchTree` 管理一个真实根的 CPU 搜索统计。调用方提供合法动作和根预测，随后用 `next_leaf()` 取动作前缀，用 `complete_leaf()` 回填该叶的合法动作、策略先验和胜负价值。根初始化结束时访问数为零。每次回传到根边消耗一次预算。CMake 目标和 CTest 标签均为 `mcts`。 [头文件契约](search_tree.h) · [PUCT 与回传实现](search_tree.cpp) · [代表性测试](search_tree_test.cpp)
 
-搜索预测的数组宽度取自 [kSearchBoard](search_tree.h)，当前固定为 9 路的 82 个动作。传入合法动作前，调用方须确认棋局尺寸匹配。[搜索入口检查](../search_move/search_move.cpp)
+每棵树在构造时接收本手的 [BoardSize](../go_env/README.md#棋盘尺寸与动作)。`SearchPrediction(size)` 创建 N²+1 项零先验，调用方至少将一项设为正数。根和叶的预测宽度都须符合 `size.action_count()`，合法动作必须属于本盘。宽度、编号错误或重复动作会抛出 `std::invalid_argument`。[搜索入口检查](../search_move/search_move.cpp)
 
 ## 三次模拟
 
 ```cpp
 #include "mcts/search_tree.h"
+#include <array>
 #include <iostream>
 
 int main() {
     using namespace xiaqi;
-    SearchPrediction root;
+    const BoardSize size{13};
+    SearchPrediction root{size};
     root.priors[0] = 0.6f;
     root.priors[1] = 0.4f;
-    SearchTree tree(std::array{0, 1}, root, {.budget = 3, .max_depth = 2});
+    SearchTree tree(size, std::array{0, 1}, root, {.budget = 3, .max_depth = 2});
     while (auto request = tree.next_leaf()) {
-        SearchPrediction leaf;
+        SearchPrediction leaf{tree.board_size()};
         const auto next = request->back() == 1 ? 2 : 1;
         leaf.priors[next] = 1;
         if (request->size() == 2) {

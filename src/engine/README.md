@@ -2,7 +2,9 @@
 
 Python 启动 `xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON`，在同一进程内使用在线模型完成自对弈和训练。引擎持有训练器、独立的训练与采棋随机数发生器，以及按需创建的经验池。Python 管理实验目录、PostgreSQL 和事件日志。[可运行的实验示例](../../xiaqi/README.md)
 
-[`value_probe`](value_probe.cpp) 用复盘和深度 0 的训练窗口逐手评估价值。[`eval_move`](session.cpp) 使用单盘确定性搜索，终局时返回实际胜负和净目数。[命令契约](协议.md#采集与导入) · [离线评估与比赛](../../xiaqi/README.md#离线评估与换色对弈)
+`selfplay.board_size` 在启动时确定本实验的棋盘尺寸。采棋、训练、回填和单手搜索都用这一个尺寸。缺省 9 路，允许[六种奇数边长](../go_env/README.md#棋盘尺寸与动作)。一次完整的采集、续训和新权重再采集见[跨进程测试](../../xiaqi/board_size_test.py)。
+
+[`value_probe`](value_probe.cpp) 按输入棋谱的尺寸复盘，用深度 0 的训练窗口逐手评估价值。[`eval_move`](session.cpp) 使用单盘确定性搜索，终局时返回实际胜负和净目数。[命令契约](协议.md#采集与导入) · [离线评估与比赛](../../xiaqi/README.md#离线评估与换色对弈)
 
 ## 管道用例
 

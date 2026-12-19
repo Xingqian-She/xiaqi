@@ -2,7 +2,7 @@
 
 从 `ReplayBuffer::add_games` 导入已提交的棋谱，用 `status` 查询开训门槛，再用 `sample_batch` 取得 CPU 训练批次。导入复用[整盘复盘](../game_replay/README.md)，每个抽中的起点复用[连续训练窗口](../training_window/README.md)。CMake 目标为 `replay_buffer`。[公开契约和批次字段](replay_buffer.h) · [实现](replay_buffer.cpp) · [导入、淘汰及批次测试](replay_buffer_test.cpp)
 
-当前训练批次固定为 9 路。[通用复盘](../game_replay/README.md)可以读取六种尺寸，向本池导入非 9 路的新棋谱会收到 `board_size` 拒绝回执。拒绝不登记 ID，也不改变池内留存。
+每个池构造时绑定一种 `BoardSize`，先逐盘核对尺寸再去重。尺寸不符的棋谱以 `board_size` 拒绝，既不登记新 ID，也不改变池内留存。`TrainingBatch.board_size` 沿用池的尺寸，观测为 `[B,18,N,N]`，策略目标为 `[B,K+1,N²+1]`。
 
 ```cpp
 #include "replay_buffer/replay_buffer.h"
@@ -10,7 +10,7 @@
 #include <iostream>
 
 int main() {
-    xiaqi::ReplayBuffer pool({.target_windows = 8, .min_train_windows = 2});
+    xiaqi::ReplayBuffer pool(xiaqi::kBoard9, {.target_windows = 8, .min_train_windows = 2});
     const std::array records{xiaqi::GameRecord{
         .game_id = 7, .rules = {xiaqi::kBoard9}, .move_count = 2,
         .black_result = -1, .record_text = "81 81:100\n81"}};

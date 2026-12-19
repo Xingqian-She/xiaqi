@@ -185,6 +185,7 @@ int serve(Session& session, const ServerObserver& observer) {
         try {
             if (name == "train") {
                 job = Job{id,name};
+                session.check_board_size(request);
                 job->requested = field<int64_t>(request, "steps");
                 if (job->requested < 1) throw std::invalid_argument("steps must be positive");
                 if (request.contains("progress")) {

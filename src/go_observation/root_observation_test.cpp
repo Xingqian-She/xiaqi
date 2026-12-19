@@ -6,6 +6,16 @@
 
 namespace xiaqi {
 
+TEST_CASE("observation_board_size accepts only single supported CPU roots") {
+    for (int n : kBoardSides) {
+        BoardSize size{n};
+        CHECK(observation_board_size(root_observation(GoEnv({size}))) == size);
+    }
+    for (auto obs : {torch::Tensor{}, torch::zeros({18,10,10}), torch::zeros({18,13,9}),
+                     torch::zeros({17,13,13}), torch::zeros({18,9,9},torch::kFloat64)})
+        CHECK_THROWS_AS(observation_board_size(obs), std::invalid_argument);
+}
+
 TEST_CASE("a historical prefix uses its last board and the supplied turn") {
     GoEnv env({kBoard9});
     REQUIRE(env.play(40));

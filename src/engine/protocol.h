@@ -19,8 +19,10 @@ struct Settings {
 };
 
 /// 校验 engine/model/optimizer/training/pool 及 selfplay，拒绝未知字段。策略门槛由采棋预算推导。
+/// selfplay.board_size 缺省为 9。按本盘尺寸构造默认规则后应用显式贴目和手数上限。
+/// 同步借用配置，字段非法抛 invalid_argument。
 Settings read_settings(const Json& config);
-/// 复用棋谱与窗口规则，按实走顺序返回每个落子前局面的 {ply,v,target}，均按当时执子方。
+/// 按每盘自身尺寸复用棋谱与窗口规则，按实走顺序返回每个落子前局面的 {ply,v,target}，均按当时执子方。
 /// 同步借用模型并切到 eval，按正 batch_size 分块，不写经验池。零手返回空数组。
 /// 非正批量抛 invalid_argument，非法棋谱沿用 replay_game 的异常。
 Json value_probe(PolicyValueModel& model, const GameRecord& record, int64_t batch_size);

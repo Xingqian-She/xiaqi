@@ -7,7 +7,8 @@
 
 namespace xiaqi {
 
-/// 一个不可变的分段起点。复制 CPU FP32 [18,9,9] 与完整字节键，包含执子方和八帧。
+/// 一个不可变的分段起点。复制 CPU FP32 [18,N,N] 与完整字节键，包含执子方和八帧。
+/// 观测格式或棋盘尺寸不合法时抛 invalid_argument。
 class EncoderInput {
 public:
     explicit EncoderInput(const torch::Tensor& observation);
@@ -36,7 +37,7 @@ struct EncoderCacheStats {
 class EncoderCache {
 public:
     EncoderCache(SearchInference& inference, torch::Device device, int games, EncoderCacheOptions options);
-    /// 每盘至多一行，slots 与 anchors 同序。返回独立合批 H0[B,82,D]。
+    /// 每盘至多一行，slots 与 anchors 同序，尺寸须匹配本任务。返回独立合批 H0[B,N²+1,D]。
     /// real_anchor 表示这些行以真实根为段起点，new_move 标记新手并保护其根。
     /// 存储不足时旁路，异常后由调用方结束任务。
     torch::Tensor resolve(std::span<const int> slots, std::span<const Anchor> anchors, bool real_anchor, bool new_move);

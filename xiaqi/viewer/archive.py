@@ -30,6 +30,8 @@ def display_count(requested: int | None, games_per_round: int) -> int:
 
 def _game(row: Message, review: Message, frames: Message) -> Message:
     moves, turns = frames["moves"], review["turns"]
+    if row["board_size"] != frames["board_size"]:
+        raise ValueError("棋谱与复盘的 board_size 不一致")
     if (row["game_id"] != frames["game_id"] or len(moves) != row["move_count"]
             or len(turns) != len(moves) + int(row["end_reason"] == "resignation")):
         raise ValueError("棋谱与诊断手数或 ID 不一致")
@@ -58,7 +60,7 @@ class RoundSnapshot:
     selected: list[int]
 
     def build(self) -> tuple[Message, list[Message]]:
-        """校验抽样序号、复盘并核对实走，返回索引项与详细对局。失败时不改变已发布轮次。"""
+        """校验抽样序号、复盘并核对棋盘尺寸和实走，返回索引项与详细对局。失败时不改变已发布轮次。"""
         pairs = sorted(self.reviews, key=lambda pair: pair[1]["index"])
         if [review["index"] for _, review in pairs] != self.selected:
             raise ValueError("收到的诊断与抽样名单不一致")

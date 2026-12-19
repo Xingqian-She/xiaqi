@@ -14,28 +14,47 @@ namespace xiaqi {
 namespace {
 
 SearchPrediction pass_prediction(float value = 0) {
-    SearchPrediction prediction{.value = value};
+    SearchPrediction prediction{kBoard9, value};
     prediction.priors[kBoard9.pass()] = 1;
     return prediction;
 }
 
-TEST_CASE("9x9 search rejects larger games before evaluating, sampling or playing") {
-    bool evaluated = false;
-    const RootEvaluator evaluate = [&](const torch::Tensor&) {
-        evaluated = true;
-        return RootEvaluation{};
-    };
-    GoEnv game({BoardSize{13}});
-    std::mt19937_64 rng(1);
-    const auto initial = rng;
-    CHECK_THROWS_AS(search_and_play(game, evaluate, SearchLimits{1, 1}), std::invalid_argument);
-    CHECK_THROWS_AS(search_and_play(game, evaluate, SelfPlaySearchOptions{}, rng), std::invalid_argument);
-    CHECK_THROWS_AS(replay_search_leaf(game, std::array{81}, 1, 1), std::invalid_argument);
-    SearchTree tree(std::array{81}, pass_prediction(), {1, 1});
-    CHECK_THROWS_AS(finish_search_move(game, tree, 0, rng), std::invalid_argument);
-    CHECK(rng == initial);
-    CHECK_FALSE(evaluated);
-    CHECK(game.move_count() == 0);
+TEST_CASE("search uses each board's corner and pass and rejects a mismatched policy or tree") {
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        const BoardSize size{n};
+        GoEnv game({size});
+        std::mt19937_64 rng(1);
+        const auto initial = rng;
+        RootEvaluator wrong = [=](const torch::Tensor&) {
+            SearchPrediction p{n == 9 ? BoardSize{13} : kBoard9};
+            p.priors[0] = 1;
+            return RootEvaluation{p, [p](auto) { return p; }};
+        };
+        CHECK_THROWS_AS(search_and_play(game, wrong, SearchLimits{1,1}), std::invalid_argument);
+        CHECK_THROWS_AS(search_and_play(game, wrong, SelfPlaySearchOptions{}, rng), std::invalid_argument);
+        if (n != 9) {
+            SearchTree tree(kBoard9, std::array{81}, pass_prediction(), {1, 1});
+            CHECK_THROWS_AS(finish_search_move(game, tree, 0, rng), std::invalid_argument);
+        }
+        CHECK(rng == initial);
+        CHECK(game.move_count() == 0);
+
+        for (int action : {n*n-1, n*n, n*n}) {
+            RootEvaluator evaluate = [=](const torch::Tensor& obs) {
+                REQUIRE(obs.sizes().vec() == std::vector<int64_t>{18,n,n});
+                SearchPrediction p{size};
+                p.priors[action] = 1;
+                return RootEvaluation{p, [p](auto) { return p; }};
+            };
+            auto result = search_and_play(game, evaluate, SearchLimits{1,1});
+            REQUIRE(result);
+            CHECK(result->move == RecordedMove{action, {{action, 1}}});
+        }
+        REQUIRE(game.result());
+        CHECK(game.result()->reason == EndReason::TwoPasses);
+        CHECK(game.board().back() == Player::Black);
+    }
 }
 
 TEST_CASE("two searched passes rebuild fresh roots and replay from the exact recorded visits") {
@@ -90,7 +109,7 @@ TEST_CASE("a real root records all positive legal counts in action order before 
     REQUIRE_FALSE(env.is_legal(1));
     const RootEvaluator evaluate = [](const torch::Tensor& observation) {
         CHECK(observation[1][0][1].item<float>() == 1);  // 待白实走，B1 是黑子。
-        SearchPrediction prediction;
+        SearchPrediction prediction{kBoard9};
         prediction.priors[0] = 100;
         prediction.priors[1] = 100;
         prediction.priors[40] = prediction.priors[kBoard9.pass()] = 1;
@@ -139,7 +158,7 @@ TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root
             for (size_t i = 0; i < boundaries.size(); ++i) {
                 if (!torch::equal(obs,boundaries[i])) continue;
                 ++segments;
-                auto predict = [&](int a) { SearchPrediction p; p.priors[a] = 1; return p; };
+                auto predict = [&](int a) { SearchPrediction p{kBoard9}; p.priors[a] = 1; return p; };
                 return {predict(lines[i][5]), [&,i,predict](std::span<const int> suffix) {
                     REQUIRE(i == 1);
                     REQUIRE(suffix.size() == 1);
@@ -148,12 +167,12 @@ TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root
                 }};
             }
             REQUIRE(torch::equal(obs,root_observation(real)));
-            SearchPrediction root;
+            SearchPrediction root{kBoard9};
             root.priors[0] = root.priors[80] = .5;
             return {root,[&](std::span<const int> prefix) {
                 const auto& line = lines[prefix.front() == 0 ? 0 : 1];
                 REQUIRE(std::ranges::equal(prefix,std::span(line).first(prefix.size())));
-                SearchPrediction p;
+                SearchPrediction p{kBoard9};
                 p.priors[line.at(prefix.size())] = 1;
                 return p;
             }};
@@ -190,14 +209,14 @@ TEST_CASE("default search re-encodes after five and ten moves and backs up depth
         GoEnv game({kBoard9});
         std::vector<int> anchors, decoded;
         auto next = [&](size_t i, size_t depth) {
-            SearchPrediction p;
+            SearchPrediction p{kBoard9};
             p.priors[lines[i].at(depth)] = 1;
             return p;
         };
         RootEvaluator evaluate = [&](const torch::Tensor& obs) -> RootEvaluation {
             if (torch::equal(obs,root_observation(game))) {
                 anchors.push_back(0);
-                SearchPrediction p;
+                SearchPrediction p{kBoard9};
                 p.priors[0] = p.priors[80] = .5f;
                 return {p,[&](std::span<const int> actions) {
                     REQUIRE(actions.size() < 5);
@@ -284,7 +303,7 @@ TEST_CASE("configuration and prediction failures leave the real game available f
             if (++leaves == 2) {
                 throw std::runtime_error("leaf evaluation failed");
             }
-            SearchPrediction next;
+            SearchPrediction next{kBoard9};
             next.priors[0] = 1;  // 避开双停，让第二次回调确实发生。
             return next;
         }};

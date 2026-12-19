@@ -52,11 +52,12 @@ struct BatchSamplingOptions {
 
 /// 张量均为连续 CPU 数据，属于返回的批次。第 b 行对应 starts[b]。
 struct TrainingBatch {
+    BoardSize board_size;            ///< 整批沿用来源池的尺寸，以下 N 为本批边长。
     std::vector<WindowStart> starts;
-    torch::Tensor root_observation;  ///< float32 [B,18,9,9]
+    torch::Tensor root_observation;  ///< float32 [B,18,N,N]
     torch::Tensor actions;           ///< int64 [B,K]
     torch::Tensor action_lengths;    ///< int64 [B]
-    torch::Tensor policy_target;     ///< float32 [B,K+1,82]
+    torch::Tensor policy_target;     ///< float32 [B,K+1,N²+1]
     torch::Tensor value_target;      ///< float32 [B,K+1]，各位置执子方视角
     torch::Tensor policy_mask;       ///< bool [B,K+1]
     torch::Tensor value_mask;        ///< bool [B,K+1]，含真实终局
@@ -66,12 +67,12 @@ struct TrainingBatch {
 /// 一个实验的内存经验池。并发读写同一池或同一随机数引擎时由调用方同步。
 class ReplayBuffer {
 public:
-    /// 从空池开始。要求 1 <= min_train_windows <= target_windows，否则抛出 std::invalid_argument。
-    explicit ReplayBuffer(ReplayBufferConfig config);
+    /// 建立固定为 size 的空池。要求 1 <= min_train_windows <= target_windows，否则抛出 std::invalid_argument。
+    ReplayBuffer(BoardSize size, ReplayBufferConfig config);
 
-    /// 输入只在调用期间借用。当前训练池只接收 9 路，其他尺寸的新 ID 以 board_size 字段拒绝。
+    /// 输入只在调用期间借用。先核对每盘尺寸，不匹配以 board_size 字段拒绝，不登记 ID。
     /// 按输入顺序逐盘校验，成功后才登记 ID 并保留完整复盘。
-    /// 可在同批或后续调用重试被拒绝的 ID。已接收的 ID 在池生命周期内一律归为重复。
+    /// 可在同批或后续调用重试被拒绝的 ID。同尺寸已接收的 ID 在池生命周期内一律归为重复。
     /// 若剔除最小 game_id 后仍有 target_windows 个起点，则整盘淘汰。零手棋贡献零个起点。
     AddGamesResult add_games(std::span<const GameRecord> records);
 
@@ -87,6 +88,7 @@ public:
 private:
     void retain(GameId id, ReplayedGame game);
 
+    BoardSize size_;
     ReplayBufferConfig config_;
     std::map<GameId, ReplayedGame> games_;
     std::unordered_set<GameId> accepted_ids_;

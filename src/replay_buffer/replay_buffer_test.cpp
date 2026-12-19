@@ -27,7 +27,7 @@ void check_tensor(const torch::Tensor& tensor, torch::ScalarType type, std::vect
 }
 
 TEST_CASE("the 9x9 training pool rejects replayable larger games before registering their IDs") {
-    ReplayBuffer pool({.target_windows = 10, .min_train_windows = 1});
+    ReplayBuffer pool(kBoard9, {.target_windows = 10, .min_train_windows = 1});
     for (int n : kBoardSides) {
         if (n == kBoard9.side()) continue;
         CAPTURE(n);
@@ -45,8 +45,47 @@ TEST_CASE("the 9x9 training pool rejects replayable larger games before register
     }
 }
 
+TEST_CASE("each pool checks sizes before deduplication and batches only its own windows") {
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        const BoardSize size{n};
+        ReplayBuffer pool(size, {3, 3});
+        const int corner = n*n-1, pass = n*n;
+        const std::array moves{RecordedMove{corner, {{corner,3}, {pass,1}}},
+                               RecordedMove{pass, {{pass,2}}}, RecordedMove{pass, {}}};
+        const GameRecord good{.game_id=1, .rules={size}, .move_count=3, .black_result=1,
+                              .record_text=serialize_record_text(size, moves)};
+        auto wrong = resignation(1, 1);
+        if (n == 9) wrong.rules = {BoardSize{13}};
+        auto added = pool.add_games(std::array{wrong, good, wrong, good});
+        CHECK(added.accepted == std::vector<GameId>{1});
+        CHECK(added.duplicates == std::vector<GameId>{1});
+        REQUIRE(added.rejected.size() == 2);
+        for (const auto& err : added.rejected) CHECK(err.field == "board_size");
+        REQUIRE(added.status.window_count == 3);
+        std::mt19937_64 rng(42);
+        const auto batch = pool.sample_batch(3, 3, rng, {.augment_symmetries=true});
+        CHECK(batch.board_size == size);
+        check_tensor(batch.root_observation, torch::kFloat32, {3,18,n,n});
+        check_tensor(batch.policy_target, torch::kFloat32, {3,4,pass+1});
+        const auto replay = replay_game(good);
+        for (int b = 0; b < 3; ++b) {
+            const auto t = batch.starts[b].t;
+            auto w = make_training_window(replay, t, 3, {.symmetry=batch.symmetries[b]});
+            CHECK(torch::equal(batch.root_observation[b], w.root_observation));
+            CHECK(torch::equal(batch.actions[b], w.actions));
+            CHECK(torch::equal(batch.policy_target[b], w.policy_target));
+            CHECK(torch::equal(batch.policy_mask[b], w.policy_mask));
+            CHECK(torch::equal(batch.value_target[b], w.value_target));
+            CHECK(torch::equal(batch.value_mask[b], w.value_mask));
+            CHECK(batch.value_target[b][0].item<float>() == (t % 2 ? -1 : 1));
+            CHECK(batch.value_target[b][3-t].item<float>() == -1);
+        }
+    }
+}
+
 TEST_CASE("mixed imports commit per game and rejected IDs can be retried") {
-    ReplayBuffer pool({.target_windows = 10, .min_train_windows = 3});
+    ReplayBuffer pool(kBoard9, {.target_windows = 10, .min_train_windows = 3});
     auto illegal = resignation(12, 2);
     illegal.record_text = "0\n1 0:1";
     auto malformed = resignation(13, 2);
@@ -87,7 +126,7 @@ TEST_CASE("whole-game retention by ID is independent of submission order and pag
     std::array order{0, 1, 2};
     do {
         CAPTURE(order[0], order[1], order[2]);
-        ReplayBuffer pool({.target_windows = 5, .min_train_windows = 1});
+        ReplayBuffer pool(kBoard9, {.target_windows = 5, .min_train_windows = 1});
         for (int index : order) {
             REQUIRE(pool.add_games(std::span(games).subspan(index, 1)).accepted.size() == 1);
         }
@@ -114,7 +153,7 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
         GameRecord{.game_id = 100, .rules = {kBoard9}, .move_count = 4, .black_result = -1,
                    .record_text = "40 40:70 31:30\n41 41:360 22:240\n81 81:90 31:10\n81"},
         resignation(101, 0), resignation(102, 1)};
-    ReplayBuffer pool({.target_windows = 12, .min_train_windows = 5});
+    ReplayBuffer pool(kBoard9, {.target_windows = 12, .min_train_windows = 5});
     REQUIRE(pool.add_games(records).accepted.size() == 3);
     const auto example = replay_game(records[0]);
     const auto short_game = replay_game(records[2]);
@@ -168,7 +207,7 @@ TEST_CASE("sampling every start aligns each tensor row with its game's determini
 }
 
 TEST_CASE("the caller's seed reproduces a subset and batches survive eviction") {
-    ReplayBuffer pool({.target_windows = 5, .min_train_windows = 1});
+    ReplayBuffer pool(kBoard9, {.target_windows = 5, .min_train_windows = 1});
     REQUIRE(pool.add_games(std::array{resignation(1, 2), resignation(2, 5)}).status.window_count == 5);
     std::mt19937_64 rng(511), repeat(511);
     const auto batch = pool.sample_batch(3, 0, rng);
@@ -184,7 +223,7 @@ TEST_CASE("the caller's seed reproduces a subset and batches survive eviction") 
 }
 
 TEST_CASE("short and long games give each individual start the same sampling weight") {
-    ReplayBuffer pool({.target_windows = 4, .min_train_windows = 1});
+    ReplayBuffer pool(kBoard9, {.target_windows = 4, .min_train_windows = 1});
     REQUIRE(pool.add_games(std::array{resignation(10, 1), resignation(20, 3)}).status.window_count == 4);
     std::mt19937_64 rng(1907);
     std::array<int, 4> counts{};
@@ -201,10 +240,10 @@ TEST_CASE("short and long games give each individual start the same sampling wei
 }
 
 TEST_CASE("configuration and sampling errors leave the caller's generator untouched") {
-    CHECK_THROWS_AS(ReplayBuffer({0, 1}), std::invalid_argument);
-    CHECK_THROWS_AS(ReplayBuffer({1, 0}), std::invalid_argument);
-    CHECK_THROWS_AS(ReplayBuffer({1, 2}), std::invalid_argument);
-    ReplayBuffer pool({.target_windows = 3, .min_train_windows = 2});
+    CHECK_THROWS_AS(ReplayBuffer(kBoard9, {0, 1}), std::invalid_argument);
+    CHECK_THROWS_AS(ReplayBuffer(kBoard9, {1, 0}), std::invalid_argument);
+    CHECK_THROWS_AS(ReplayBuffer(kBoard9, {1, 2}), std::invalid_argument);
+    ReplayBuffer pool(kBoard9, {.target_windows = 3, .min_train_windows = 2});
     std::mt19937_64 rng(41);
     const auto initial = rng;
     CHECK_THROWS_AS(pool.sample_batch(1, 0, rng), std::logic_error);

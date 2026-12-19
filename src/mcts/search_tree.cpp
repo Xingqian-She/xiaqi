@@ -7,17 +7,6 @@
 #include <utility>
 
 namespace xiaqi {
-namespace {
-std::bitset<kSearchActionCount> legal_mask(std::span<const ActionId> actions) {
-    if (actions.empty()) throw std::invalid_argument("nonterminal node requires legal actions");
-    std::bitset<kSearchActionCount> mask;
-    for (int a : actions) {
-        if (a < 0 || a >= kSearchActionCount || mask[a]) throw std::invalid_argument("invalid or duplicate legal action");
-        mask.set(a);
-    }
-    return mask;
-}
-}  // namespace
 
 void SearchLimits::validate() const {
     if (budget <= 0 || max_depth < 0) {
@@ -30,10 +19,10 @@ size_t SearchLimits::depth_bins() const {
     return 1 + size_t(max_depth ? std::min(max_depth, budget) : budget);
 }
 
-SearchTree::SearchTree(std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits)
-    : limits_(limits) {
+SearchTree::SearchTree(BoardSize size, std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits)
+    : size_(size), limits_(limits) {
     backup_depths_.resize(limits.depth_bins());
-    nodes_.push_back(make_node(root, legal_mask(legal_actions), false));
+    nodes_.push_back(make_node(root, legal_actions, false));
 }
 
 void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19937_64& rng,
@@ -43,7 +32,8 @@ void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19
     if (mixed_noise_ || pending_ || completed_simulations()) throw std::logic_error("root noise already fixed");
     auto& edges = nodes_.front().edges;
     if (snapshot) {
-        *snapshot = {};
+        snapshot->model.assign(size_.action_count(), 0);
+        snapshot->noise.reset();
         for (const auto& edge : edges) snapshot->model[edge.stats.action] = edge.stats.prior;
     }
     if (fraction > 0 && edges.size() > 1) {
@@ -53,7 +43,7 @@ void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19
         for (auto& w : weights) { w = gamma(rng); sum += w; }
         // 极小浓度的 Gamma 样本可能全部下溢；对称极限均匀选一个尖峰。
         if (sum == 0) { weights[std::uniform_int_distribution<size_t>(0,edges.size()-1)(rng)] = 1; sum = 1; }
-        if (snapshot) snapshot->noise.emplace();
+        if (snapshot) snapshot->noise.emplace(size_.action_count());
         for (size_t i = 0; i < edges.size(); ++i) {
             auto& p = edges[i].stats.prior;
             const double noise = weights[i]/sum;
@@ -79,14 +69,22 @@ double SearchTree::search_value() const {
     return root_mean_;
 }
 
-SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const std::bitset<kSearchActionCount>& candidates,
+SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, std::span<const ActionId> legal,
                                        bool at_depth_limit) const {
+    if (prediction.priors.size() != size_t(size_.action_count()))
+        throw std::invalid_argument("prior width does not match board_size");
+    if (legal.empty()) throw std::invalid_argument("nonterminal node requires legal actions");
+    std::vector<bool> candidates(size_.action_count());
+    for (auto a : legal) {
+        if (!size_.valid_action(a) || candidates[a]) throw std::invalid_argument("invalid or duplicate legal action");
+        candidates[a] = true;
+    }
     if (!std::isfinite(prediction.value) || std::abs(prediction.value) > 1) {
         throw std::invalid_argument("search value must be finite and in [-1,1]");
     }
     bool has_positive_prior = false;
     double candidate_mass = 0;
-    for (ActionId action = 0; action < kSearchActionCount; ++action) {
+    for (ActionId action = 0; action < size_.action_count(); ++action) {
         const float weight = prediction.priors[action];
         if (!std::isfinite(weight) || weight < 0) {
             throw std::invalid_argument("search prior must be finite and nonnegative");
@@ -104,9 +102,9 @@ SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const
     if (at_depth_limit) {
         return node;
     }
-    const auto count = candidates.count();
+    const auto count = legal.size();
     node.edges.reserve(count);
-    for (ActionId action = 0; action < kSearchActionCount; ++action) {
+    for (ActionId action = 0; action < size_.action_count(); ++action) {
         if (candidates[action]) {
             const double prior = candidate_mass > 0 ? prediction.priors[action] / candidate_mass : 1.0 / count;
             node.edges.push_back({{action, prior, 0}, std::nullopt});
@@ -182,7 +180,7 @@ void SearchTree::check_pending(const LeafRequest& request) const {
 void SearchTree::complete_leaf(const LeafRequest& request, const SearchPrediction& prediction,
                                std::span<const ActionId> legal) {
     check_pending(request);
-    attach(make_node(prediction, legal_mask(legal), path_.size() == size_t(limits_.max_depth)));
+    attach(make_node(prediction, legal, path_.size() == size_t(limits_.max_depth)));
 }
 
 void SearchTree::complete_terminal(const LeafRequest& request, int value) {

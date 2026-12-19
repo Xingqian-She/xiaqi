@@ -14,13 +14,15 @@ public:
     bool can_train() const;
     /// 返回一次已提交更新的指标；调用者须已检查 can_train()。
     TrainMetrics update(TrainingProgress progress);
+    /// 请求可省略 board_size，提供时必须与实验一致。类型或尺寸错误抛 FieldError，不修改状态。
+    void check_board_size(const Json& request) const;
     /// 空闲时创建本次采集上下文，自动暂存设备优化器。advance 一次推进每槽至多一个请求，可含多个物理批。
-    /// collection_id 为已提交的采集序号，partial_round 表示补采。
+    /// 先核对请求尺寸，再初始化采棋流。collection_id 为已提交的采集序号，partial_round 表示补采。
     /// 可选 review_games 为本次请求的开局序号数组，trial_resign 控制独立试算。
     /// 自动模式同时提供 resign_threshold（试算档位或 null 关闭）及请求内 resign_allowed。非法参数抛异常。
     void begin_selfplay(int games, const Json& request = Json::object());
     void advance_selfplay(const OnFinishedGame& on_game);
-    /// 先析构所有棋局和缓存，再返回本次实际工作量与适用的 CUDA 显存统计。
+    /// 先析构所有棋局和缓存，再返回实际 board_size、本次工作量与适用的 CUDA 显存统计。
     Json end_selfplay();
     /// 同步执行短命令并返回 result 对象。写盘错误带最近写成的文件，加载失败保留原状态。
     Json command(const std::string& name, const Json& args, const Json& task);

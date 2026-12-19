@@ -8,7 +8,7 @@ namespace xiaqi {
 
 struct SelfPlayOptions {
     SelfPlaySearchOptions search;
-    GoRules rules{kSearchBoard};  ///< 当前采集固定为 9 路，validate 对其他尺寸抛 invalid_argument。
+    GoRules rules{kBoard9};  ///< 一次任务共用一套规则。更换尺寸时整体构造 GoRules 以取得对应的默认手数上限。
     int parallel_games = 32;
     bool use_kv_cache = true;
     int inference_batch_size = 32;
@@ -23,7 +23,7 @@ struct SelfPlayOptions {
     void validate() const;
 };
 
-/// 单盘完整前缀预测器。输入须为 9 路 [18,9,9]，形状错误抛 invalid_argument。
+/// 单盘完整前缀预测器。借用 CPU float32 [18,N,N]，按本盘返回 N²+1 项策略。无效观测抛 invalid_argument。
 /// 借用 model 至本手叶回调释放，期间保持模型权重/设备稳定并串行使用。
 RootEvaluator model_root_evaluator(PolicyValueModel& model);
 
@@ -63,7 +63,7 @@ using OnFinishedGame = std::function<void(FinishedGame)>;
 /// first_id 起的 games 个进程内编号由调用者预留。每槽每批至多一个根或叶。
 class SelfPlay {
 public:
-    /// 可选 probe_roots 为每盘提供独立的 9 路非终局起点，盘数、尺寸或终局状态不符抛 invalid_argument。
+    /// 可选 probe_roots 为每盘提供与 options.rules 同尺寸的非终局起点，盘数、尺寸或终局状态不符抛 invalid_argument。
     /// 各搜一手即完成，只计量、无完局交付。
     SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t model_step,
              uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots = {});
@@ -96,7 +96,7 @@ private:
         ResignTrials trials;
         struct Review {
             RootPolicy policy;
-            std::array<float,kSearchActionCount> logits;
+            std::vector<float> logits;
             std::vector<TurnReview> turns;
         };
         std::unique_ptr<Review> review;

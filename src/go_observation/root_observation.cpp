@@ -2,8 +2,17 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace xiaqi {
+
+BoardSize observation_board_size(const torch::Tensor& obs) {
+    if (!obs.defined() || !obs.is_cpu() || obs.scalar_type() != torch::kFloat32 ||
+        obs.dim() != 3 || obs.size(0) != kObservationChannels || obs.size(1) != obs.size(2) ||
+        !std::in_range<int>(obs.size(1)))
+        throw std::invalid_argument("expected CPU float32 [18,N,N] observation with valid board_size");
+    return BoardSize{static_cast<int>(obs.size(1))};
+}
 
 torch::Tensor root_observation(const GoEnv& env) {
     return root_observation(env.board_size(), env.board_history(), env.to_play());

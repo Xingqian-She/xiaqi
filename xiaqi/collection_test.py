@@ -12,7 +12,7 @@ import tomllib
 from .benchmark import benchmark as benchmark_games
 from .benchmark import cache_report, measured_config, sample_counts, shadow_misses
 from .collection import GameDelivery
-from .database import GameStore, open_database
+from .database import GameStore, Round, open_database
 from .database.store_test import TWO_PASSES
 from .engine_client import open_engine
 from .engine_client import result as _result
@@ -115,17 +115,59 @@ class CollectionTest(ExperimentCase):
             self.assertFalse((self.root/"postgresql").exists())
             self.assertFalse((self.root/"config.toml").exists())
 
+    def test_invalid_board_size_fails_before_install(self):
+        for bad in ("7", "10", "21", "9.0", "true"):
+            with self.subTest(bad=bad):
+                cfg = self.config({"board_size = 9": f"board_size = {bad}"})
+                report = self.run_cli("new", "go", "--config", cfg, "--init-only", ok=False)
+                self.assertIn("board_size", report)
+                self.assertFalse((self.root / "postgresql").exists())
+                self.assertFalse((self.root / "config.toml").exists())
+
+    def test_wrong_board_or_version_is_not_committed_and_final_receipt_is_checked(self):
+        store = Mock(spec=GameStore)
+        expected = dict(model_step=0, board_size=9, model_version="v0")
+        event = dict(request_id="s", event="game_finished", local_game_id="g1", model_version="v0",
+                     game=dict(TWO_PASSES, model_step=0), fast_moves=0, slow_moves=0)
+        turn = Round(id=1, step=0, version="v1", target=1, selected=[], missing=[0])
+        with self.assertRaisesRegex(ValueError, "权重"):
+            GameDelivery(store, 0, lambda *_: None, turn, 1, board_size=9, version="v0")
+        for bad, field in ((dict(game=dict(event["game"], board_size=13)), "board_size"),
+                           (dict(game=dict(event["game"], model_step=1)), "步数"),
+                           (dict(game=dict(event["game"], board_size=9.)), "board_size"),
+                           (dict(model_version="wrong"), "版本")):
+            delivery = GameDelivery(store, 0, lambda *_: None, board_size=9, version="v0")
+            delivery.receive({**event, **bad})
+            with self.assertRaisesRegex(RuntimeError, field):
+                delivery.finish(dict(request_id="s", result=dict(expected, completed_games=1)))
+        store.append_game.assert_not_called()
+        delivery = GameDelivery(store, 0, lambda *_: None, board_size=9, version="v0")
+        with self.assertRaisesRegex(RuntimeError, "board_size"):
+            delivery.finish(dict(request_id="s", result=dict(expected, board_size=13, completed_games=0)))
+
+    def test_wrong_size_on_refill_stops_before_any_update(self):
+        self.create()
+        saved = self.snapshot
+        valid = dict(TWO_PASSES, model_step=0)
+        other = dict(valid, board_size=13, record_text="169 169:1\n169 169:1")
+        self.seed(valid, valid, other)
+        output = self.run_cli("resume", "go", "--mode", "train", "--steps", "1", ok=False)
+        self.assertIn("board_size", output)
+        self.assertFalse(any(r.get("command") == "train" for r in self.last_run()))
+        self.assertEqual((self.snapshot.model_step, self.snapshot.model_version),
+                         (saved.model_step, saved.model_version))
+
     def test_duplicate_finished_event_is_counted_and_never_committed_twice(self):
         store = Mock(spec=GameStore)
         store.append_game.return_value = 7
         records = []
-        delivery = GameDelivery(store,0,lambda kind,data: records.append((kind,data)))
-        event = {"request_id":"s","event":"game_finished","local_game_id":"g1",
+        delivery = GameDelivery(store, 0, lambda kind,data: records.append((kind,data)), board_size=9, version="v0")
+        event = {"request_id":"s","event":"game_finished","local_game_id":"g1","model_version":"v0",
                  "game":{**TWO_PASSES,"model_step":0},"fast_moves":0,"slow_moves":0}
         delivery.receive(event)
         delivery.receive(event)
         with self.assertRaisesRegex(RuntimeError, "重复"):
-            delivery.finish({"request_id":"s","result":{"completed_games":2,"model_step":0}})
+            delivery.finish({"request_id":"s","result":{"completed_games":2,"model_step":0,"board_size":9,"model_version":"v0"}})
         store.append_game.assert_called_once()
         self.assertEqual((records[-1][1]["received"],records[-1][1]["committed"]), (2,1))
 

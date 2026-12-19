@@ -16,6 +16,8 @@ EndReason read_ending(std::string_view value) {
     throw FieldError("end_reason", "unknown ending: " + std::string(value));
 }
 
+}  // namespace
+
 BoardSize read_board_size(const Json& row) {
     const auto side = field<int>(row, "board_size");
     try {
@@ -24,8 +26,6 @@ BoardSize read_board_size(const Json& row) {
         throw FieldError("board_size", e.what());
     }
 }
-
-}  // namespace
 
 std::string_view end_reason_name(EndReason reason) {
     for (auto [ending, name] : endings) {

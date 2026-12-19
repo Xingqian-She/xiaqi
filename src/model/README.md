@@ -38,9 +38,9 @@ Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，
 
 ## 分支推理与槽位
 
-`SearchInference` 在一次 `selfplay` 中绑定同一模型。真实根通过 `encode(observations)` 和 `prepare_encoded(slots, memory)` 合批编码与准备，每盘返回带任务、槽号和代次的句柄。叶批传入各行自己的动作、从 ROOT 到父节点的编号，以及待扩展节点的编号。`evaluate_segment` 按输入行序返回 末位 FP32 策略 logits 和胜负价值，序列维均保留为 1。关闭 `use_kv_cache` 时通过同一个接口运行完整前缀作为参照。[公开契约](search_inference.h) · [槽位实现](search_inference.cpp) · [合批调用方](../selfplay/README.md)
+`SearchInference` 在一次 `selfplay` 中绑定同一模型和棋盘边长 N。真实根通过 `encode(observations)` 和 `prepare_encoded(slots, memory)` 合批编码与准备，每盘返回带任务、槽号和代次的句柄。叶批传入各行自己的动作、从 ROOT 到父节点的编号，以及待扩展节点的编号。`evaluate_segment` 按输入行序返回末位 FP32 策略 logits `[B,1,N²+1]` 和胜负价值 `[B,1]`，序列维均保留为 1。关闭 `use_kv_cache` 时通过同一个接口运行完整前缀作为参照。[公开契约](search_inference.h) · [槽位实现](search_inference.cpp) · [合批调用方](../selfplay/README.md)
 
-| 预分配区 | 物理布局 | 32/4 模型 32 盘、预算上限 600 |
+| 预分配区 | 物理布局 | 9 路、32/4 模型 32 盘、预算上限 600 |
 | --- | --- | --- |
 | 分支自注意力 K/V | `[盘数 × (1+最大预算), 层, 2, 头, 头维]` | 450.75 MiB。每盘第 0 格为 ROOT，每次新扩展最多占一格 |
 | 根交叉注意力 K/V | `[盘数, 层, 2, 头, 1+N², 头维]` | 61.5 MiB。每层根 K 已完成二维旋转 |
@@ -49,4 +49,4 @@ Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，
 
 一次根搜索跨所有分支至多扩展与预算等量的子节点，最多 600 个。实走或同槽新局使旧根句柄失效，其他棋局可继续推理。采集请求结束即析构根记忆和两块 KV 池，再训练时 CUDA 分配器可复用显存。初始化 32/4 的 CUDA 测试核对两次换段、深度 11 与另一段兄弟分支的完整前缀输出。[增量 Decoder](decoder.cpp) · [逐层 SDPA](attention.cpp) · [跨段测试](search_inference_test.cpp)
 
-单 token 自注意力使用 `is_causal=false` 和布尔掩码 `[B,1,1,T]`，仅 `j <= depth[b]` 的键为 true。CPU 和 CUDA 用完整前缀逐项核对 ROOT、A1、pass、重复动作、深度 5、兄弟及后继。对长度 2 和 6 的两行，以零 QK 点积、奇数 V 得到均值 2 和 6。放大短行的补齐 K/V 后两值不变，改变短行最后一个可见 V 后得到 4 和 6。另有测试加载步数相同的两份不同权重，逐项核对新根和新分支。[缓存与掩码测试](search_inference_test.cpp) · [换权重测试](../selfplay/selfplay_test.cpp)
+单 token 自注意力使用 `is_causal=false` 和布尔掩码 `[B,1,1,T]`，仅 `j <= depth[b]` 的键为 true。CPU 小模型在六种尺寸上对齐缓存推理和完整前缀，逐项检查 ROOT、右上角、动作 81、pass、不同长度的兄弟分支和两次换段。9 路另有 CUDA 对照。对长度 2 和 6 的两行，以零 QK 点积、奇数 V 得到均值 2 和 6。放大短行的补齐 K/V 后两值不变，改变短行最后一个可见 V 后得到 4 和 6。另有测试加载步数相同的两份不同权重，逐项核对新根和新分支。[缓存与掩码测试](search_inference_test.cpp) · [换权重测试](../selfplay/selfplay_test.cpp)

@@ -20,6 +20,7 @@ mini_batch_size = 2
 unroll = 2
 
 [selfplay]
+board_size = 9
 max_depth = 3
 parallel_games = 2
 fixed_budget = 4

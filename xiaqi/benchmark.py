@@ -150,7 +150,9 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                 windows = slow = count = policy_labels = 0
                 seconds = train_seconds = 0.0
                 while count < groups or (updates and windows < cfg.required_windows):
-                    delivery = GameDelivery(store, 0, log.write)
+                    delivery = GameDelivery(
+                        store, status["model_step"], log.write, board_size=cfg.board_size, version=status["model_version"]
+                    )
                     traces = []
 
                     def receive(event: Message) -> None:
@@ -159,8 +161,10 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                             traces.append(event["encoder_trace"])
 
                     start = monotonic()
-                    reply = await engine.request("selfplay", games=n, collection_id=count + 1,
-                                                 trial_resign=True, on_event=receive)
+                    reply = await engine.request(
+                        "selfplay", games=n, board_size=cfg.board_size, collection_id=count + 1,
+                        trial_resign=True, on_event=receive,
+                    )
                     delivery.finish(reply)
                     elapsed = monotonic() - start
                     info = _result(reply)
@@ -194,7 +198,7 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                     report("timed_pool", **pool)
                     for step in range(1, updates + 1):
                         start = monotonic()
-                        trained = _result(await engine.request("train", steps=1))
+                        trained = _result(await engine.request("train", board_size=cfg.board_size, steps=1))
                         elapsed = monotonic() - start
                         if trained["model_step"] != step:
                             raise RuntimeError(f"训练未完成 {trained}")

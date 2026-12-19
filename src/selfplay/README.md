@@ -1,6 +1,6 @@
 # 真实模型自对弈
 
-自对弈使用 [kSearchBoard](../mcts/search_tree.h) 指定的 9 路棋盘。规则、探测起点和传给单盘评估器的观测都要匹配该尺寸。完局从真实环境取得本盘尺寸、贴目和生效的手数上限。[尺寸校验与完局复盘测试](selfplay_test.cpp)
+一次 `SelfPlay` 任务按 `options.rules.board_size` 固定[一种尺寸](../go_env/README.md#棋盘尺寸与动作)，默认 9 路。探测起点须与任务同尺寸。单盘评估器通过 [observation_board_size](../go_observation/README.md) 读取观测尺寸，策略和原始 logits 均有 N²+1 项。完局从真实环境取得本盘尺寸、贴目和生效的手数上限。[尺寸校验与完局复盘测试](selfplay_test.cpp)
 
 `model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对段内动作前缀读出末位 logits 和胜负价值。适配器沿动作轴做 softmax，把整批先验和价值一次传回 CPU，复盘时另保留原始 logits。价值采用末位轮到一方的视角。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
 
@@ -9,6 +9,7 @@
 ```cpp
 std::mt19937_64 seeds(42);
 xiaqi::SelfPlayOptions options;
+options.rules = {.board_size = xiaqi::BoardSize{13}, .max_moves = 6};
 options.parallel_games = 2;
 options.search.fixed_budget = 8;
 options.search.max_depth = 0;
@@ -33,6 +34,6 @@ while (task.completed() < 3) {
 
 正式配置的总上限为 2 GiB，32 盘均分、每行 251,904 字节时每盘最多 266 行。只保留本手，按 FIFO 淘汰并保护真实根。缓存随采棋任务释放，训练前向与反向不使用它。分支 KV 容量由最大搜索预算单独决定。`cache_across_moves` 打开同局跨手保留，`cache_lru` 切换至 LRU，`trace_encoder` 在完局事件附带逐盘输入 ID 轨迹。[缓存契约](encoder_cache.h) · [缓存实现](encoder_cache.cpp) · [命中与上限测试](selfplay_test.cpp) · [缓存测量](../../docs/实验记录.md#缓存与吞吐)
 
-正式自对弈在真实根按合法动作数 n 混入 25% 的对称 Dirichlet 噪声。总浓度 10，空盘 n=82 时每项约 0.122，n=40 时每项 0.25。这样在候选变少时仍保持相同的总浓度，原先验占 75%。树只在首次选边前混合一次。单候选时先验已经是 1。低层确定性测试默认不加噪声。
+正式自对弈在真实根按合法动作数 n 混入 25% 的对称 Dirichlet 噪声。总浓度 10，9 路空盘 n=82 时每项约 0.122，n=40 时每项 0.25。这样在候选变少时仍保持相同的总浓度，原先验占 75%。树只在首次选边前混合一次。单候选时先验已经是 1。低层确定性测试默认不加噪声。
 
 `resign_enabled` 默认关闭。开启后每局以 `resign_disable_probability`（0.1）抽一次整局豁免。其余对局在当前方搜索胜负均值 `search_value()` 严格小于 `resign_threshold`（−0.95）的连续 `resign_turns`（3）个己方回合后认输。另一方独立计数，回到阈值即清零。最后这个根计入回传总数，此前实走保留原始访问次数，胜负由棋规给出。[完局与回传协议](../engine/协议.md)

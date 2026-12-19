@@ -2,8 +2,6 @@
 
 #include "go_env/go_action.h"
 
-#include <array>
-#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -14,13 +12,11 @@
 
 namespace xiaqi {
 
-/// 当前搜索树的预测与合法集固定为 9 路。接收真实棋局的入口须先检查此尺寸。
-inline constexpr BoardSize kSearchBoard = kBoard9;
-inline constexpr int kSearchActionCount = kSearchBoard.action_count();
-
 struct SearchPrediction {
-    std::array<float, kSearchActionCount> priors{};  ///< 按 ActionId 排列的非负有限权重，至少一项为正。
-    float value = 0;                          ///< 此节点执子方视角的胜负预测，有限且在 [-1,1] 内。
+    /// 给 size 的每个动作分配一个零权重。交给搜索树前须至少设置一个正权重。
+    explicit SearchPrediction(BoardSize size, float value = 0) : priors(size.action_count()), value(value) {}
+    std::vector<float> priors;  ///< 按 ActionId 排列的 N²+1 个非负有限权重，末项为 pass。
+    float value;                ///< 此节点执子方视角的胜负预测，有限且在 [-1,1] 内。
 };
 
 struct SearchLimits {
@@ -40,10 +36,10 @@ struct SearchEdgeStats {
     double mean_value = 0;  ///< 父方视角的平均胜负 Q，范围 [-1,1]，零访问时为零。
 };
 
-/// 可选的真实根诊断，按动作 ID 取值，仅合法边有意义。未实际抽样时 noise 为空。
+/// 可选的真实根诊断，混噪调用后各向量有 N²+1 项，按动作 ID 取值，仅合法边有意义。未实际抽样时 noise 为空。
 struct RootPolicy {
-    std::array<double, kSearchActionCount> model{};
-    std::optional<std::array<double, kSearchActionCount>> noise;
+    std::vector<double> model{};
+    std::optional<std::vector<double>> noise;
 };
 
 struct VisitedAction {
@@ -63,10 +59,11 @@ struct LeafNodes {
 /// 一手棋的 CPU 搜索树。每树至多一个在途请求，同一实例的读写由调用方串行组织。
 class SearchTree {
 public:
-    /// 同步读取并复制根数据。合法动作集须非空、无重复且编号有效，接受任意顺序。
+    /// 本手所有预测均须有 size.action_count() 项先验。同步读取并复制根数据。
+    /// 合法动作集须非空、无重复且编号有效，接受任意顺序。
     /// 根先验在合法边上归一化，若正权重全在非法点上则合法边均分。所有边从 N=Q=0 开始。
     /// 无效动作集、预测或限制抛 std::invalid_argument。
-    SearchTree(std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits);
+    SearchTree(BoardSize size, std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits);
     SearchTree(const SearchTree&) = delete;
     SearchTree& operator=(const SearchTree&) = delete;
 
@@ -76,6 +73,8 @@ public:
 
     /// 取得当前请求的节点路径副本供合批评估使用，错树或过期请求抛 logic_error。
     LeafNodes pending_nodes(const LeafRequest& request) const;
+    /// 本树的动作编号和策略宽度由根对局尺寸决定，整手保持不变。
+    BoardSize board_size() const { return size_; }
     int budget() const { return limits_.budget; }
 
     /// 将本树当前请求及其预测回填一次，建立叶节点并逐层翻转价值、更新路径边的 N 和 Q。
@@ -121,13 +120,14 @@ private:
         std::size_t edge;
     };
 
-    Node make_node(const SearchPrediction&, const std::bitset<kSearchActionCount>& candidates,
+    Node make_node(const SearchPrediction&, std::span<const ActionId> legal,
                    bool at_depth_limit) const;
     std::size_t select_edge(const Node& node) const;
     void backup(double value);
     void check_pending(const LeafRequest& request) const;
     void attach(Node node);
 
+    BoardSize size_;
     SearchLimits limits_;
     double root_mean_ = 0;
     double root_visited_mass_ = 0;

@@ -1,6 +1,6 @@
 # xiaqi
 
-这是一个个人围棋实验。[围棋环境](src/go_env/README.md)、[棋谱复盘](src/game_replay/README.md)、[Python 读谱](src/engine/README.md#独立复盘)和[单个训练窗口](src/training_window/README.md)支持 9、11、13、15、17、19 路。完整自对弈和训练目前使用 9 路。
+这是一个个人围棋实验。**9、11、13、15、17、19 路**都支持自对弈、存谱、复盘、训练和续训。每个实验固定一种尺寸，默认 9 路。[棋盘与动作](src/go_env/README.md#棋盘尺寸与动作) · [混合尺寸读谱](src/engine/README.md#独立复盘) · [单尺寸实验](xiaqi/README.md#选择棋盘尺寸)
 
 每走一手，引擎从真实局面搜索，把选中的着法和根访问次数写进棋谱。Python 逐盘提交 PostgreSQL，C++ 引擎复盘、采样并更新模型。下一轮自对弈直接使用更新后的权重。可以只采棋、只训练，也可以交替运行。
 
@@ -22,7 +22,7 @@ python launch.py test
 
 ## 跑通自对弈与训练
 
-先用 [CPU 小模型](xiaqi/configs/small.toml) 跑通混合、跨进程续训和完整核验。Compose 即使跑 CPU 用例也需要 GPU 运行环境。
+先用 [CPU 小模型](xiaqi/configs/small.toml) 跑通混合、跨进程续训和完整核验。换尺寸时复制这份配置，在 `[selfplay]` 中改 `board_size`，用新实验名和副本路径执行 `new`。[六种尺寸的短局验收](xiaqi/README.md#选择棋盘尺寸)。Compose 即使跑 CPU 用例也需要 GPU 运行环境。
 
 ```sh
 python launch.py new loop-demo --config xiaqi/configs/small.toml --mode mixed --steps 3 --show-games 1

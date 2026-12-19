@@ -75,6 +75,11 @@ class RunConfig:
     resign_policy: str = "fixed"
 
     @property
+    def board_size(self) -> int:
+        """本实验自对弈、回填与训练共用的边长。支持范围由引擎启动时校验。"""
+        return self.engine_settings["selfplay"]["board_size"]
+
+    @property
     def required_windows(self) -> int:
         """同时满足经验池就绪与整批无放回抽样的最小起点数。"""
         return max(
@@ -113,7 +118,7 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 
 def parse_config(data: bytes, experiment_id: str) -> RunConfig:
-    """解析 TOML 调度字段，生成实验身份。引擎字段由 C++ read_settings 统一校验。"""
+    """解析 TOML 调度字段，把 selfplay.board_size（缺省 9）计入实验身份。引擎字段由 C++ read_settings 统一校验。"""
     document = tomllib.loads(data.decode("utf-8"))
     run = document.pop("run")
     document.pop("benchmark", None)  # 计时报告不属于引擎参数。
@@ -138,6 +143,7 @@ def parse_config(data: bytes, experiment_id: str) -> RunConfig:
         raise ValueError("archive_interval_steps 须为非负整数，0 关闭周期归档")
     if run["mode"] not in ("train", "mixed", "collect"):
         raise ValueError("无效的运行模式")
+    document["selfplay"].setdefault("board_size", 9)
     stable = [3, document, run["games_per_round"], run["train_steps_per_round"]]
     digest = hashlib.sha256(json.dumps(stable, sort_keys=True, allow_nan=False).encode()).hexdigest()
     document["engine"].update(experiment_id=experiment_id, config_hash=digest)

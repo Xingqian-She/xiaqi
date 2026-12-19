@@ -19,8 +19,9 @@ LabelCounts count_labels(const TrainingBatch& b) {
     const auto B = b.actions.size(0), K = b.actions.size(1), L = K + 1;
     check_tensor(b.actions, {B,K}, torch::kInt64, torch::kCPU, "actions");
     check_tensor(b.action_lengths, {B}, torch::kInt64, torch::kCPU, "action_lengths");
-    check_tensor(b.root_observation, {B,kObservationChannels,kBoard9.side(),kBoard9.side()}, torch::kFloat32, torch::kCPU, "observation");
-    check_tensor(b.policy_target, {B,L,kBoard9.action_count()}, torch::kFloat32, torch::kCPU, "policy_target");
+    const auto n = b.board_size.side();
+    check_tensor(b.root_observation, {B,kObservationChannels,n,n}, torch::kFloat32, torch::kCPU, "observation");
+    check_tensor(b.policy_target, {B,L,b.board_size.action_count()}, torch::kFloat32, torch::kCPU, "policy_target");
     check_tensor(b.value_target, {B,L}, torch::kFloat32, torch::kCPU, "value_target");
     if (((b.action_lengths < 0) | (b.action_lengths > K)).any().item<bool>())
         throw std::invalid_argument("action length outside batch");
@@ -43,7 +44,7 @@ RowLoss loss_for_rows(const ModelOutput& p, const TrainingBatch& b,
         throw std::invalid_argument("invalid loss rows or predictions");
     const auto L = b.actions.size(1) + 1;
     const auto device = p.logits.device();
-    check_tensor(p.logits, {count,L,kBoard9.action_count()}, torch::kFloat32, device, "logits");
+    check_tensor(p.logits, {count,L,b.board_size.action_count()}, torch::kFloat32, device, "logits");
     check_tensor(p.v, {count,L}, torch::kFloat32, device, "v");
     RowLoss result;
     auto sums = torch::zeros({HeadCount,L}, p.v.options().dtype(torch::kFloat64));

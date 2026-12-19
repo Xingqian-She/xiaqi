@@ -10,7 +10,11 @@ from .engine_client import Message
 
 
 class GameDelivery:
-    """由单一提交工作者按完局顺序调用。逐盘独立提交，记录错误后继续排空本请求。"""
+    """单一提交工作者按完局顺序核对本次请求的棋盘尺寸、权重步数和版本。
+
+    提供轮次时，构造时核对其步数和版本，不符抛 ValueError。逐盘独立提交，
+    错误完局不写入，记录错误后继续排空本请求。finish 汇总报告异常。
+    """
 
     def __init__(
         self,
@@ -19,10 +23,15 @@ class GameDelivery:
         log: Callable[[str, Message], None],
         turn: Round | None = None,
         serial: int | None = None,
+        *,
+        board_size: int,
+        version: str,
     ) -> None:
+        if turn and (step, version) != (turn.step, turn.version):
+            raise ValueError("采集轮次与当前权重不符")
         self.store = store
         self.turn, self.serial = turn, serial
-        self.step = step
+        self.step, self.version, self.board_size = step, version, board_size
         self.log = log
         self.started = monotonic()
         self.seconds = 0.
@@ -32,6 +41,15 @@ class GameDelivery:
         self.reviews: list[tuple[Message, Message]] = []  # 已提交行及其独立诊断，绝不回填到经验池。
         self.errors: list[Message] = []
         self.fast_moves = self.slow_moves = 0
+
+    def _check_identity(self, data: Message, version: str | None) -> None:
+        """完局与最终回执都必须匹配采集起点，不接受缺失或浮点尺寸。"""
+        size = data.get("board_size")
+        if type(size) is not int or size != self.board_size:
+            raise ValueError(f"board_size 不符，预期 {self.board_size}，收到 {size!r}")
+        step = data.get("model_step")
+        if type(step) is not int or step != self.step or version != self.version:
+            raise ValueError("权重步数或版本与采集起点不符")
 
     def receive(self, event: Message) -> None:
         """处理 game_finished；成功 COMMIT 后才公布 game_id，连接故障标记为待核实。"""
@@ -46,19 +64,14 @@ class GameDelivery:
                 raise ValueError("完局标识无效或重复")
             self.ids.add(local_id)
             game = event["game"]
+            self._check_identity(game, event.get("model_version"))
             if self.turn:
                 index = event["opening_index"]
-                if (
-                    type(index) is not int
-                    or not 0 <= index < len(self.turn.missing)
-                    or event["model_version"] != self.turn.version
-                ):
-                    raise ValueError("开局序号或权重版本错误")
+                if type(index) is not int or not 0 <= index < len(self.turn.missing):
+                    raise ValueError("开局序号错误")
                 opening = self.turn.missing[index]
                 game = {**game, "round_id": self.turn.id, "opening": opening, "collection_id": self.serial}
                 identity.update(round_id=self.turn.id, opening=opening, collection_id=self.serial)
-            if game["model_step"] != self.step:
-                raise ValueError("完局权重步数与采集起点不符")
             self.fast_moves += event["fast_moves"]
             self.slow_moves += event["slow_moves"]
             game_id = self.store.append_game(game)
@@ -92,6 +105,8 @@ class GameDelivery:
                     "move_count": game["move_count"],
                     "end_reason": game["end_reason"],
                     "model_step": self.step,
+                    "model_version": self.version,
+                    "board_size": self.board_size,
                 },
             )
 
@@ -114,13 +129,11 @@ class GameDelivery:
                 "errors": self.errors,
             },
         )
-        if self.turn and result.get("model_version") != self.turn.version:
-            raise RuntimeError("采棋回执模型版本不一致")
-        if (
-            self.errors
-            or result.get("completed_games") != self.received
-            or result.get("model_step") != self.step
-        ):
+        try:
+            self._check_identity(result, result.get("model_version"))
+        except ValueError as exc:
+            raise RuntimeError(f"采棋回执核对失败，{exc}") from exc
+        if self.errors or result.get("completed_games") != self.received:
             raise RuntimeError(
                 f"完局提交核对失败，已提交 {len(self.committed)} 盘，错误 {self.errors}，引擎回执 {reply}"
             )

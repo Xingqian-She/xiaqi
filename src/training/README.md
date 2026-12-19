@@ -7,7 +7,7 @@
 #include <array>
 
 xiaqi::TrainMetrics first_update() {
-    xiaqi::ReplayBuffer pool({.target_windows=2, .min_train_windows=2});
+    xiaqi::ReplayBuffer pool(xiaqi::kBoard9, {.target_windows=2, .min_train_windows=2});
     pool.add_games(std::array{xiaqi::GameRecord{.game_id=1, .rules={xiaqi::kBoard9}, .move_count=2, .black_result=-1,
                                                 .record_text="81 81:100\n81"}});
     torch::manual_seed(42);
@@ -17,6 +17,8 @@ xiaqi::TrainMetrics first_update() {
 ```
 
 这个调用返回第 1 步的指标。策略使用交叉熵，胜负使用均方误差，权重各为 1。每个分块只取有效位置，分别除以**整批**对应头的有效标签数。各块的梯度相加，与整批反向一致。[标签与掩码](../../docs/搜索与训练.md#从棋谱到训练标签) · [损失契约](loss.h) · [实现](loss.cpp) · [四手棋手算](loss_test.cpp)
+
+`count_labels` 根据 `batch.board_size` 校验根观测 `[B,18,N,N]` 和策略目标 `[B,K+1,N²+1]`，`loss_for_rows` 校验分块 logits 的宽度。尺寸不匹配时本步失败，不推进参数或模型步数。[六种宽度的损失对照](loss_test.cpp) · [错误批次与重试](trainer_test.cpp)
 
 `StepOptions::validate()` 同时服务引擎配置和训练入口。分块大小必须整除批量。固定批次可以只有一个头有监督，两项掩码全空时抛出 `invalid_argument`。真实采样每行至少有 ROOT 的胜负标签。[入口与失败行为](trainer.h)
 

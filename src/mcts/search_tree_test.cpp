@@ -12,16 +12,16 @@ namespace xiaqi {
 namespace {
 
 SearchPrediction single_prior(ActionId action, float value = 0) {
-    SearchPrediction prediction{.value = value};
+    SearchPrediction prediction{kBoard9, value};
     prediction.priors[action] = 1;
     return prediction;
 }
 
 TEST_CASE("three simulations select A, B, BB and back up in the parent's perspective") {
-    SearchPrediction root{.value = -0.25f};
+    SearchPrediction root{kBoard9, -0.25f};
     root.priors[0] = 0.6f;
     root.priors[1] = 0.4f;
-    SearchTree tree(std::array{kBoard9.pass(), 1, 0}, root, {.budget = 3, .max_depth = 2});
+    SearchTree tree(kBoard9, std::array{kBoard9.pass(), 1, 0}, root, {.budget = 3, .max_depth = 2});
     const auto initial = tree.root_edges();
     CHECK(tree.completed_simulations() == 0);
     CHECK(tree.root_value() == -0.25f);
@@ -64,11 +64,11 @@ TEST_CASE("three simulations select A, B, BB and back up in the parent's perspec
 }
 
 TEST_CASE("PUCT's logarithmic exploration bonus breaks a close second selection") {
-    SearchPrediction equal;
+    SearchPrediction equal{kBoard9};
     equal.priors[9] = equal.priors[4] = 1;
     // 在 N_s=1、两边 P=0.5 时，未访问边的探索优势为 c/4，FPU 补回已访问价值的 1/4，临界值为 c/3。
     for (const float advantage : {0.41669f, 0.41671f}) {
-        SearchTree tree(std::array{9, 4}, equal, {.budget = 2, .max_depth = 1});
+        SearchTree tree(kBoard9, std::array{9, 4}, equal, {.budget = 2, .max_depth = 1});
         const auto first = tree.next_leaf();
         REQUIRE(first);
         REQUIRE(first->front() == 4);
@@ -92,13 +92,13 @@ TEST_CASE("root masks occupied and superko actions and normalizes only legal mas
     REQUIRE_FALSE(env.is_legal(0));  // A1 立即回提。
     REQUIRE_FALSE(env.is_legal(1));  // B1 已占用。
     const auto legal = env.legal_actions();
-    SearchPrediction prediction;
+    SearchPrediction prediction{kBoard9};
     prediction.priors[0] = 100;
     prediction.priors[1] = 99;
     prediction.priors[kBoard9.pass()] = 3;
     prediction.priors[40] = 1;
     SECTION("remaining weights keep their ratio") {
-        SearchTree tree(legal, prediction, {.budget = 2, .max_depth = 2});
+        SearchTree tree(kBoard9, legal, prediction, {.budget = 2, .max_depth = 2});
         const auto edges = tree.root_edges();
         REQUIRE(edges.size() == legal.size());
         double sum = 0;
@@ -118,7 +118,7 @@ TEST_CASE("root masks occupied and superko actions and normalizes only legal mas
         CHECK(*second == std::vector<ActionId>{kBoard9.pass(), 0});
     }
     SECTION("all positive mass masked gives uniform legal priors") {
-        SearchTree tree(legal, single_prior(0), {.budget = 1, .max_depth = 1});
+        SearchTree tree(kBoard9, legal, single_prior(0), {.budget = 1, .max_depth = 1});
         for (const auto& edge : tree.root_edges()) {
             CHECK(edge.prior == Catch::Approx(1.0 / legal.size()));
         }
@@ -126,7 +126,7 @@ TEST_CASE("root masks occupied and superko actions and normalizes only legal mas
 }
 
 TEST_CASE("depth one caches one leaf and completes exactly six hundred root backups") {
-    SearchTree tree(std::array{kBoard9.pass()}, single_prior(kBoard9.pass(), -1), {.budget = 600, .max_depth = 1});
+    SearchTree tree(kBoard9, std::array{kBoard9.pass()}, single_prior(kBoard9.pass(), -1), {.budget = 600, .max_depth = 1});
     int evaluations = 0;
     while (auto request = tree.next_leaf()) {
         ++evaluations;
@@ -141,14 +141,14 @@ TEST_CASE("depth one caches one leaf and completes exactly six hundred root back
 }
 
 TEST_CASE("noise mixes once on normalized real-root edges and terminal visits retain their perspective") {
-    SearchPrediction p;
+    SearchPrediction p{kBoard9};
     p.priors[0] = 80;
     p.priors[1] = 3;
     p.priors[kBoard9.pass()] = 1;
     std::mt19937_64 rng(89), reference(89);
     std::gamma_distribution<double> gamma(5);
     double first = gamma(reference), second = gamma(reference);
-    SearchTree tree(std::array{kBoard9.pass(),1},p,{8,10});
+    SearchTree tree(kBoard9, std::array{kBoard9.pass(),1},p,{8,10});
     RootPolicy policy;
     tree.mix_root_noise(.25,10,rng,&policy);
     REQUIRE(policy.noise);
@@ -175,7 +175,7 @@ TEST_CASE("noise mixes once on normalized real-root edges and terminal visits re
 }
 
 TEST_CASE("a terminal root action is exact and a sole candidate has no noise sample") {
-    SearchTree tree(std::array{kBoard9.pass()},single_prior(kBoard9.pass()),{4,0});
+    SearchTree tree(kBoard9, std::array{kBoard9.pass()},single_prior(kBoard9.pass()),{4,0});
     std::mt19937_64 rng(1), before = rng;
     RootPolicy policy;
     tree.mix_root_noise(.25,10,rng,&policy);
@@ -193,8 +193,8 @@ TEST_CASE("a terminal root action is exact and a sole candidate has no noise sam
 TEST_CASE("only the pending request can be completed and invalid predictions can be retried") {
     const auto policy = single_prior(kBoard9.pass());
     const SearchLimits limits{.budget = 2, .max_depth = 2};
-    SearchTree tree(std::array{kBoard9.pass()}, policy, limits);
-    SearchTree other(std::array{kBoard9.pass()}, policy, limits);
+    SearchTree tree(kBoard9, std::array{kBoard9.pass()}, policy, limits);
+    SearchTree other(kBoard9, std::array{kBoard9.pass()}, policy, limits);
     const auto first = tree.next_leaf();
     const auto unrelated = other.next_leaf();
     REQUIRE(first);
@@ -203,7 +203,7 @@ TEST_CASE("only the pending request can be completed and invalid predictions can
     CHECK_THROWS_AS(tree.next_leaf(), std::logic_error);
     CHECK_THROWS_AS(tree.complete_leaf(unrelated, policy, std::array{kBoard9.pass()}), std::logic_error);
     CHECK_THROWS_AS(tree.complete_leaf({}, policy, std::array{kBoard9.pass()}), std::logic_error);
-    CHECK_THROWS_AS(tree.complete_leaf(first, {}, std::array{kBoard9.pass()}), std::invalid_argument);
+    CHECK_THROWS_AS(tree.complete_leaf(first, SearchPrediction{kBoard9}, std::array{kBoard9.pass()}), std::invalid_argument);
     CHECK(tree.completed_simulations() == 0);
     tree.complete_leaf(first, policy, std::array{kBoard9.pass()});
     const auto second = tree.next_leaf();
@@ -219,31 +219,60 @@ TEST_CASE("only the pending request can be completed and invalid predictions can
     CHECK(other.completed_simulations() == 0);
 }
 
+TEST_CASE("each tree validates action width before consuming the pending leaf") {
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        const BoardSize size{n};
+        SearchPrediction p{size, .5f};
+        p.priors[size.pass()] = 1;
+        p.priors[size.points()-1] = 3;
+        const std::array legal{size.pass(), size.points()-1};
+        SearchTree tree(size, legal, p, {1, 1});
+        RootPolicy policy;
+        std::mt19937_64 rng(1);
+        tree.mix_root_noise(.1, 10, rng, &policy);
+        REQUIRE(policy.model.size() == n*n+1);
+        REQUIRE(policy.noise);
+        REQUIRE(policy.noise->size() == n*n+1);
+        CHECK(policy.model.back() == .25);
+        const auto leaf = tree.next_leaf();
+        REQUIRE(leaf);
+        CHECK(leaf->front() == n*n-1);
+        auto bad = p;
+        bad.priors.pop_back();
+        CHECK_THROWS_AS(tree.complete_leaf(leaf, bad, legal), std::invalid_argument);
+        CHECK_THROWS_AS(tree.complete_leaf(leaf, p, std::array{n*n+1}), std::invalid_argument);
+        CHECK(tree.completed_simulations() == 0);
+        tree.complete_leaf(leaf, p, legal);
+        CHECK(tree.search_value() == -.5);
+    }
+}
+
 TEST_CASE("root construction rejects invalid action sets, limits and predictions") {
     const std::array actions{kBoard9.pass()};
     auto prediction = single_prior(kBoard9.pass());
     const SearchLimits limits{1, 1};
-    CHECK_THROWS_AS(SearchTree({}, prediction, limits), std::invalid_argument);
-    CHECK_THROWS_AS(SearchTree(std::array{0, 0}, prediction, limits), std::invalid_argument);
-    CHECK_THROWS_AS(SearchTree(std::array{-1}, prediction, limits), std::invalid_argument);
-    CHECK_THROWS_AS(SearchTree(std::array{kBoard9.action_count()}, prediction, limits), std::invalid_argument);
+    CHECK_THROWS_AS(SearchTree(kBoard9, {}, prediction, limits), std::invalid_argument);
+    CHECK_THROWS_AS(SearchTree(kBoard9, std::array{0, 0}, prediction, limits), std::invalid_argument);
+    CHECK_THROWS_AS(SearchTree(kBoard9, std::array{-1}, prediction, limits), std::invalid_argument);
+    CHECK_THROWS_AS(SearchTree(kBoard9, std::array{kBoard9.action_count()}, prediction, limits), std::invalid_argument);
     for (const auto bad : {SearchLimits{0, 1}, SearchLimits{-1, 1}, SearchLimits{1, -1}}) {
-        CHECK_THROWS_AS(SearchTree(actions, prediction, bad), std::invalid_argument);
+        CHECK_THROWS_AS(SearchTree(kBoard9, actions, prediction, bad), std::invalid_argument);
     }
     for (float bad : {-1.0f, std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
         prediction.priors[0] = bad;  // 根掩码之外的权重也须有效。
-        CHECK_THROWS_AS(SearchTree(actions, prediction, limits), std::invalid_argument);
+        CHECK_THROWS_AS(SearchTree(kBoard9, actions, prediction, limits), std::invalid_argument);
     }
     prediction = single_prior(kBoard9.pass());
     for (float bad : {-1.01f, 1.01f, std::numeric_limits<float>::quiet_NaN()}) {
         prediction.value = bad;
-        CHECK_THROWS_AS(SearchTree(actions, prediction, limits), std::invalid_argument);
+        CHECK_THROWS_AS(SearchTree(kBoard9, actions, prediction, limits), std::invalid_argument);
     }
-    CHECK_THROWS_AS(SearchTree(actions, {}, limits), std::invalid_argument);
+    CHECK_THROWS_AS(SearchTree(kBoard9, actions, SearchPrediction{kBoard9}, limits), std::invalid_argument);
 }
 
 TEST_CASE("a deep draw is cached and invalid terminal results leave the request pending") {
-    SearchTree tree(std::array{0}, single_prior(0), {7,0});
+    SearchTree tree(kBoard9, std::array{0}, single_prior(0), {7,0});
     for (int depth = 1; depth <= 5; ++depth) {
         auto request = tree.next_leaf();
         REQUIRE(request->size() == depth);
@@ -262,7 +291,7 @@ TEST_CASE("a deep draw is cached and invalid terminal results leave the request 
 }
 
 TEST_CASE("internal unvisited siblings keep zero urgency even when the network predicts a large lead") {
-    SearchTree tree(std::array{kBoard9.pass()},single_prior(kBoard9.pass()),{3,2});
+    SearchTree tree(kBoard9, std::array{kBoard9.pass()},single_prior(kBoard9.pass()),{3,2});
     auto child = single_prior(0,1);
     child.priors[1] = 1;
     tree.complete_leaf(tree.next_leaf(),child,std::array{0,1});

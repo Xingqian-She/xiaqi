@@ -17,7 +17,7 @@ struct LabelCounts {
     std::array<std::vector<int64_t>, HeadCount> by_depth;
 };
 
-/// 校验 CPU TrainingBatch 的张量形状、dtype 与有效长度，按深度和整批统计策略与胜负的有效标签数。
+/// 按 batch.board_size 校验 CPU TrainingBatch 的张量形状、dtype 与有效长度，按深度和整批统计策略与胜负的有效标签数。
 /// 输入同步借用，格式错误抛 invalid_argument。
 LabelCounts count_labels(const TrainingBatch& batch);
 
@@ -26,7 +26,7 @@ struct RowLoss {
     torch::Tensor sums;  ///< 脱离图的 CPU float64 [HeadCount,L]，每个头各深度的损失和。
 };
 
-/// predictions 对应 batch 从 first 开始的 count 行。full_counts 来自同一完整批次。
+/// predictions 对应 batch 从 first 开始的 count 行，策略宽度须为本批 N²+1。full_counts 来自同一完整批次。
 /// 仅移动这些行的标签，以整批各头计数为分母。空头与计算图断开。行或输出不匹配抛 invalid_argument。
 RowLoss loss_for_rows(const ModelOutput& predictions, const TrainingBatch& batch,
                       int64_t first, int64_t count, const LabelCounts& full_counts);

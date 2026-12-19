@@ -26,59 +26,66 @@ void prefer_pass(PolicyValueModel& model) {
     p["value.second.weight"].fill_(.01);
 }
 
-TEST_CASE("fixed-size selfplay rejects a large board in rules, probes and root evaluation") {
+TEST_CASE("selfplay rejects mismatched probe roots and malformed observations") {
     PolicyValueModel model(test_model::small());
     std::mt19937_64 seeds(5);
     GoEnv large({BoardSize{19}});
     SelfPlayOptions options;
     options.rules = large.rules();
-    CHECK_THROWS_AS(options.validate(), std::invalid_argument);
+    CHECK_NOTHROW(options.validate());
     CHECK_THROWS_AS(SelfPlay(model, {}, 1, 0, 1, seeds, {large}), std::invalid_argument);
-    CHECK_THROWS_AS(model_root_evaluator(model)(root_observation(large)), std::invalid_argument);
+    CHECK_THROWS_AS(SelfPlay(model, options, 1, 0, 1, seeds, {GoEnv({kBoard9})}), std::invalid_argument);
+    CHECK_THROWS_AS(model_root_evaluator(model)(torch::zeros({18,13,9})), std::invalid_argument);
+    CHECK_THROWS_AS(EncoderInput(torch::zeros({18,10,10})), std::invalid_argument);
 }
 
 TEST_CASE("serial model and batched selfplay yield replayable area-scored games across slot reuse") {
     PolicyValueModel model(test_model::small());
     prefer_pass(model);
     auto evaluate = model_root_evaluator(model);
-    SelfPlayOptions options;
-    options.parallel_games = 2;
-    options.search = {.max_depth=3, .fixed_budget=7, .temperature=0};
-    for (int max_moves : {1, 6}) {
-        options.rules.max_moves = max_moves;
-        GoEnv env(options.rules);
-        std::mt19937_64 rng(9);
-        std::vector<RecordedMove> expected;
-        while (auto move = search_and_play(env, evaluate, options.search, rng)) {
-            REQUIRE(move->move.action == kBoard9.pass());
-            expected.push_back(move->move);
-        }
-        REQUIRE(env.result()->black_margin == -7);
-        REQUIRE(env.result()->reason == (max_moves == 1 ? EndReason::MoveLimit : EndReason::TwoPasses));
-        for (bool cached : {false, true}) {
-            options.use_kv_cache = cached;
-            std::mt19937_64 seeds(9);
-            SelfPlay task(model, options, 5, 12, 40, seeds);
-            std::set<uint64_t> ids;
-            while (task.completed() < 5) {
-                task.advance([&](FinishedGame game) {
-                    REQUIRE(ids.insert(game.local_id).second);
-                    CHECK(game.record.model_step == 12);
-                    CHECK(game.record.game_id == 0);
-                    CHECK(game.record.rules.board_size == env.board_size());
-                    CHECK(game.record.rules.max_moves == max_moves);
-                    CHECK(game.record.record_text == serialize_record_text(kBoard9, expected));
-                    game.record.game_id = game.local_id;
-                    auto replay = replay_game(game.record);
-                    CHECK(replay.result().reason == env.result()->reason);
-                    CHECK(replay.result().black_margin == -7);
-                    CHECK(replay.result().black_result == -1);
-                });
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        BoardSize size{n};
+        SelfPlayOptions options;
+        options.rules = {size};
+        options.parallel_games = 2;
+        options.search = {.max_depth=3, .fixed_budget=7, .temperature=0};
+        for (int max_moves : {1, 6}) {
+            options.rules.max_moves = max_moves;
+            GoEnv env(options.rules);
+            std::mt19937_64 rng(9);
+            std::vector<RecordedMove> expected;
+            while (auto move = search_and_play(env, evaluate, options.search, rng)) {
+                REQUIRE(move->move.action == size.pass());
+                expected.push_back(move->move);
             }
-            CHECK(ids == std::set<uint64_t>{40,41,42,43,44});
-            CHECK(task.active_ids().empty());
-            CHECK(task.prepared_roots() == 5 * env.move_count());
-            CHECK(task.simulations() == task.prepared_roots() * options.search.fixed_budget);
+            REQUIRE(env.result()->black_margin == -7);
+            REQUIRE(env.result()->reason == (max_moves == 1 ? EndReason::MoveLimit : EndReason::TwoPasses));
+            for (bool cached : {false, true}) {
+                options.use_kv_cache = cached;
+                std::mt19937_64 seeds(9);
+                SelfPlay task(model, options, 5, 12, 40, seeds);
+                std::set<uint64_t> ids;
+                while (task.completed() < 5) {
+                    task.advance([&](FinishedGame game) {
+                        REQUIRE(ids.insert(game.local_id).second);
+                        CHECK(game.record.model_step == 12);
+                        CHECK(game.record.game_id == 0);
+                        CHECK(game.record.rules.board_size == env.board_size());
+                        CHECK(game.record.rules.max_moves == max_moves);
+                        CHECK(game.record.record_text == serialize_record_text(size, expected));
+                        game.record.game_id = game.local_id;
+                        auto replay = replay_game(game.record);
+                        CHECK(replay.result().reason == env.result()->reason);
+                        CHECK(replay.result().black_margin == -7);
+                        CHECK(replay.result().black_result == -1);
+                    });
+                }
+                CHECK(ids == std::set<uint64_t>{40,41,42,43,44});
+                CHECK(task.active_ids().empty());
+                CHECK(task.prepared_roots() == 5 * env.move_count());
+                CHECK(task.simulations() == task.prepared_roots() * options.search.fixed_budget);
+            }
         }
     }
 }
@@ -95,7 +102,7 @@ TEST_CASE("equal priors split visits evenly until the value head favors one move
         // 落点 0 对应零向量，pass 读取 CLS。子节点胜负按下一方计。
         parameters["value.second.weight"].fill_(weight);
         auto root = model_root_evaluator(model)(obs);
-        SearchTree tree(std::array{0,kBoard9.pass()}, root.prediction, {600,1});
+        SearchTree tree(kBoard9, std::array{0,kBoard9.pass()}, root.prediction, {600,1});
         while (auto request = tree.next_leaf()) {
             tree.complete_leaf(request, root.evaluate_leaf(*request), std::array{kBoard9.pass()});
         }
@@ -244,44 +251,49 @@ TEST_CASE("review keeps the unmodified root logit and distinguishes terminal val
     PolicyValueModel model(test_model::small());
     prefer_pass(model);
     model.eval();
-    auto empty = torch::empty({1,0},torch::kInt64);
-    auto root = model.forward(root_observation(GoEnv({kBoard9})).unsqueeze(0),empty,torch::zeros({1},torch::kInt64));
-    auto child = model.forward(root_observation(GoEnv({kBoard9})).unsqueeze(0),torch::full({1,1},kBoard9.pass(),torch::kInt64),
-                               torch::ones({1},torch::kInt64));
-    SelfPlayOptions options;
-    options.search = {.fixed_budget=1, .temperature=0};
-    options.parallel_games = 1;
-    options.review_games = {1};
-    options.trial_resign = true;
-    options.resignation = {.enabled=true, .threshold=1, .turns=1, .disable_probability=1};
-    std::mt19937_64 seeds(44);
-    SelfPlay task(model,options,2,0,40,seeds);
-    while (task.completed() < 2) {
-        task.advance([&](FinishedGame game) {
-            if (game.local_id == 40) {
-                CHECK_FALSE(game.review);
-                return;
-            }
-            REQUIRE(game.review);
-            REQUIRE(game.review->exempt);
-            REQUIRE(game.review->turns.size() == 2);
-            const auto& first = game.review->turns[0];
-            REQUIRE(first.action);
-            CHECK(first.action->selected.edge.action == kBoard9.pass());
-            CHECK(std::abs(first.action->logit - root.logits[0][0][kBoard9.pass()].item<float>()) < 1e-5);
-            CHECK(std::abs(first.root_value - root.v[0][0].item<float>()) < 1e-5);
-            CHECK(std::abs(first.action->selected.child_value - child.v[0][1].item<float>()) < 1e-5);
-            CHECK_FALSE(first.action->selected.terminal);
-            const auto& last = game.review->turns.back();
-            REQUIRE(last.action);
-            CHECK(last.action->selected.terminal);
-            CHECK(last.action->selected.child_value == -1);
-            CHECK(last.search_value == 1);
-        });
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        BoardSize size{n};
+        auto empty = torch::empty({1,0},torch::kInt64);
+        auto root = model.forward(root_observation(GoEnv({size})).unsqueeze(0),empty,torch::zeros({1},torch::kInt64));
+        auto child = model.forward(root_observation(GoEnv({size})).unsqueeze(0),torch::full({1,1},size.pass(),torch::kInt64),
+                                   torch::ones({1},torch::kInt64));
+        SelfPlayOptions options;
+        options.rules = {size};
+        options.search = {.fixed_budget=1, .temperature=0};
+        options.parallel_games = 1;
+        options.review_games = {1};
+        options.trial_resign = true;
+        options.resignation = {.enabled=true, .threshold=1, .turns=1, .disable_probability=1};
+        std::mt19937_64 seeds(44);
+        SelfPlay task(model,options,2,0,40,seeds);
+        while (task.completed() < 2) {
+            task.advance([&](FinishedGame game) {
+                if (game.local_id == 40) {
+                    CHECK_FALSE(game.review);
+                    return;
+                }
+                REQUIRE(game.review);
+                REQUIRE(game.review->exempt);
+                REQUIRE(game.review->turns.size() == 2);
+                const auto& first = game.review->turns[0];
+                REQUIRE(first.action);
+                CHECK(first.action->selected.edge.action == size.pass());
+                CHECK(std::abs(first.action->logit - root.logits[0][0][size.pass()].item<float>()) < 1e-5);
+                CHECK(std::abs(first.root_value - root.v[0][0].item<float>()) < 1e-5);
+                CHECK(std::abs(first.action->selected.child_value - child.v[0][1].item<float>()) < 1e-5);
+                CHECK_FALSE(first.action->selected.terminal);
+                const auto& last = game.review->turns.back();
+                REQUIRE(last.action);
+                CHECK(last.action->selected.terminal);
+                CHECK(last.action->selected.child_value == -1);
+                CHECK(last.search_value == 1);
+            });
+        }
+        REQUIRE(task.trial_report());
+        CHECK(task.trial_report()->natural.games == 2);
+        CHECK(task.trial_report()->exempt.games == 2);
     }
-    REQUIRE(task.trial_report());
-    CHECK(task.trial_report()->natural.games == 2);
-    CHECK(task.trial_report()->exempt.games == 2);
 }
 
 TEST_CASE("round eligibility replaces the exemption draw and applies across reused slots") {

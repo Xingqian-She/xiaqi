@@ -18,7 +18,35 @@ flowchart LR
     Tasks --> Observe["events / metrics / viewer"]
 ```
 
-调度器持有实验写锁，子进程继承锁。一次只运行一项采棋或训练，控制命令可在任务中提交。接收循环把完局交给唯一的提交工作者，按完局顺序逐盘提交，核对数目后再入池。棋规和标签只在 C++ 解释。[协议](../src/engine/协议.md) · [数据库](database/README.md)
+调度器持有实验写锁，子进程继承锁。一次只运行一项采棋或训练，控制命令可在任务中提交。接收循环把完局交给唯一的提交工作者，先核对棋盘尺寸、模型步数和版本，再按完局顺序逐盘提交。核对数目后再入池。棋规和标签只在 C++ 解释。[协议](../src/engine/协议.md) · [数据库](database/README.md)
+
+## 选择棋盘尺寸
+
+复制 [small.toml](configs/small.toml)，把副本中 `[selfplay]` 的 `board_size` 改成 **9、11、13、15、17、19** 之一，使用整数。缺省为 9。每个实验固定一种尺寸，`resume` 会核对原配置。更换尺寸请用新实验名。棋盘边长为 N 时，pass 是 N²，策略宽度为 N²+1。默认手数上限为 2N²+1，模板显式设置的 `max_moves = 6` 在六种尺寸上都生效。[动作表](../src/go_env/README.md#棋盘尺寸与动作) · [配置预检](../src/engine/settings.cpp)
+
+例如把副本存为 `small-19.toml`，只改成 `board_size = 19`，在仓库根目录运行以下命令。
+
+```sh
+python launch.py new demo-19 --config small-19.toml --mode mixed --steps 1 --show-games 1
+python launch.py resume demo-19 --mode mixed --steps 1 --show-games 1
+python launch.py resume demo-19 --mode mixed --steps 1 --show-games 1
+python launch.py doctor demo-19 --verify
+python launch.py viewer demo-19
+```
+
+每轮采 2 盘，计划训练 2 步。每步从本实验的同尺寸池抽 4 个窗口，分成两块各 2 行。下表给出前三条命令的预期结果。
+
+| 运行 | 本次采棋 | 保存的模型步数 | 本轮剩余训练步数 |
+| --- | --- | ---: | ---: |
+| 新建 | 第 0 步权重采 2 盘 | 1 | 1 |
+| 首次续训 | 从库回填 2 盘，只做剩余更新 | 2 | 0 |
+| 再次续训 | 使用刚加载的第 2 步权重再采 2 盘 | 3 | 1 |
+
+在 `events.jsonl` 核对 `committed` 和 `collection` 的 `board_size`、`model_step`、`model_version`。第二轮采棋版本须与上一步的 `train_metrics` 和重启后的 `loaded` 一致。复盘页每轮可看一盘。在构建好的开发环境中，可用一条命令对六种尺寸分别运行[跨进程验收](board_size_test.py)，实验和数据库均在临时目录。
+
+```sh
+docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]board_size$' --output-on-failure
+```
 
 ## 采棋、训练与混合运行
 
@@ -94,7 +122,7 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 | [宿主启动器](../launch.py) · [共享参数](cli.py) · [配置与锁](experiment.py) | [参数、路径、退出码](../launch_test.py) · [锁和索引](experiment_test.py) |
 | [生命周期](run.py) · [时间与数量](schedule.py) · [任务边界](tasks.py) | [时钟、回填与保存](schedule_test.py) · [前台中断与故障](run_test.py) |
 | [选档和发布](checkpoints.py) · [离线维护](maintenance.py) · [事件日志](events.py) | [真实恢复与磁盘故障](run_test.py) · [协议故障](../src/engine/protocol_test.py) |
-| [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [混合闭环](collection_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
+| [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [混合闭环](collection_test.py) · [六种尺寸与换色](board_size_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
 | [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
 
 ## 离线评估与换色对弈
@@ -106,8 +134,8 @@ python -m xiaqi.evaluate model-a test-games --games 32
 python -m xiaqi.match model-a model-b test-games --pairs 8 --plies 6 --budget 64
 ```
 
-[价值评估](evaluate.py) 加载最新快照的模型段，逐盘调用 [`value_probe`](../src/engine/value_probe.cpp)。每个实走前的局面权重相同，长局贡献更多。`value_brier` 是 `((v − target) / 2)²` 的平均值，和棋折算为半胜。零手认输不产生评估局面。留出集没有可评估局面时报错。
+[价值评估](evaluate.py) 加载最新快照的模型段，逐盘调用 [`value_probe`](../src/engine/value_probe.cpp)。观测和动作按该盘的 `board_size` 解释，允许评估其他尺寸的完整棋谱。每个实走前的局面权重相同，长局贡献更多。`value_brier` 是 `((v − target) / 2)²` 的平均值，和棋折算为半胜。零手认输不产生评估局面。留出集没有可评估局面时报错。
 
-[换色对弈](match.py) 同时加载两份权重，取留出棋谱前若干手，开局去重后每个开局换色两局。两方统一用确定性 `search_and_play`，段长 5，关闭根噪声、认输和温度采样，规则与手数上限设置须一致。返回左方折算胜率、平均净分、快照身份及逐盘实走序列。小样本用来发现异常，评估棋力还需要多种子和更多配对开局。
+[换色对弈](match.py) 同时加载两份权重，取留出棋谱前若干手，开局去重后每个开局换色两局。双方实验和所有选中的开局棋谱须同尺寸，冲突时在开始搜索前报告 `board_size` 错误。两方统一用确定性 `search_and_play`，段长 5，关闭根噪声、认输和温度采样，双方贴目与手数上限设置须一致。返回左方折算胜率、平均净分、快照身份和每盘的 `board_size` 与实走序列。小样本用来发现异常，评估棋力还需要多种子和更多配对开局。
 
 改变模型、预算或训练字段会影响 `config_hash`，直接改 `runs/<实验名>/config.toml` 会被一致性校验拒绝。对照实验在创建前生成各自配置，保留原始实验目录和快照。

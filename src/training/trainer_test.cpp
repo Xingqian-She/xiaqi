@@ -48,7 +48,7 @@ TEST_CASE("one pool draw is exactly the fixed-batch entry including RNG and augm
     CHECK_THROWS_AS(a.sample_and_train(pool,{4,-1,2,600}), std::invalid_argument);
     CHECK_THROWS_AS(a.sample_and_train(pool,{4,2,2,0}), std::invalid_argument);
     CHECK_THROWS_AS(a.sample_and_train(pool,{8,2,2,600}), std::invalid_argument);
-    ReplayBuffer unready({8,8});
+    ReplayBuffer unready(kBoard9, {8,8});
     CHECK_THROWS_AS(a.sample_and_train(unready,{4,2,2,600}), std::logic_error);
     CHECK(left == before);
     CHECK(a.model_step() == 1);
@@ -60,6 +60,12 @@ TEST_CASE("an invalid batch leaves no gradients or update and permits retry from
     SECTION("an invalid action in the second mini-batch") {
         invalid.actions = good.actions.clone();
         invalid.actions[3][0] = 82;
+    }
+    SECTION("observation does not belong to the declared board") {
+        invalid.board_size = BoardSize{13};
+    }
+    SECTION("policy target belongs to another board") {
+        invalid.policy_target = torch::zeros({4,3,170});
     }
     SECTION("neither head has any supervision") {
         invalid.policy_mask = torch::zeros_like(good.policy_mask);
@@ -108,7 +114,7 @@ TEST_CASE("a fully masked head pauses AdamW decay steps and both moments and res
 }
 
 TEST_CASE("fast move-limit starts fill the pool and pause only the policy history during warmup") {
-    ReplayBuffer pool({4,4});
+    ReplayBuffer pool(kBoard9, {4,4});
     for (int id = 1; id <= 4; ++id) {
         GameRecord fast{.game_id=id, .rules={.board_size = kBoard9, .max_moves=1}, .move_count=1, .black_result=1,
                         .end_reason=EndReason::MoveLimit, .record_text="0 0:100"};

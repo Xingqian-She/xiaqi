@@ -38,7 +38,7 @@ torch::Tensor stack_rows(const std::vector<TrainingWindow>& windows, torch::Tens
 
 }  // namespace
 
-ReplayBuffer::ReplayBuffer(ReplayBufferConfig config) : config_(config) {
+ReplayBuffer::ReplayBuffer(BoardSize size, ReplayBufferConfig config) : size_(size), config_(config) {
     if (config.min_train_windows < 1 || config.min_train_windows > config.target_windows) {
         throw std::invalid_argument("require 1 <= min_train_windows <= target_windows");
     }
@@ -73,14 +73,16 @@ void ReplayBuffer::retain(GameId id, ReplayedGame game) {
 AddGamesResult ReplayBuffer::add_games(std::span<const GameRecord> records) {
     AddGamesResult result;
     for (const auto& record : records) {
+        if (record.rules.board_size != size_) {
+            result.rejected.push_back({record.game_id, "board_size", std::nullopt,
+                "expected " + std::to_string(size_.side()) + ", got " + std::to_string(record.rules.board_size.side())});
+            continue;
+        }
         if (accepted_ids_.contains(record.game_id)) {
             result.duplicates.push_back(record.game_id);
             continue;
         }
         try {
-            if (record.rules.board_size != kBoard9) {
-                throw RecordError("board_size", "training pool requires a 9x9 game");
-            }
             retain(record.game_id, replay_game(record));
             result.accepted.push_back(record.game_id);
         } catch (const RecordError& error) {
@@ -139,6 +141,7 @@ TrainingBatch ReplayBuffer::sample_batch(std::int64_t B, int K, std::mt19937_64&
         lengths.push_back(windows.back().action_length);
     }
     return {
+        .board_size = size_,
         .starts = std::move(starts),
         .root_observation = stack_rows(windows, &TrainingWindow::root_observation),
         .actions = stack_rows(windows, &TrainingWindow::actions),

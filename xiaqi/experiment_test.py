@@ -51,6 +51,19 @@ class ExperimentTest(unittest.TestCase):
             with locked_experiment("九路", runs=runs) as reopened:
                 self.assertEqual(reopened.root, root)
 
+    def test_board_size_defaults_to_nine_and_cannot_change_on_resume(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            small = (Path(__file__).with_name("configs") / "small.toml").read_text()
+            implicit = read_config(root, new=True, source=small.replace("board_size = 9", "").encode())
+            self.assertEqual(implicit.board_size, 9)
+            config = root / "config.toml"
+            config.write_text(small)
+            self.assertEqual(read_config(root, new=False), implicit)
+            config.write_text(small.replace("board_size = 9", "board_size = 13"))
+            with self.assertRaisesRegex(ValueError, "原实验不符"):
+                read_config(root, new=False)
+
     def test_config_is_installed_once_and_resume_uses_original(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

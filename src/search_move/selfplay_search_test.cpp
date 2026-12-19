@@ -12,7 +12,7 @@ namespace xiaqi {
 namespace {
 
 RootEvaluator fixed_priors(float a1, float pass) {
-    SearchPrediction prediction;
+    SearchPrediction prediction{kBoard9};
     prediction.priors[0] = a1;
     prediction.priors[kBoard9.pass()] = pass;
     return [prediction](const torch::Tensor&) {
@@ -138,7 +138,7 @@ TEST_CASE("a failed self-play search preserves the game and RNG for the next att
     CHECK_THROWS_AS(search_and_play(env, evaluate, {.max_depth = 1, .budget_mode = static_cast<SearchBudgetMode>(9)}, rng),
                     std::invalid_argument);
     const RootEvaluator fail_on_leaf = [](const torch::Tensor&) {
-        SearchPrediction root;
+        SearchPrediction root{kBoard9};
         root.priors[kBoard9.pass()] = 1;
         return RootEvaluation{root, [](std::span<const ActionId>) -> SearchPrediction {
             throw std::runtime_error("model evaluation failed");
@@ -162,10 +162,13 @@ TEST_CASE("a failed self-play search preserves the game and RNG for the next att
 TEST_CASE("move temperature decays in real moves independently of tree depth") {
     SelfPlaySearchOptions opts;
     opts.temperature_end = .5;
-    CHECK(opts.move_temperature(0) == 1);
-    CHECK(opts.move_temperature(18) == .75);
-    CHECK(opts.move_temperature(36) == .625);
-    CHECK_THROWS_AS(opts.move_temperature(-1),std::invalid_argument);
+    for (int n : kBoardSides) {
+        BoardSize size{n};
+        CHECK(opts.move_temperature(size, 0) == 1);
+        CHECK(opts.move_temperature(size, 2*n) == .75);
+        CHECK(opts.move_temperature(size, 4*n) == .625);
+    }
+    CHECK_THROWS_AS(opts.move_temperature(kBoard9, -1),std::invalid_argument);
 }
 
 }  // namespace

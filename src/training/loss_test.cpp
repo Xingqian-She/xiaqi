@@ -10,6 +10,28 @@ ModelOutput zero_predictions(const TrainingBatch& batch) {
             torch::zeros_like(batch.value_target).requires_grad_(true)};
 }
 
+TEST_CASE("each board uses its own pass column and turn targets for the loss") {
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        BoardSize size{n};
+        const auto pass = std::to_string(n*n);
+        const auto batch = window_batch({.game_id=1, .rules={size}, .move_count=2, .black_result=-1,
+                                         .record_text=pass+" "+pass+":1\n"+pass}, 0, 2);
+        const auto counts = count_labels(batch);
+        CHECK(counts.total == std::array<int64_t,HeadCount>{1,3});
+        auto p = zero_predictions(batch);
+        auto rows = loss_for_rows(p, batch, 0, 1, counts);
+        CHECK(close(rows.loss.item<double>(), std::log(n*n+1.)+1));
+        rows.loss.backward();
+        CHECK(close(p.logits.grad()[0][0][n*n].item<double>(), 1./(n*n+1)-1));
+        CHECK(p.v.grad()[0][0].item<float>() > 0);
+        CHECK(p.v.grad()[0][1].item<float>() < 0);
+        CHECK(p.v.grad()[0][2].item<float>() > 0);
+        p.logits = p.logits.narrow(-1, 0, n*n);
+        CHECK_THROWS_AS(loss_for_rows(p, batch, 0, 1, counts), std::invalid_argument);
+    }
+}
+
 TEST_CASE("four moves give the hand-computed policy and value losses and gradients") {
     auto batch = window_batch(test_games::four_moves(), 2, 3);
     auto counts = count_labels(batch);

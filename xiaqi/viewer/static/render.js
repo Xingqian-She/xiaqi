@@ -23,8 +23,9 @@ function shape(parent, tag, attrs, text = "") {
   return node;
 }
 
-function boardFrame(board, columns) {
+function boardFrame(board, columns, dx) {
   const n = columns.length;
+  board.setAttribute("aria-label", `${n} 路围棋棋盘`);
   board.innerHTML = `<defs>
     <linearGradient id="wood" x2=".8" y2="1">
       <stop stop-color="#f5d290"/><stop offset=".55" stop-color="#efc27b"/><stop offset="1" stop-color="#e6b36b"/>
@@ -42,7 +43,6 @@ function boardFrame(board, columns) {
   }
   const grid = shape(board, "g", {stroke:"#60401f", "stroke-width":1.25});
   const labels = shape(board,"g",{fill:"#684822","font-size":16,"text-anchor":"middle"});
-  const dx = 400 / (n-1);
   for (let i = 0; i < n; ++i) {
     const pos = 50 + dx * i;
     shape(grid,"path",{d:`M50 ${pos}h400 M${pos} 50v400`});
@@ -51,28 +51,39 @@ function boardFrame(board, columns) {
       shape(labels,"text",{x:edge,y:pos+5},String(n-i));
     }
   }
-  for (const [x,y] of [[2,2],[2,6],[6,2],[6,6],[4,4]])
-    shape(board,"circle",{cx:50+x*dx, cy:50+y*dx,r:4.2,fill:"#51381f"});
+  const center = (n-1)/2;
+  const low = n <= 11 ? 2 : 3;
+  const high = n-1-low;
+  for (const x of [low,center,high]) {
+    for (const y of [low,center,high]) {
+      if (n <= 13 && (x === center) !== (y === center)) continue;
+      shape(board,"circle",{cx:50+x*dx, cy:50+y*dx, r:dx*.084, fill:"#51381f"});
+    }
+  }
   return shape(board,"g",{});
 }
 
-let stones;
+let stones, boardColumns;
 
 function drawBoard(game, step, before, action) {
-  if (!stones) stones = boardFrame($("board"),game.columns);
   const n = game.board_size;
-  const frame = Math.min(game.move_count, Math.max(0, step - Number(before)));
   const dx = 400 / (n-1);
+  if (boardColumns !== game.columns) {
+    stones = boardFrame($("board"),game.columns,dx);
+    boardColumns = game.columns;
+  }
+  const frame = Math.min(game.move_count, Math.max(0, step - Number(before)));
+  const radius = dx*.46;
   stones.replaceChildren();
   [...game.boards[frame]].forEach((color, i) => {
     const cx = 50 + (i%n)*dx, cy = 450 - Math.floor(i/n)*dx;
     if (color !== ".") {
-      shape(stones,"circle",{cx:cx+1,cy:cy+2,r:23,fill:"#301900",opacity:.24});
-      shape(stones,"circle",{cx,cy,r:23,fill:`url(#${color})`});
+      shape(stones,"circle",{cx:cx+dx*.02,cy:cy+dx*.04,r:radius,fill:"#301900",opacity:.24});
+      shape(stones,"circle",{cx,cy,r:radius,fill:`url(#${color})`});
     }
     if (i === action?.id) {
-      shape(stones,"circle",{cx,cy,r:before?17:8.5,stroke:before?"#963929":color==="B"?"#fff":"#a44832",
-                            "stroke-width":3,fill:"none","stroke-dasharray":before?"5,4":"none"});
+      shape(stones,"circle",{cx,cy,r:dx*(before ? .34 : .17),stroke:before?"#963929":color==="B"?"#fff":"#a44832",
+                            "stroke-width":dx*.06,fill:"none","stroke-dasharray":before?`${dx*.1},${dx*.08}`:"none"});
     }
   });
 }

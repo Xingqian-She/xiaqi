@@ -7,19 +7,22 @@
 namespace xiaqi {
 namespace {
 
-std::vector<SearchPrediction> predictions(const ModelOutput& out, torch::Tensor* raw = nullptr) {
+std::vector<SearchPrediction> predictions(const ModelOutput& out, BoardSize size, torch::Tensor* raw = nullptr) {
     // 两种推理都取最后一列，只在需要复盘时附带原始策略分数。整批一次传回 CPU。
     auto logits = out.logits.select(1, -1);
+    const auto width = size.action_count();
+    if (logits.size(1) != width) throw std::invalid_argument("policy width does not match board_size");
     auto value = out.v.select(1, -1).unsqueeze(1);
     std::vector<torch::Tensor> fields{logits.softmax(-1), value};
     if (raw) fields.push_back(logits);
     auto packed = torch::cat(fields,1).cpu().contiguous();
-    if (raw) *raw = packed.narrow(1, kSearchActionCount + 1, kSearchActionCount);
+    if (raw) *raw = packed.narrow(1, width + 1, width);
     auto data = packed.const_data_ptr<float>();
-    std::vector<SearchPrediction> result(packed.size(0));
-    for (auto& row : result) {
-        std::copy_n(data, kSearchActionCount, row.priors.begin());
-        row.value = data[kSearchActionCount];
+    std::vector<SearchPrediction> result;
+    result.reserve(packed.size(0));
+    for (int64_t i = 0; i < packed.size(0); ++i) {
+        auto& row = result.emplace_back(size, data[width]);
+        std::copy_n(data, width, row.priors.begin());
         data += packed.size(1);
     }
     return result;
@@ -28,17 +31,16 @@ std::vector<SearchPrediction> predictions(const ModelOutput& out, torch::Tensor*
 
 RootEvaluator model_root_evaluator(PolicyValueModel& model) {
     return [&model](const torch::Tensor& obs) {
-        if (obs.sizes() != at::IntArrayRef{kObservationChannels, kSearchBoard.side(), kSearchBoard.side()})
-            throw std::invalid_argument("root evaluator requires a 9x9 observation");
+        const auto size = observation_board_size(obs);
         c10::InferenceMode guard;
         model.eval();
         auto root = model.prepare_root(model.encode(obs.unsqueeze(0).to(model.device())));
-        auto evaluate = [&model,root](std::span<const ActionId> prefix) {
+        auto evaluate = [&model,root,size](std::span<const ActionId> prefix) {
             c10::InferenceMode guard;
             auto opts = torch::TensorOptions().dtype(torch::kInt64).device(model.device());
             auto actions = torch::tensor(std::vector<int64_t>(prefix.begin(), prefix.end()), torch::kInt64).to(model.device());
             auto out = model.decode(root, actions.unsqueeze(0), torch::full({1}, actions.numel(), opts));
-            return predictions(out).front();
+            return predictions(out, size).front();
         };
         return RootEvaluation{evaluate({}), evaluate};
     };
@@ -53,14 +55,13 @@ void SelfPlayOptions::validate() const {
     resignation.validate();
     encoder_cache.validate();
     if (parallel_games < 1 || inference_batch_size < 1) throw std::invalid_argument("invalid self-play batch size");
-    if (rules.board_size != kSearchBoard) throw std::invalid_argument("self-play requires a 9x9 board");
     GoEnv{rules};
 }
 
 SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t step,
                    uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots)
     : options_(options), requested_(games), step_(step), first_id_(first_id), seeds_(seeds),
-      inference_(model,kSearchBoard.side(),std::min(options.parallel_games,games),options.search.maximum_budget(),
+      inference_(model,options.rules.board_size.side(),std::min(options.parallel_games,games),options.search.maximum_budget(),
                  options.search.segment_length,options.use_kv_cache,options.profile),
       cache_(inference_,model.device(),std::min(options.parallel_games,games),options.encoder_cache),
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
@@ -79,10 +80,10 @@ SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, 
         throw std::invalid_argument("invalid review game indices");
     if (options_.trial_resign) report_.emplace();
     if (!probe_roots_.empty() && (probe_roots_.size() != size_t(games) ||
-        std::ranges::any_of(probe_roots_, [](const GoEnv& env) {
-            return env.board_size() != kSearchBoard || env.result().has_value();
+        std::ranges::any_of(probe_roots_, [&](const GoEnv& env) {
+            return env.board_size() != options.rules.board_size || env.result().has_value();
         })))
-        throw std::invalid_argument("expected one nonterminal 9x9 probe root per game");
+        throw std::invalid_argument("expected one nonterminal probe root per game matching board_size");
 }
 
 std::vector<uint64_t> SelfPlay::active_ids() const {
@@ -117,7 +118,8 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     if (g.resignation.observe(player,mean)) {
         g.env.resign();
     } else {
-        auto move = finish_search_move(g.env,*g.tree,options_.search.move_temperature(g.env.move_count()),g.move_rng);
+        const auto temperature = options_.search.move_temperature(g.env.board_size(), g.env.move_count());
+        auto move = finish_search_move(g.env, *g.tree, temperature, g.move_rng);
         if (g.review) {
             const auto id = move.move.action;
             const auto& p = g.review->policy;
@@ -170,15 +172,17 @@ void SelfPlay::roots(std::span<const int> slots, const OnFinishedGame& on_game) 
     auto roots = inference_.prepare_encoded(slots,cache_.resolve(slots,anchors,true,true));
     torch::Tensor logits;
     bool capture = std::ranges::any_of(slots,[&](int s) { return bool(games_[s]->review); });
-    auto rows = predictions(roots.predictions,capture ? &logits : nullptr);
+    auto rows = predictions(roots.predictions, options_.rules.board_size, capture ? &logits : nullptr);
     for (size_t b = 0; b < slots.size(); ++b) {
         auto& g = *games_[slots[b]];
         const auto limits = draw_search_limits(options_.search,g.budget_rng);
         g.root = roots.handles[b];
-        g.tree = std::make_unique<SearchTree>(g.env.legal_actions(),rows[b],limits);
+        g.tree = std::make_unique<SearchTree>(g.env.board_size(), g.env.legal_actions(), rows[b], limits);
         std::mt19937_64 noise(g.noise_seeds());
-        if (g.review)
-            std::copy_n(logits[b].const_data_ptr<float>(), kSearchActionCount, g.review->logits.begin());
+        if (g.review) {
+            const auto* raw = logits[b].const_data_ptr<float>();
+            g.review->logits.assign(raw, raw + g.env.board_size().action_count());
+        }
         g.tree->mix_root_noise(options_.search.noise_fraction,options_.search.noise_concentration,noise,
                                g.review ? &g.review->policy : nullptr);
         select_or_play(slots[b],on_game);
@@ -199,7 +203,8 @@ void SelfPlay::leaves(std::span<const int> slots, const OnFinishedGame& on_game)
             g.anchors.emplace(g.nodes.child,std::make_shared<EncoderInput>(g.leaf.observation));
         anchors.push_back(g.anchors.at(actions.empty() ? g.nodes.child : parents.front()));
     }
-    auto rows = predictions(inference_.evaluate_segment(inputs,cache_.resolve(slots,anchors,real_anchor,false)));
+    auto rows = predictions(inference_.evaluate_segment(inputs,cache_.resolve(slots,anchors,real_anchor,false)),
+                            options_.rules.board_size);
     for (size_t b = 0; b < slots.size(); ++b) {
         auto& g = *games_[slots[b]];
         g.tree->complete_leaf(g.pending,rows[b],g.leaf.legal);

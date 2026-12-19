@@ -86,6 +86,10 @@ Settings read_settings(const Json& config) {
         option(p,"resign_turns",resign.turns);
         option(p,"resign_disable_probability",resign.disable_probability);
         option(p,"use_kv_cache",s.selfplay.use_kv_cache);
+        if (p.contains("board_size")) {
+            s.selfplay.rules = GoRules{read_board_size(p)};
+            p.erase("board_size");
+        }
         option(p,"max_moves",s.selfplay.rules.max_moves);
         option(p,"komi",s.selfplay.rules.komi);
         if (p.contains("temperature_end")) search.temperature_end = take<double>(p,"temperature_end");
@@ -103,7 +107,7 @@ Settings read_settings(const Json& config) {
         throw std::invalid_argument("batch_size exceeds target_windows");
     s.model.validate();
     s.optimizer.validate();
-    ReplayBuffer{s.pool};
+    ReplayBuffer{s.selfplay.rules.board_size, s.pool};
     s.training.validate();
     return s;
 }
