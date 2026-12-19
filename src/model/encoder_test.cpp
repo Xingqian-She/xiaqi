@@ -1,5 +1,6 @@
 #include "model/model_parts.h"
 #include "model/test_config.h"
+#include "go_env/go_action.h"
 #include "go_observation/root_observation.h"
 #include <catch2/catch_test_macros.hpp>
 #include <array>
@@ -42,15 +43,23 @@ TEST_CASE("stem normalizes channels independently and root memory follows board 
 }
 
 TEST_CASE("axial RoPE rotates every CLS plane by pi and places tengen at the origin") {
-    auto angles = board_angles(9, 2, 100., torch::kCPU);
-    auto pairs = torch::arange(1,9,torch::kFloat32).expand({2,3,82,8});
-    auto rotated = rotate_pairs(pairs, angles);
-    CHECK(torch::equal(rotated.select(2,0), -pairs.select(2,0)));
-    CHECK(torch::equal(rotated.select(2,41), pairs.select(2,41)));
-    auto location = 1 + 2*9 + 7;
-    auto phase = torch::tensor({3.f, .3f, -2.f, -.2f});
-    CHECK(torch::allclose(angles.cosine[location], phase.cos()));
-    CHECK(torch::allclose(angles.sine[location], phase.sin()));
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        auto angles = board_angles(n, 2, 100., torch::kCPU);
+        auto pairs = torch::arange(1,9,torch::kFloat32).expand({2,3,1+n*n,8});
+        auto rotated = rotate_pairs(pairs, angles);
+        CHECK(torch::equal(rotated.select(2,0), -pairs.select(2,0)));
+        const int center = 1 + n*n/2;
+        CHECK(torch::equal(rotated.select(2,center), pairs.select(2,center)));
+        // 从天元向右 3 列，向下 2 行，相位与棋盘边长无关。
+        const int location = center + 3 - 2*n;
+        auto phase = torch::tensor({3.f, .3f, -2.f, -.2f});
+        CHECK(torch::allclose(angles.cosine[location], phase.cos()));
+        CHECK(torch::allclose(angles.sine[location], phase.sin()));
+    }
+    for (int n : {-1, 0, 10, 12, 14, 16, 18}) {
+        CHECK_THROWS_AS(board_angles(n, 2, 100., torch::kCPU), std::invalid_argument);
+    }
 }
 
 TEST_CASE("first training configuration has exactly the six registered parameter subtotals") {

@@ -1,5 +1,6 @@
 #include "model/model_parts.h"
 #include "model/test_config.h"
+#include "go_env/go_action.h"
 #include <catch2/catch_test_macros.hpp>
 #include <torch/csrc/autograd/autograd.h>
 #include <cmath>
@@ -13,11 +14,11 @@ void same_output(const ModelOutput& a, const ModelOutput& b) {
     }
 }
 
-TEST_CASE("one model decodes three board sizes and reuses a prepared root for different prefixes") {
+TEST_CASE("one model decodes all supported board sizes and reuses a prepared root for different prefixes") {
     torch::NoGradGuard guard;
     torch::manual_seed(57);
     PolicyValueModel model(test_model::small());
-    for (int n : {9,13,19}) {
+    for (int n : kBoardSides) {
         CAPTURE(n);
         const int pass = n*n;
         auto obs = torch::randn({2,18,n,n});

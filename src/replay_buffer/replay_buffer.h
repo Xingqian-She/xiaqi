@@ -69,7 +69,8 @@ public:
     /// 从空池开始。要求 1 <= min_train_windows <= target_windows，否则抛出 std::invalid_argument。
     explicit ReplayBuffer(ReplayBufferConfig config);
 
-    /// 输入只在调用期间借用。按输入顺序逐盘校验，成功后才登记 ID 并保留完整复盘。
+    /// 输入只在调用期间借用。当前训练池只接收 9 路，其他尺寸的新 ID 以 board_size 字段拒绝。
+    /// 按输入顺序逐盘校验，成功后才登记 ID 并保留完整复盘。
     /// 可在同批或后续调用重试被拒绝的 ID。已接收的 ID 在池生命周期内一律归为重复。
     /// 若剔除最小 game_id 后仍有 target_windows 个起点，则整盘淘汰。零手棋贡献零个起点。
     AddGamesResult add_games(std::span<const GameRecord> records);

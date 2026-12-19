@@ -2,6 +2,8 @@
 
 `PolicyValueModel::encode` 将根执子方视角的 FP32 正奇数方盘 `[B,18,N,N]` 编成 `H_0[B,N²+1,D]`。`forward` 串起编码和完整前缀解码。对同一根评估多个前缀时，先调用一次 `prepare_root(H_0)`，再把返回的 `PreparedRoot`、动作和有效长度交给 `decode`。也可以直接传入 `H_0`，两种入口共用解码和读出。[公开契约](model.h) · [前向实现](model.cpp) · [Encoder](encoder.cpp) · [模型架构与设计直觉](../../docs/模型架构.md)
 
+[has_tengen](rotary.h) 检查正奇数边长，编码、准备根记忆、分支推理和相位表都用它保证天元位于交叉点。模型张量接口只要求正奇数方盘，对局尺寸由 [BoardSize](../go_env/README.md#棋盘尺寸与动作) 限定在 9 至 19 路。天元的空间相位为零，CLS、ROOT 和 pass 的空间相位固定为 π。[原点与相位差](../../docs/模型架构.md#位置编码与分支缓存)
+
 ```cpp
 #include "model/model.h"
 #include "go_observation/root_observation.h"
@@ -27,10 +29,10 @@ Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，
 
 | 契约 | 测试 |
 | --- | --- |
-| stem 展平、特殊相位、六项参数计数 | [Encoder 测试](encoder_test.cpp) |
+| stem 展平、六种棋盘的天元与固定偏移、特殊相位、六项参数计数 | [Encoder 测试](encoder_test.cpp) |
 | 八对称取址与梯度、交叉注意力、完整前缀因果性、增量隐状态与价值读出 | [Decoder 测试](decoder_test.cpp) |
 | 64 维和 8 维头的三维频谱、普通点对的平移 | [相位测试](rotary_test.cpp) |
-| 9/13/19 路前向、兄弟前缀复用、逐头点积及增益反传、整网平移对照 | [策略与根上下文测试](policy_test.cpp) |
+| 六种奇数棋盘的同权重前向、兄弟前缀复用、逐头点积及增益反传、整网平移对照 | [策略与根上下文测试](policy_test.cpp) |
 
 [19 路平移对照](policy_test.cpp) 把棋形及两手前缀同时右移一格，在避开卷积边界的公共区域对齐落点 logits。关闭 Transformer 残差分支后，两手普通落点前缀的最大绝对差应小于 `1e-5`。
 

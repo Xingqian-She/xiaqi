@@ -32,7 +32,8 @@ struct SearchMoveResult {
 inline constexpr int kDefaultSegmentLength = 5;
 
 /// GTP、评测或确定性调用传入各自的 limits。搜满固定预算，实走最大访问数的合法动作，并列取较小编号。
-/// 已终局返回 nullopt。无效限制、空预测器或无效预测抛 std::invalid_argument。
+/// 当前只搜 9 路，其他尺寸在评估前抛 std::invalid_argument。9 路已终局返回 nullopt。
+/// 无效限制、空预测器或无效预测抛 std::invalid_argument。
 /// 预测器异常原样传出，成功实走前的失败保留棋局。调用方独占 env，回调期间也须保持棋局稳定。
 /// segment_length 为正时逐叶复盘并周期性重新编码；不接受 0。
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits,
@@ -50,7 +51,7 @@ struct RuleTiming {
 
 /// 在真实根副本上重放完整非空前缀。终局优先，每个非终局段边界返回新观测。
 /// max_depth=0 表示不限深度；timing 非空时向其累加本次 CPU 耗时。
-/// 深度参数或前缀长度无效抛 invalid_argument，非法的树内走法抛 logic_error。
+/// 非 9 路、深度参数或前缀长度无效抛 invalid_argument，非法的树内走法抛 logic_error。
 RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment_length,
                             RuleTiming* timing = nullptr);
 
@@ -81,12 +82,13 @@ struct SelfPlaySearchOptions {
 SearchLimits draw_search_limits(const SelfPlaySearchOptions& options, std::mt19937_64& move_rng);
 
 /// 搜满预算后保存非零访问数并实走一手，成功时才推进 env 和 rng。
-/// tree 须属于当前 env，未完成的预算或不能实走的结果抛 logic_error。
+/// 非 9 路抛 invalid_argument。tree 须属于当前 env，未完成的预算或不能实走的结果抛 logic_error。
 SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double temperature, std::mt19937_64& rng);
 
 /// 自对弈每个真实根确定一次预算。混合模式按 slow_probability 独立抽取。
 /// 仅对有访问的合法边选着，move 中保存原始次数。零温度并列取较小 ActionId。
-/// 终局直接返回 nullopt。无效配置抛 std::invalid_argument，其余失败行为同固定预算入口。
+/// 非 9 路抛 std::invalid_argument。9 路终局直接返回 nullopt。无效配置抛 std::invalid_argument，
+/// 其余失败行为同固定预算入口。
 /// 调用方独占 env 和 rng。实走成功时才提交本手的随机数状态，失败可用同一种子状态重试。
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root,
                                                 SelfPlaySearchOptions options, std::mt19937_64& rng);

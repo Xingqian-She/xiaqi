@@ -20,7 +20,7 @@ TEST_CASE("action projection reads transformed points and CLS and skips right pa
     std::vector<torch::Tensor> actions;
     for (auto symmetry : kBoardSymmetries) {
         auto w = make_training_window(game, 8, 6, {.symmetry = symmetry});
-        auto& g = action_permutation(symmetry);
+        const auto g = game.board_size().action_permutation(symmetry);
         REQUIRE(w.policy_target[0][g[0]].item<float>() == .75f);
         REQUIRE(w.policy_target[1][g[2]].item<float>() == 1.f);
         actions.push_back(w.actions);
@@ -31,7 +31,7 @@ TEST_CASE("action projection reads transformed points and CLS and skips right pa
     auto [fused, slots] = input.forward(memory, ids, torch::full({8}, 4, torch::kInt64));
     auto touched = torch::zeros({8,82}, torch::kBool);
     for (int b = 0; b < 8; ++b) {
-        auto& g = action_permutation(kBoardSymmetries[b]);
+        const auto g = game.board_size().action_permutation(kBoardSymmetries[b]);
         CHECK(torch::equal(fused[b][0], p["root"]));
         for (int i = 0; i < 2; ++i) {
             int a = g[i == 0 ? 0 : 2];

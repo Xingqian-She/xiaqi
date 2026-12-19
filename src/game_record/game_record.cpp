@@ -1,6 +1,5 @@
 #include "game_record/game_record.h"
 
-#include <bitset>
 #include <charconv>
 
 namespace xiaqi {
@@ -30,27 +29,27 @@ Integer decimal(std::string_view token, std::string_view kind, std::size_t line)
     throw RecordError("record_text", "invalid or overflowing " + std::string(kind), line);
 }
 
-void check_action(ActionId action, std::size_t line) {
-    if (action < 0 || action >= kActionCount) {
-        throw RecordError("record_text", "action ID outside 0..81", line);
+void check_action(BoardSize size, ActionId action, std::size_t line) {
+    if (!size.valid_action(action)) {
+        throw RecordError("record_text", "action ID outside 0.." + std::to_string(size.pass()), line);
     }
 }
 
-void check_visit(RootVisit visit, std::bitset<kActionCount>& seen, std::size_t line) {
-    check_action(visit.action, line);
+void check_visit(BoardSize size, RootVisit visit, std::vector<bool>& seen, std::size_t line) {
+    check_action(size, visit.action, line);
     if (visit.count == 0) {
         throw RecordError("record_text", "visit count must be positive", line);
     }
-    if (seen.test(visit.action)) {
+    if (seen[visit.action]) {
         throw RecordError("record_text", "duplicate candidate " + std::to_string(visit.action), line);
     }
-    seen.set(visit.action);
+    seen[visit.action] = true;
 }
 
-RecordedMove parse_line(std::string_view text, std::size_t line) {
+RecordedMove parse_line(BoardSize size, std::string_view text, std::size_t line) {
     RecordedMove move{decimal<ActionId>(next_token(text), "played action ID", line), {}};
-    check_action(move.action, line);
-    std::bitset<kActionCount> seen;
+    check_action(size, move.action, line);
+    std::vector<bool> seen(size.action_count());
     for (auto token = next_token(text); !token.empty(); token = next_token(text)) {
         const auto colon = token.find(':');
         if (colon == token.npos) {
@@ -58,7 +57,7 @@ RecordedMove parse_line(std::string_view text, std::size_t line) {
         }
         RootVisit visit{decimal<ActionId>(token.substr(0, colon), "candidate ID", line),
                         decimal<std::uint32_t>(token.substr(colon + 1), "visit count", line)};
-        check_visit(visit, seen, line);
+        check_visit(size, visit, seen, line);
         move.visits.push_back(visit);
     }
     return move;
@@ -72,7 +71,7 @@ RecordError::RecordError(std::string_view field, std::string_view reason,
                             ": " + std::string(reason)),
       field(field), line(line) {}
 
-std::vector<RecordedMove> parse_record_text(std::string_view text) {
+std::vector<RecordedMove> parse_record_text(BoardSize size, std::string_view text) {
     std::vector<RecordedMove> moves;
     while (!text.empty()) {
         const auto newline = text.find('\n');
@@ -80,7 +79,7 @@ std::vector<RecordedMove> parse_record_text(std::string_view text) {
         if (newline != text.npos && line.ends_with('\r')) {
             line.remove_suffix(1);
         }
-        moves.push_back(parse_line(line, moves.size() + 1));
+        moves.push_back(parse_line(size, line, moves.size() + 1));
         if (newline == text.npos) {
             break;
         }
@@ -89,19 +88,19 @@ std::vector<RecordedMove> parse_record_text(std::string_view text) {
     return moves;
 }
 
-std::string serialize_record_text(std::span<const RecordedMove> moves) {
+std::string serialize_record_text(BoardSize size, std::span<const RecordedMove> moves) {
     std::string text;
     for (std::size_t index = 0; index < moves.size(); ++index) {
         const auto& move = moves[index];
         const auto line = index + 1;
-        check_action(move.action, line);
+        check_action(size, move.action, line);
         if (index > 0) {
             text += '\n';
         }
         text += std::to_string(move.action);
-        std::bitset<kActionCount> seen;
+        std::vector<bool> seen(size.action_count());
         for (auto visit : move.visits) {
-            check_visit(visit, seen, line);
+            check_visit(size, visit, seen, line);
             text += ' ';
             text += std::to_string(visit.action);
             text += ':';

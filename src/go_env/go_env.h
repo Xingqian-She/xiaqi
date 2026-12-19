@@ -2,7 +2,6 @@
 
 #include "go_env/go_action.h"
 
-#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -12,12 +11,14 @@ namespace xiaqi {
 
 enum class Player : std::uint8_t { Black, White };
 
-/// 交叉点按 ActionId 0–80 排列，nullopt 表示空点。
-using Board = std::array<std::optional<Player>, kBoardPoints>;
+/// 恰有 N² 个按 ActionId 排列的交叉点，nullopt 表示空点，不含 pass。
+using Board = std::vector<std::optional<Player>>;
 
+/// 构造时必须指定尺寸。省略上限时按该尺寸计算，显式上限始终优先。
 struct GoRules {
+    BoardSize board_size;
     double komi = 7.0;     ///< 加给白方的贴目，必须为有限值。
-    int max_moves = 163;   ///< 含 pass 的最大实走手数，必须为正数。
+    int max_moves = 2 * board_size.points() + 1;  ///< 含 pass 的最大实走手数，必须为正数。
 };
 
 enum class EndReason { TwoPasses, MoveLimit, Resignation };
@@ -33,17 +34,20 @@ struct GameResult {
     }
 };
 
-/// 一盘固定 9×9、禁止自杀、采用位置超级劫和面积计分的真实对局。
+/// 一盘固定尺寸、禁止自杀、采用位置超级劫和面积计分的真实对局。
 /// 每个实例拥有其全部棋盘历史。同时读写同一实例时，由调用方同步。
 class GoEnv {
 public:
     /// 建立空盘，黑先。非法贴目或手数上限抛出 std::invalid_argument。
-    explicit GoEnv(GoRules rules = {});
+    explicit GoEnv(GoRules rules);
+
+    /// 本盘的动作编号、坐标、邻接与对称变换均按此尺寸解释。
+    BoardSize board_size() const { return rules_.board_size; }
 
     /// 当前轮到的一方。每次成功 play 后换手，包括使棋局结束的一手。
     Player to_play() const { return to_play_; }
 
-    /// 本盘固定规则的独立副本，含给白方的贴目。
+    /// 本盘固定规则的独立副本，含实际尺寸、贴目和生效的手数上限。
     GoRules rules() const { return rules_; }
 
     /// 实走次数，含 pass。初始局面对应 0。
@@ -79,7 +83,7 @@ private:
 
     GoRules rules_;
     Player to_play_ = Player::Black;
-    std::vector<Board> history_{Board{}};
+    std::vector<Board> history_;
     bool last_was_pass_ = false;
     std::optional<GameResult> result_;
 };

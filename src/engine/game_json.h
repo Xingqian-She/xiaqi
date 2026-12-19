@@ -40,7 +40,11 @@ T field(const Json& object, const char* name) {
     throw FieldError(name, "missing field or incompatible JSON value");
 }
 
-/// 解码一盘已提交的 games 行，字段缺失或类型不符抛 FieldError。语义由 replay_game 校验。
+/// 返回棋谱协议中的终局原因字符串。视图可在程序生命周期内并发读取，未知枚举抛 FieldError。
+std::string_view end_reason_name(EndReason reason);
+
+/// 解码一盘已提交的 games 行，board_size 和实际 max_moves 均须提供。
+/// 字段缺失、类型不符或尺寸不支持时抛 FieldError。棋局语义由 replay_game 校验。
 GameRecord game_from_row(const Json& row);
 
 }  // namespace xiaqi::engine

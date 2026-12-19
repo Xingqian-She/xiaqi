@@ -19,16 +19,17 @@ TrainingWindow make_training_window(const ReplayedGame& game, int t, int K, Trai
     if (options.min_policy_visits < 1) {
         throw std::invalid_argument("min_policy_visits must be positive");
     }
-    const auto& mapping = action_permutation(options.symmetry);
+    const auto size = game.board_size();
+    const auto mapping = size.action_permutation(options.symmetry);
     const auto turns = game.to_play_history();
     const auto root = game.board_history().first(t + 1);
     const auto depths = static_cast<std::int64_t>(K) + 1;
     const auto cpu = torch::TensorOptions().device(torch::kCPU);
     TrainingWindow window{
-        .root_observation = root_observation(root, turns[t], options.symmetry),
+        .root_observation = root_observation(size, root, turns[t], options.symmetry),
         .actions = torch::zeros({K}, cpu.dtype(torch::kInt64)),
         .action_length = std::min(K, move_count - t),
-        .policy_target = torch::zeros({depths, kActionCount}, cpu.dtype(torch::kFloat32)),
+        .policy_target = torch::zeros({depths, size.action_count()}, cpu.dtype(torch::kFloat32)),
         .value_target = torch::zeros({depths}, cpu.dtype(torch::kFloat32)),
         .policy_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
         .value_mask = torch::zeros({depths}, cpu.dtype(torch::kBool)),
@@ -51,7 +52,7 @@ TrainingWindow make_training_window(const ReplayedGame& game, int t, int K, Trai
             continue;
         }
         const auto& visits = moves[position].visits;
-        std::int64_t total = 0;  // 最多 82 个 uint32_t 计数。
+        std::int64_t total = 0;  // 最多 N²+1 个 uint32_t 计数。
         for (auto visit : visits) {
             total += visit.count;
         }

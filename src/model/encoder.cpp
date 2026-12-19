@@ -36,7 +36,7 @@ RootEncoder::RootEncoder(const ModelConfig& c) : config_(c),
 
 torch::Tensor RootEncoder::forward(const torch::Tensor& observation) {
     if (!observation.defined() || observation.dim() != 4 || observation.size(0) < 1 ||
-        observation.size(1) != kObservationChannels || observation.size(2) % 2 != 1 ||
+        observation.size(1) != kObservationChannels || !has_tengen(observation.size(2)) ||
         observation.size(3) != observation.size(2) || observation.scalar_type() != torch::kFloat32 ||
         observation.device() != cls_.device()) {
         throw std::invalid_argument("encode expects FP32 [B,18,N,N] with positive odd N on the model device");

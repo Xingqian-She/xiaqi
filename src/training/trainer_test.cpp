@@ -110,7 +110,7 @@ TEST_CASE("a fully masked head pauses AdamW decay steps and both moments and res
 TEST_CASE("fast move-limit starts fill the pool and pause only the policy history during warmup") {
     ReplayBuffer pool({4,4});
     for (int id = 1; id <= 4; ++id) {
-        GameRecord fast{.game_id=id, .rules={.max_moves=1}, .move_count=1, .black_result=1,
+        GameRecord fast{.game_id=id, .rules={.board_size = kBoard9, .max_moves=1}, .move_count=1, .black_result=1,
                         .end_reason=EndReason::MoveLimit, .record_text="0 0:100"};
         REQUIRE(pool.add_games(std::array{fast}).status.ready == (id == 4));
     }

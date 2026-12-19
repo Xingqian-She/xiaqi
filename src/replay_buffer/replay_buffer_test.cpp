@@ -13,10 +13,10 @@ namespace {
 GameRecord resignation(GameId id, int count) {
     std::vector<RecordedMove> moves;
     for (int t = 0; t < count; ++t) {
-        moves.push_back({t, {{t, 3}, {kPass, 1}}});
+        moves.push_back({t, {{t, 3}, {kBoard9.pass(), 1}}});
     }
-    return {.game_id = id, .move_count = count, .black_result = count % 2 == 0 ? -1 : 1,
-            .end_reason = EndReason::Resignation, .record_text = serialize_record_text(moves)};
+    return {.game_id = id, .rules = {kBoard9}, .move_count = count, .black_result = count % 2 == 0 ? -1 : 1,
+            .end_reason = EndReason::Resignation, .record_text = serialize_record_text(kBoard9, moves)};
 }
 
 void check_tensor(const torch::Tensor& tensor, torch::ScalarType type, std::vector<std::int64_t> shape) {
@@ -24,6 +24,25 @@ void check_tensor(const torch::Tensor& tensor, torch::ScalarType type, std::vect
     CHECK(tensor.is_contiguous());
     CHECK(tensor.scalar_type() == type);
     CHECK(tensor.sizes().vec() == shape);
+}
+
+TEST_CASE("the 9x9 training pool rejects replayable larger games before registering their IDs") {
+    ReplayBuffer pool({.target_windows = 10, .min_train_windows = 1});
+    for (int n : kBoardSides) {
+        if (n == kBoard9.side()) continue;
+        CAPTURE(n);
+        auto record = resignation(n, 1);
+        record.rules = {BoardSize{n}};
+        REQUIRE(replay_game(record).board_size().side() == n);
+        const auto before = pool.status();
+        const auto rejected = pool.add_games(std::array{record});
+        REQUIRE(rejected.rejected.size() == 1);
+        CHECK(rejected.rejected.front().field == "board_size");
+        CHECK(rejected.status.window_count == before.window_count);
+        CHECK(rejected.status.game_count == before.game_count);
+        const auto retry = pool.add_games(std::array{resignation(n, 1)});
+        CHECK(retry.accepted == std::vector<GameId>{n});
+    }
 }
 
 TEST_CASE("mixed imports commit per game and rejected IDs can be retried") {
@@ -92,7 +111,7 @@ TEST_CASE("whole-game retention by ID is independent of submission order and pag
 
 TEST_CASE("sampling every start aligns each tensor row with its game's deterministic window") {
     const std::array records{
-        GameRecord{.game_id = 100, .move_count = 4, .black_result = -1,
+        GameRecord{.game_id = 100, .rules = {kBoard9}, .move_count = 4, .black_result = -1,
                    .record_text = "40 40:70 31:30\n41 41:360 22:240\n81 81:90 31:10\n81"},
         resignation(101, 0), resignation(102, 1)};
     ReplayBuffer pool({.target_windows = 12, .min_train_windows = 5});

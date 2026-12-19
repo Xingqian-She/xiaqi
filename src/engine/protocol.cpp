@@ -55,17 +55,11 @@ Json metric_fields(const TrainMetrics& metrics) {
 
 Json finished_fields(const FinishedGame& finished) {
     const auto& g = finished.record;
-    std::string ending;
-    switch (g.end_reason) {
-        case EndReason::TwoPasses: ending = "two_passes"; break;
-        case EndReason::MoveLimit: ending = "move_limit"; break;
-        case EndReason::Resignation: ending = "resignation"; break;
-    }
     Json event{{"event","game_finished"},{"local_game_id","g"+std::to_string(finished.local_id)},
             {"fast_moves",finished.fast_moves},{"slow_moves",finished.slow_moves},
-            {"game",{{"board_size",g.board_size},{"komi",g.rules.komi},{"max_moves",g.rules.max_moves},
+            {"game",{{"board_size",g.rules.board_size.side()},{"komi",g.rules.komi},{"max_moves",g.rules.max_moves},
                      {"model_step",g.model_step},{"ko_rule",g.ko_rule},{"black_result",g.black_result},
-                     {"end_reason",ending},
+                     {"end_reason",end_reason_name(g.end_reason)},
                      {"move_count",g.move_count},{"record_text",g.record_text}}}};
     if (!finished.encoder_trace.empty()) event["encoder_trace"] = finished.encoder_trace;
     if (finished.review) event["review"] = review_fields(*finished.review);

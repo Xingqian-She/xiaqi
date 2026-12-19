@@ -1,7 +1,6 @@
 #include "go_env/go_env.h"
 
 #include <algorithm>
-#include <bitset>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -13,22 +12,6 @@ Player opponent(Player player) {
     return player == Player::Black ? Player::White : Player::Black;
 }
 
-const std::vector<ActionId>& neighbors(ActionId point) {
-    static const auto table = [] {
-        constexpr std::pair<int, int> steps[] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        std::array<std::vector<ActionId>, kBoardPoints> adjacent;
-        for (ActionId p = 0; p < kBoardPoints; ++p) {
-            for (auto [dr, dc] : steps) {
-                if (auto neighbor = action_id(p / kBoardSize + dr, p % kBoardSize + dc)) {
-                    adjacent[p].push_back(*neighbor);
-                }
-            }
-        }
-        return adjacent;
-    }();
-    return table[point];
-}
-
 struct Region {
     std::vector<ActionId> points;
     bool touches_empty = false;
@@ -37,16 +20,16 @@ struct Region {
 };
 
 // 棋块和空区共用四连通遍历。visited 只标记与起点同色（或同为空点）的成员。
-Region collect_region(const Board& board, ActionId start, std::bitset<kBoardPoints>& visited) {
+Region collect_region(BoardSize size, const Board& board, ActionId start, std::vector<bool>& visited) {
     Region region;
     region.points.push_back(start);
-    visited.set(start);
+    visited[start] = true;
     for (std::size_t i = 0; i < region.points.size(); ++i) {
-        for (ActionId neighbor : neighbors(region.points[i])) {
+        for (ActionId neighbor : size.neighbors(region.points[i])) {
             const auto cell = board[neighbor];
             if (cell == board[start]) {
-                if (!visited.test(neighbor)) {
-                    visited.set(neighbor);
+                if (!visited[neighbor]) {
+                    visited[neighbor] = true;
                     region.points.push_back(neighbor);
                 }
             } else if (!cell) {
@@ -61,13 +44,13 @@ Region collect_region(const Board& board, ActionId start, std::bitset<kBoardPoin
     return region;
 }
 
-void capture_adjacent_groups(Board& board, ActionId played_point, Player enemy) {
-    std::bitset<kBoardPoints> checked_enemy_stones;
-    for (ActionId neighbor : neighbors(played_point)) {
-        if (board[neighbor] != enemy || checked_enemy_stones.test(neighbor)) {
+void capture_adjacent_groups(BoardSize size, Board& board, ActionId played_point, Player enemy) {
+    std::vector<bool> checked_enemy_stones(size.points());
+    for (ActionId neighbor : size.neighbors(played_point)) {
+        if (board[neighbor] != enemy || checked_enemy_stones[neighbor]) {
             continue;
         }
-        const auto group = collect_region(board, neighbor, checked_enemy_stones);
+        const auto group = collect_region(size, board, neighbor, checked_enemy_stones);
         if (group.touches_empty) {
             continue;
         }
@@ -77,17 +60,17 @@ void capture_adjacent_groups(Board& board, ActionId played_point, Player enemy) 
     }
 }
 
-GameResult score_area(const Board& board, double komi, EndReason reason) {
+GameResult score_area(const Board& board, GoRules rules, EndReason reason) {
     int black_area = 0;
     int white_area = 0;
-    std::bitset<kBoardPoints> visited;
-    for (ActionId point = 0; point < kBoardPoints; ++point) {
+    std::vector<bool> visited(rules.board_size.points());
+    for (ActionId point = 0; point < rules.board_size.points(); ++point) {
         if (board[point] == Player::Black) {
             ++black_area;
         } else if (board[point] == Player::White) {
             ++white_area;
-        } else if (!visited.test(point)) {
-            const auto empty = collect_region(board, point, visited);
+        } else if (!visited[point]) {
+            const auto empty = collect_region(rules.board_size, board, point, visited);
             const int size = static_cast<int>(empty.points.size());
             if (empty.touches_black && !empty.touches_white) {
                 black_area += size;
@@ -96,7 +79,7 @@ GameResult score_area(const Board& board, double komi, EndReason reason) {
             }
         }
     }
-    const double margin = black_area - white_area - komi;
+    const double margin = black_area - white_area - rules.komi;
     int black_result = 0;
     if (margin > 0) {
         black_result = 1;
@@ -112,13 +95,14 @@ GoEnv::GoEnv(GoRules rules) : rules_(rules) {
     if (!std::isfinite(rules.komi) || rules.max_moves <= 0) {
         throw std::invalid_argument("GoRules requires finite komi and a positive move limit");
     }
+    history_.emplace_back(board_size().points());
 }
 
 std::optional<Board> GoEnv::trial_board(ActionId action) const {
-    if (result_ || action < 0 || action >= kActionCount) {
+    if (result_ || !board_size().valid_action(action)) {
         return std::nullopt;
     }
-    if (action == kPass) {
+    if (action == board_size().pass()) {
         return board();
     }
     if (board()[action]) {
@@ -127,11 +111,11 @@ std::optional<Board> GoEnv::trial_board(ActionId action) const {
 
     Board next = board();
     next[action] = to_play_;
-    capture_adjacent_groups(next, action, opponent(to_play_));
+    capture_adjacent_groups(board_size(), next, action, opponent(to_play_));
 
     // 提子腾出的交叉点可以成为己方的气。
-    std::bitset<kBoardPoints> visited_own_stones;
-    const auto own_group = collect_region(next, action, visited_own_stones);
+    std::vector<bool> visited_own_stones(board_size().points());
+    const auto own_group = collect_region(board_size(), next, action, visited_own_stones);
     if (!own_group.touches_empty) {
         return std::nullopt;
     }
@@ -147,7 +131,7 @@ bool GoEnv::is_legal(ActionId action) const {
 
 std::vector<ActionId> GoEnv::legal_actions() const {
     std::vector<ActionId> legal;
-    for (ActionId action = 0; action < kActionCount; ++action) {
+    for (ActionId action = 0; action < board_size().action_count(); ++action) {
         if (is_legal(action)) {
             legal.push_back(action);
         }
@@ -156,20 +140,20 @@ std::vector<ActionId> GoEnv::legal_actions() const {
 }
 
 bool GoEnv::play(ActionId action) {
-    const auto next = trial_board(action);
+    auto next = trial_board(action);
     if (!next) {
         return false;
     }
 
-    const bool is_pass = action == kPass;
+    const bool is_pass = action == board_size().pass();
     std::optional<GameResult> next_result;
     if (last_was_pass_ && is_pass) {
-        next_result = score_area(*next, rules_.komi, EndReason::TwoPasses);
+        next_result = score_area(*next, rules_, EndReason::TwoPasses);
     } else if (move_count() + 1 == rules_.max_moves) {
-        next_result = score_area(*next, rules_.komi, EndReason::MoveLimit);
+        next_result = score_area(*next, rules_, EndReason::MoveLimit);
     }
 
-    history_.push_back(*next);
+    history_.push_back(std::move(*next));
     to_play_ = opponent(to_play_);
     last_was_pass_ = is_pass;
     result_ = next_result;

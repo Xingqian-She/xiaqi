@@ -14,7 +14,7 @@ namespace {
 RootEvaluator fixed_priors(float a1, float pass) {
     SearchPrediction prediction;
     prediction.priors[0] = a1;
-    prediction.priors[kPass] = pass;
+    prediction.priors[kBoard9.pass()] = pass;
     return [prediction](const torch::Tensor&) {
         return RootEvaluation{prediction, [prediction](std::span<const ActionId>) { return prediction; }};
     };
@@ -23,7 +23,7 @@ RootEvaluator fixed_priors(float a1, float pass) {
 TEST_CASE("fixed self-play, GTP and evaluation each use the budget assigned to their root") {
     const auto evaluate = fixed_priors(1, 4);
     std::mt19937_64 rng(42);
-    GoEnv selfplay;
+    GoEnv selfplay({kBoard9});
     const auto result = search_and_play(selfplay, evaluate, {.max_depth = 1}, rng);
     REQUIRE(result);
     CHECK(result->budget == 600);
@@ -34,20 +34,20 @@ TEST_CASE("fixed self-play, GTP and evaluation each use the budget assigned to t
     const SearchLimits evaluation{.budget = 13, .max_depth = 2};
     for (const auto limits : {gtp, evaluation}) {
         // 空盘双停和棋，与此处固定的零估值相等，单独检查预算和先验。
-        GoEnv env({.komi=0});
+        GoEnv env({.board_size = kBoard9, .komi=0});
         const auto move = search_and_play(env, evaluate, limits);
         REQUIRE(move);
         CHECK(move->budget == limits.budget);
         REQUIRE(move->move.visits.size() == 2);
         CHECK(move->move.visits[0].count + move->move.visits[1].count == limits.budget);
         CHECK(move->move.visits[1].count > move->move.visits[0].count);
-        CHECK(move->move.action == kPass);
+        CHECK(move->move.action == kBoard9.pass());
     }
 }
 
 TEST_CASE("temperature samples the expected weights while the record keeps one and four visits") {
     const auto evaluate = fixed_priors(1, 4);
-    const std::array raw{RootVisit{0, 1}, RootVisit{kPass, 4}};
+    const std::array raw{RootVisit{0, 1}, RootVisit{kBoard9.pass(), 4}};
     for (const double temperature : {1.0, 2.0}) {
         CAPTURE(temperature);
         SelfPlaySearchOptions options{.max_depth = 1, .fixed_budget = 5};
@@ -59,11 +59,11 @@ TEST_CASE("temperature samples the expected weights while the record keeps one a
         std::mt19937_64 rng(1907), reference_rng(1907);
         int a1_moves = 0;
         for (int i = 0; i < 64; ++i) {
-            GoEnv env;
+            GoEnv env({kBoard9});
             const auto result = search_and_play(env, evaluate, options, rng);
             REQUIRE(result);
             CHECK(std::ranges::equal(result->move.visits, raw));
-            CHECK(result->move.action == (expected(reference_rng) == 0 ? 0 : kPass));
+            CHECK(result->move.action == (expected(reference_rng) == 0 ? 0 : kBoard9.pass()));
             a1_moves += result->move.action == 0;
         }
         CHECK(a1_moves > 0);
@@ -74,19 +74,19 @@ TEST_CASE("temperature samples the expected weights while the record keeps one a
 TEST_CASE("zero temperature resolves visit ties by action ID and very small temperatures stay finite") {
     std::mt19937_64 rng(51);
     const auto initial = rng;
-    GoEnv tied;
+    GoEnv tied({kBoard9});
     const auto greedy = search_and_play(tied, fixed_priors(1, 1),
                                         {.max_depth = 1, .fixed_budget = 2, .temperature = 0}, rng);
     REQUIRE(greedy);
-    CHECK(greedy->move == RecordedMove{0, {{0, 1}, {kPass, 1}}});
+    CHECK(greedy->move == RecordedMove{0, {{0, 1}, {kBoard9.pass(), 1}}});
     CHECK((rng == initial));
 
-    GoEnv peaked;
+    GoEnv peaked({kBoard9});
     const auto sampled = search_and_play(peaked, fixed_priors(1, 4),
                                          {.max_depth = 1, .fixed_budget = 5,
                                           .temperature = std::numeric_limits<double>::min()}, rng);
     REQUIRE(sampled);
-    CHECK(sampled->move == RecordedMove{kPass, {{0, 1}, {kPass, 4}}});
+    CHECK(sampled->move == RecordedMove{kBoard9.pass(), {{0, 1}, {kBoard9.pass(), 4}}});
 }
 
 TEST_CASE("each mixed root draws once and its recorded budget determines the training mask") {
@@ -96,7 +96,7 @@ TEST_CASE("each mixed root draws once and its recorded budget determines the tra
     std::bernoulli_distribution slow(0.25);
     bool saw_both_in_one_game = false;
     for (GameId id = 1; id <= 8; ++id) {
-        GoEnv env;
+        GoEnv env({kBoard9});
         std::vector<RecordedMove> moves;
         std::array<int, 2> budgets;
         for (int& budget : budgets) {
@@ -104,13 +104,13 @@ TEST_CASE("each mixed root draws once and its recorded budget determines the tra
             const auto result = search_and_play(env, evaluate, options, rng);
             REQUIRE(result);
             CHECK(result->budget == budget);
-            CHECK(result->move == RecordedMove{kPass, {{kPass, static_cast<std::uint32_t>(budget)}}});
+            CHECK(result->move == RecordedMove{kBoard9.pass(), {{kBoard9.pass(), static_cast<std::uint32_t>(budget)}}});
             moves.push_back(result->move);
         }
         CHECK_FALSE(search_and_play(env, evaluate, options, rng));
         CHECK((rng == reference_rng));
-        const auto game = replay_game({.game_id = id, .move_count = 2, .black_result = -1,
-                                       .record_text = serialize_record_text(moves)});
+        const auto game = replay_game({.game_id = id, .rules = {kBoard9}, .move_count = 2, .black_result = -1,
+                                       .record_text = serialize_record_text(kBoard9, moves)});
         const auto window = make_training_window(game, 0, 2, {.min_policy_visits = kSlowSearchBudget});
         for (int t = 0; t < 2; ++t) {
             CHECK(window.policy_mask[t].item<bool>() == (budgets[t] == 600));
@@ -122,7 +122,7 @@ TEST_CASE("each mixed root draws once and its recorded budget determines the tra
 }
 
 TEST_CASE("a failed self-play search preserves the game and RNG for the next attempt") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     std::mt19937_64 rng(97);
     const auto initial = rng;
     const auto evaluate = fixed_priors(1, 4);
@@ -139,7 +139,7 @@ TEST_CASE("a failed self-play search preserves the game and RNG for the next att
                     std::invalid_argument);
     const RootEvaluator fail_on_leaf = [](const torch::Tensor&) {
         SearchPrediction root;
-        root.priors[kPass] = 1;
+        root.priors[kBoard9.pass()] = 1;
         return RootEvaluation{root, [](std::span<const ActionId>) -> SearchPrediction {
             throw std::runtime_error("model evaluation failed");
         }};
@@ -147,7 +147,7 @@ TEST_CASE("a failed self-play search preserves the game and RNG for the next att
     CHECK_THROWS_AS(search_and_play(env, fail_on_leaf, mixed, rng), std::runtime_error);
     CHECK((rng == initial));
     CHECK(env.move_count() == 0);
-    GoEnv clean_env;
+    GoEnv clean_env({kBoard9});
     auto clean_rng = initial;
     const auto retry = search_and_play(env, evaluate, mixed, rng);
     const auto clean = search_and_play(clean_env, evaluate, mixed, clean_rng);

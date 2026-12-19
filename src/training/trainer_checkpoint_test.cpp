@@ -129,7 +129,7 @@ TEST_CASE("same step replacement cannot attach stale optimizer history but an ex
 TEST_CASE("root-only sparse history survives disk relocation and previously unused heads start at one") {
     test_checkpoint::Directory directory;
     auto trainer = fresh(), baseline = fresh();
-    auto root = window_batch({.game_id=1, .move_count=1, .black_result=1,
+    auto root = window_batch({.game_id=1, .rules = {kBoard9}, .move_count=1, .black_result=1,
                               .end_reason=EndReason::Resignation, .record_text="0"},0,0);
     trainer.train_step(root,1);
     baseline.train_step(root,1);

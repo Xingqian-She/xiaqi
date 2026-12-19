@@ -16,14 +16,13 @@ namespace xiaqi {
 using GameId = std::int64_t;
 inline constexpr char kPositionalKoRule[] = "positional";
 
-/// 已提交的一行 games。rules 保存本盘的 komi 和 max_moves，默认取 GoRules。
+/// 一行 games。rules 同时保存 board_size、komi 和本盘实际 max_moves。
 /// game_id 为正，model_step 非负。move_count 含 pass，black_result 按黑方视角。
 struct GameRecord {
     GameId game_id = 0;
     std::int64_t model_step = 0;
-    int board_size = kBoardSize;
     std::string ko_rule = kPositionalKoRule;
-    GoRules rules{};
+    GoRules rules;
     int move_count = 0;
     int black_result = 0;
     EndReason end_reason = EndReason::TwoPasses;
@@ -51,13 +50,13 @@ struct RecordError : std::invalid_argument {
     std::optional<std::size_t> line;
 };
 
-/// 每行读取实走 ID 及零个或多个“候选ID:次数”。ID 范围为 0–81。
+/// 按本盘尺寸读取实走 ID 及零个或多个“候选ID:次数”。ID 范围为 0–N²，含 pass。
 /// 接受 LF、CRLF、可选末尾换行，空正文返回零手。结果拥有所有数据并保留候选顺序。
 /// 空行、非法数字、越界、零次数或重复候选抛出带行号的 RecordError。
-std::vector<RecordedMove> parse_record_text(std::string_view text);
+std::vector<RecordedMove> parse_record_text(BoardSize size, std::string_view text);
 
 /// 同步读取逐手数据，按原始次数及候选顺序写出，单空格分隔，行间用 LF。
 /// 零手写为空串。动作或访问数据不符合上述契约时抛出带行号的 RecordError。
-std::string serialize_record_text(std::span<const RecordedMove> moves);
+std::string serialize_record_text(BoardSize size, std::span<const RecordedMove> moves);
 
 }  // namespace xiaqi

@@ -14,7 +14,9 @@ public:
     std::span<const RecordedMove> moves() const { return moves_; }
     std::span<const Board> board_history() const { return env_.board_history(); }
     std::span<const Player> to_play_history() const { return to_play_; }
-    /// 复盘所用规则，贴目与 result() 中净分差一致。
+    /// 历史、实走和候选共同使用的棋盘尺寸。
+    BoardSize board_size() const { return env_.board_size(); }
+    /// 复盘所用规则，含棋谱中的实际贴目与手数上限。
     GoRules rules() const { return env_.rules(); }
     GameResult result() const { return env_.result().value(); }
 
@@ -27,7 +29,7 @@ private:
     std::vector<Player> to_play_;
 };
 
-/// 同步读取一行已提交的棋谱，按其 rules 从空盘黑先逐手复盘。仅支持九路和位置超级劫。
+/// 同步读取一行已提交的棋谱，按其 rules 从空盘黑先逐手复盘。仅支持位置超级劫。
 /// 每手先核对根候选，再实走。认输由最后轮到的一方执行，终局原因、手数和胜负均须匹配。
 /// 成功返回独立的完整对局。校验失败抛出 RecordError，正文错误附 1 起算的行号。
 ReplayedGame replay_game(const GameRecord& record);

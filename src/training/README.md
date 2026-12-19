@@ -8,7 +8,7 @@
 
 xiaqi::TrainMetrics first_update() {
     xiaqi::ReplayBuffer pool({.target_windows=2, .min_train_windows=2});
-    pool.add_games(std::array{xiaqi::GameRecord{.game_id=1, .move_count=2, .black_result=-1,
+    pool.add_games(std::array{xiaqi::GameRecord{.game_id=1, .rules={xiaqi::kBoard9}, .move_count=2, .black_result=-1,
                                                 .record_text="81 81:100\n81"}});
     torch::manual_seed(42);
     xiaqi::Trainer trainer({.width=32, .heads=4, .ffn_width=64, .encoder_layers=2, .decoder_layers=2}, torch::kCPU, {}, 42);

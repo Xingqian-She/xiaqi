@@ -14,12 +14,12 @@ std::vector<SearchPrediction> predictions(const ModelOutput& out, torch::Tensor*
     std::vector<torch::Tensor> fields{logits.softmax(-1), value};
     if (raw) fields.push_back(logits);
     auto packed = torch::cat(fields,1).cpu().contiguous();
-    if (raw) *raw = packed.narrow(1, kActionCount + 1, kActionCount);
+    if (raw) *raw = packed.narrow(1, kSearchActionCount + 1, kSearchActionCount);
     auto data = packed.const_data_ptr<float>();
     std::vector<SearchPrediction> result(packed.size(0));
     for (auto& row : result) {
-        std::copy_n(data, kActionCount, row.priors.begin());
-        row.value = data[kActionCount];
+        std::copy_n(data, kSearchActionCount, row.priors.begin());
+        row.value = data[kSearchActionCount];
         data += packed.size(1);
     }
     return result;
@@ -28,6 +28,8 @@ std::vector<SearchPrediction> predictions(const ModelOutput& out, torch::Tensor*
 
 RootEvaluator model_root_evaluator(PolicyValueModel& model) {
     return [&model](const torch::Tensor& obs) {
+        if (obs.sizes() != at::IntArrayRef{kObservationChannels, kSearchBoard.side(), kSearchBoard.side()})
+            throw std::invalid_argument("root evaluator requires a 9x9 observation");
         c10::InferenceMode guard;
         model.eval();
         auto root = model.prepare_root(model.encode(obs.unsqueeze(0).to(model.device())));
@@ -51,13 +53,14 @@ void SelfPlayOptions::validate() const {
     resignation.validate();
     encoder_cache.validate();
     if (parallel_games < 1 || inference_batch_size < 1) throw std::invalid_argument("invalid self-play batch size");
+    if (rules.board_size != kSearchBoard) throw std::invalid_argument("self-play requires a 9x9 board");
     GoEnv{rules};
 }
 
 SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t step,
                    uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots)
     : options_(options), requested_(games), step_(step), first_id_(first_id), seeds_(seeds),
-      inference_(model,kBoardSize,std::min(options.parallel_games,games),options.search.maximum_budget(),
+      inference_(model,kSearchBoard.side(),std::min(options.parallel_games,games),options.search.maximum_budget(),
                  options.search.segment_length,options.use_kv_cache,options.profile),
       cache_(inference_,model.device(),std::min(options.parallel_games,games),options.encoder_cache),
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
@@ -76,8 +79,10 @@ SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, 
         throw std::invalid_argument("invalid review game indices");
     if (options_.trial_resign) report_.emplace();
     if (!probe_roots_.empty() && (probe_roots_.size() != size_t(games) ||
-        std::ranges::any_of(probe_roots_, [](const GoEnv& env) {return env.result().has_value();})))
-        throw std::invalid_argument("expected one nonterminal probe root per game");
+        std::ranges::any_of(probe_roots_, [](const GoEnv& env) {
+            return env.board_size() != kSearchBoard || env.result().has_value();
+        })))
+        throw std::invalid_argument("expected one nonterminal 9x9 probe root per game");
 }
 
 std::vector<uint64_t> SelfPlay::active_ids() const {
@@ -135,9 +140,9 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
         games_[slot].reset();
         ++completed_;
     } else if (auto result = g.env.result()) {
-        GameRecord record{.model_step=step_, .rules=options_.rules, .move_count=g.env.move_count(),
+        GameRecord record{.model_step=step_, .rules=g.env.rules(), .move_count=g.env.move_count(),
                           .black_result=result->black_result, .end_reason=result->reason,
-                          .record_text=serialize_record_text(g.moves)};
+                          .record_text=serialize_record_text(g.env.board_size(), g.moves)};
         FinishedGame finished{.local_id=g.id, .record=std::move(record), .fast_moves=g.fast,
                               .slow_moves=g.slow, .encoder_trace=cache_.end_game(slot)};
         if (report_) {
@@ -173,7 +178,7 @@ void SelfPlay::roots(std::span<const int> slots, const OnFinishedGame& on_game) 
         g.tree = std::make_unique<SearchTree>(g.env.legal_actions(),rows[b],limits);
         std::mt19937_64 noise(g.noise_seeds());
         if (g.review)
-            std::copy_n(logits[b].const_data_ptr<float>(), kActionCount, g.review->logits.begin());
+            std::copy_n(logits[b].const_data_ptr<float>(), kSearchActionCount, g.review->logits.begin());
         g.tree->mix_root_noise(options_.search.noise_fraction,options_.search.noise_concentration,noise,
                                g.review ? &g.review->policy : nullptr);
         select_or_play(slots[b],on_game);

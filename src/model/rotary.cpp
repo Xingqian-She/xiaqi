@@ -1,5 +1,6 @@
 #include "model/rotary.h"
 #include <cmath>
+#include <stdexcept>
 
 namespace xiaqi {
 namespace {
@@ -14,6 +15,9 @@ torch::Tensor frequencies(int pairs, double base, torch::Device device) {
 }  // namespace
 
 RotaryAngles board_angles(int64_t board_size, int pairs_per_axis, double base, torch::Device device) {
+    if (!has_tengen(board_size)) {
+        throw std::invalid_argument("board RoPE requires a positive odd board size");
+    }
     auto frequency = frequencies(pairs_per_axis, base, device);
     auto axis = torch::arange(board_size, frequency.options()) - board_size / 2;
     auto columns = axis.repeat({board_size});

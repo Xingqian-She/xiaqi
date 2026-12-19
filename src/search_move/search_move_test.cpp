@@ -15,12 +15,31 @@ namespace {
 
 SearchPrediction pass_prediction(float value = 0) {
     SearchPrediction prediction{.value = value};
-    prediction.priors[kPass] = 1;
+    prediction.priors[kBoard9.pass()] = 1;
     return prediction;
 }
 
+TEST_CASE("9x9 search rejects larger games before evaluating, sampling or playing") {
+    bool evaluated = false;
+    const RootEvaluator evaluate = [&](const torch::Tensor&) {
+        evaluated = true;
+        return RootEvaluation{};
+    };
+    GoEnv game({BoardSize{13}});
+    std::mt19937_64 rng(1);
+    const auto initial = rng;
+    CHECK_THROWS_AS(search_and_play(game, evaluate, SearchLimits{1, 1}), std::invalid_argument);
+    CHECK_THROWS_AS(search_and_play(game, evaluate, SelfPlaySearchOptions{}, rng), std::invalid_argument);
+    CHECK_THROWS_AS(replay_search_leaf(game, std::array{81}, 1, 1), std::invalid_argument);
+    SearchTree tree(std::array{81}, pass_prediction(), {1, 1});
+    CHECK_THROWS_AS(finish_search_move(game, tree, 0, rng), std::invalid_argument);
+    CHECK(rng == initial);
+    CHECK_FALSE(evaluated);
+    CHECK(game.move_count() == 0);
+}
+
 TEST_CASE("two searched passes rebuild fresh roots and replay from the exact recorded visits") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     std::weak_ptr<Player> previous_context;
     std::vector<Player> roots, leaves;
     const RootEvaluator evaluate = [&](const torch::Tensor& observation) {
@@ -35,7 +54,7 @@ TEST_CASE("two searched passes rebuild fresh roots and replay from the exact rec
         roots.push_back(*context);
         return RootEvaluation{pass_prediction(black ? 0.25f : -0.5f), [&, context](std::span<const ActionId> prefix) {
             REQUIRE(prefix.size() == 1);
-            CHECK(prefix.front() == kPass);
+            CHECK(prefix.front() == kBoard9.pass());
             leaves.push_back(*context);
             return pass_prediction(1);
         }};
@@ -54,17 +73,17 @@ TEST_CASE("two searched passes rebuild fresh roots and replay from the exact rec
     CHECK_FALSE(search_and_play(env, evaluate, {.budget = 1, .max_depth = 1}));
     CHECK(std::ranges::equal(roots, std::array{Player::Black, Player::White}));
     CHECK(std::ranges::equal(leaves, std::array{Player::Black}));
-    const auto text = serialize_record_text(moves);
+    const auto text = serialize_record_text(kBoard9, moves);
     CHECK(text == "81 81:1\n81 81:1");
-    const auto game = replay_game({.game_id = 1, .move_count = 2, .black_result = -1, .record_text = text});
+    const auto game = replay_game({.game_id = 1, .rules = {kBoard9}, .move_count = 2, .black_result = -1, .record_text = text});
     CHECK(game.result().reason == EndReason::TwoPasses);
     CHECK(game.result().black_margin == -7);
     CHECK(std::ranges::equal(moves, game.moves()));
 }
 
 TEST_CASE("a real root records all positive legal counts in action order before playing") {
-    GoEnv env;
-    for (ActionId action : {9, 0, kPass, 2, kPass, 10, 1}) {
+    GoEnv env({kBoard9});
+    for (ActionId action : {9, 0, kBoard9.pass(), 2, kBoard9.pass(), 10, 1}) {
         REQUIRE(env.play(action));
     }
     REQUIRE_FALSE(env.is_legal(0));
@@ -74,18 +93,18 @@ TEST_CASE("a real root records all positive legal counts in action order before 
         SearchPrediction prediction;
         prediction.priors[0] = 100;
         prediction.priors[1] = 100;
-        prediction.priors[40] = prediction.priors[kPass] = 1;
+        prediction.priors[40] = prediction.priors[kBoard9.pass()] = 1;
         return RootEvaluation{prediction, [](std::span<const ActionId>) { return pass_prediction(); }};
     };
     const auto result = search_and_play(env, evaluate, {.budget = 2, .max_depth = 1});
     REQUIRE(result);
-    CHECK(result->move == RecordedMove{40, {{40, 1}, {kPass, 1}}});
+    CHECK(result->move == RecordedMove{40, {{40, 1}, {kBoard9.pass(), 1}}});
     CHECK(env.board()[40] == Player::White);
     CHECK(env.move_count() == 8);
 }
 
 TEST_CASE("one root and one evaluated leaf deliver the full depth-one budget") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     int roots = 0, leaves = 0;
     const RootEvaluator evaluate = [&](const torch::Tensor&) {
         ++roots;
@@ -98,14 +117,14 @@ TEST_CASE("one root and one evaluated leaf deliver the full depth-one budget") {
     REQUIRE(result);
     CHECK(roots == 1);
     CHECK(leaves == 1);
-    CHECK(result->move == RecordedMove{kPass, {{kPass, 600}}});
+    CHECK(result->move == RecordedMove{kBoard9.pass(), {{kBoard9.pass(), 600}}});
 }
 
 TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root decision") {
-    const std::array<std::vector<int>,2> lines{{{0,1,kPass,9,kPass,kPass}, {80,kPass,79,kPass,78,kPass,kPass}}};
+    const std::array<std::vector<int>,2> lines{{{0,1,kBoard9.pass(),9,kBoard9.pass(),kBoard9.pass()}, {80,kBoard9.pass(),79,kBoard9.pass(),78,kBoard9.pass(),kBoard9.pass()}}};
     std::vector<torch::Tensor> boundaries;
     for (size_t i = 0; i < lines.size(); ++i) {
-        GoEnv env;
+        GoEnv env({kBoard9});
         for (auto a : lines[i]) {
             REQUIRE(env.play(a));
             if (env.move_count() == 5) boundaries.push_back(root_observation(env));
@@ -114,7 +133,7 @@ TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root
         CHECK(env.result()->black_margin == (i == 0 ? -88 : 74));
     }
     for (int depth : {5,10,0}) {
-        GoEnv real;
+        GoEnv real({kBoard9});
         int segments = 0;
         RootEvaluator evaluate = [&](const torch::Tensor& obs) -> RootEvaluation {
             for (size_t i = 0; i < boundaries.size(); ++i) {
@@ -124,7 +143,7 @@ TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root
                 return {predict(lines[i][5]), [&,i,predict](std::span<const int> suffix) {
                     REQUIRE(i == 1);
                     REQUIRE(suffix.size() == 1);
-                    CHECK(suffix[0] == kPass);
+                    CHECK(suffix[0] == kBoard9.pass());
                     return predict(lines[i][6]);
                 }};
             }
@@ -154,12 +173,12 @@ TEST_CASE("legal endings at depths six and seven reverse the thirteen-visit root
 TEST_CASE("default search re-encodes after five and ten moves and backs up depth thirteen into one real root") {
     // 左路十子均分后双停，白胜。右路白一直停一手，黑连下六子后双停，黑胜。
     const std::array<std::vector<int>,2> lines{{
-        {0,80,1,79,2,78,3,77,4,76,kPass,kPass},
-        {80,kPass,79,kPass,78,kPass,77,kPass,76,kPass,75,kPass,kPass}
+        {0,80,1,79,2,78,3,77,4,76,kBoard9.pass(),kBoard9.pass()},
+        {80,kBoard9.pass(),79,kBoard9.pass(),78,kBoard9.pass(),77,kBoard9.pass(),76,kBoard9.pass(),75,kBoard9.pass(),kBoard9.pass()}
     }};
     std::array<std::vector<torch::Tensor>,2> observations;
     for (size_t i = 0; i < lines.size(); ++i) {
-        GoEnv branch;
+        GoEnv branch({kBoard9});
         for (int action : lines[i]) {
             REQUIRE(branch.play(action));
             observations[i].push_back(root_observation(branch));
@@ -168,7 +187,7 @@ TEST_CASE("default search re-encodes after five and ten moves and backs up depth
         CHECK(branch.result()->black_result == (i == 0 ? -1 : 1));
     }
     for (int limit : {10,0}) {
-        GoEnv game;
+        GoEnv game({kBoard9});
         std::vector<int> anchors, decoded;
         auto next = [&](size_t i, size_t depth) {
             SearchPrediction p;
@@ -215,7 +234,7 @@ TEST_CASE("default search re-encodes after five and ten moves and backs up depth
 }
 
 TEST_CASE("periodic re-encoding follows arbitrary segment lengths and stops on rule terminals") {
-    GoEnv game({.max_moves=21});
+    GoEnv game({.board_size = kBoard9, .max_moves=21});
     std::vector<int> prefix;
     for (int d = 1; d <= 21; ++d) {
         prefix.push_back(d % 2 ? d/2 : 81-d/2);
@@ -230,34 +249,34 @@ TEST_CASE("periodic re-encoding follows arbitrary segment lengths and stops on r
 }
 
 TEST_CASE("branch replay retains pre-root superko history, last pass and the real move limit") {
-    GoEnv game;
+    GoEnv game({kBoard9});
     for (auto token : {"A2","A1","J2","J1","A9","A8","C9","C1","B8","B2","pass","G1","pass","H2"}) {
-        REQUIRE(game.play(*parse_gtp_vertex(token)));
+        REQUIRE(game.play(*kBoard9.parse_gtp_vertex(token)));
     }
     std::vector<int> line;
-    for (auto token : {"B1","pass","H1","B9","pass","A1","pass","J1"}) line.push_back(*parse_gtp_vertex(token));
+    for (auto token : {"B1","pass","H1","B9","pass","A1","pass","J1"}) line.push_back(*kBoard9.parse_gtp_vertex(token));
     auto leaf = replay_search_leaf(game,line,10,5);
-    CHECK(std::ranges::find(leaf.legal,*parse_gtp_vertex("A9")) == leaf.legal.end());
+    CHECK(std::ranges::find(leaf.legal,*kBoard9.parse_gtp_vertex("A9")) == leaf.legal.end());
     CHECK(game.move_count() == 14);
-    GoEnv passes;
-    REQUIRE(passes.play(kPass));
-    auto terminal = replay_search_leaf(passes,std::array{kPass},10,5).terminal_value;
+    GoEnv passes({kBoard9});
+    REQUIRE(passes.play(kBoard9.pass()));
+    auto terminal = replay_search_leaf(passes,std::array{kBoard9.pass()},10,5).terminal_value;
     REQUIRE(terminal);
     CHECK(*terminal == -1);
-    GoEnv limited({.komi=0,.max_moves=2});
+    GoEnv limited({.board_size = kBoard9, .komi=0,.max_moves=2});
     REQUIRE(limited.play(0));
     auto draw = replay_search_leaf(limited,std::array{80},10,5).terminal_value;
     REQUIRE(draw);
     CHECK(*draw == 0);
     // 同为黑胜，真实目数随贴目改变，搜索只收到白方的负值。
     for (double komi : {78., 51., 7.5}) {
-        const auto leaf = replay_search_leaf(GoEnv({.komi=komi,.max_moves=1}),std::array{0},10,5);
+        const auto leaf = replay_search_leaf(GoEnv({.board_size = kBoard9, .komi=komi,.max_moves=1}),std::array{0},10,5);
         CHECK(leaf.terminal_value == -1);
     }
 }
 
 TEST_CASE("configuration and prediction failures leave the real game available for retry") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     int roots = 0, leaves = 0;
     const RootEvaluator failing = [&](const torch::Tensor&) {
         ++roots;

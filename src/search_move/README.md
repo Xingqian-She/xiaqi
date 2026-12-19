@@ -2,6 +2,8 @@
 
 `search_and_play` 在真实局面取得一次合法动作和一次根观测，驱动一棵 [SearchTree](../mcts/README.md) 搜满本手预算，随后执行 `GoEnv::play`。返回值持有落子前的根执子方、根模型价值、分配的预算以及可直接写入棋谱的 `RecordedMove`。每手重新建立评估上下文。 [公开契约](search_move.h) · [单手实现](search_move.cpp) · [实走与复盘测试](search_move_test.cpp)
 
+当前搜索按 [kSearchBoard](../mcts/search_tree.h) 使用 9 路。对其他尺寸的环境调用搜索会在评估和实走前抛出 `std::invalid_argument`。指定着法可直接用 [GoEnv](../go_env/README.md) 在六种尺寸上实走。
+
 ## 两次停一手
 
 ```cpp
@@ -10,17 +12,17 @@
 
 int main() {
     using namespace xiaqi;
-    GoEnv env;
+    GoEnv env({kSearchBoard});
     const RootEvaluator evaluate = [](const torch::Tensor&) {
         SearchPrediction pass;
-        pass.priors[kPass] = 1;
+        pass.priors[kSearchBoard.pass()] = 1;
         return RootEvaluation{pass, [pass](std::span<const ActionId>) { return pass; }};
     };
     std::vector<RecordedMove> moves;
     while (auto result = search_and_play(env, evaluate, {.budget = 1, .max_depth = 1})) {
         moves.push_back(result->move);
     }
-    std::cout << serialize_record_text(moves) << '\n';
+    std::cout << serialize_record_text(env.board_size(), moves) << '\n';
 }
 ```
 
@@ -67,7 +69,7 @@ int main() {
 自对弈入口另接收调用方持有的随机数引擎。下面复用双停示例的 `evaluate`，从空盘实走一手。这里显式限制深度为 2。默认 `max_depth=0` 无硬上限，`segment_length=5` 周期性重编码。训练窗口允许 `K=0`。[搜索限制](../mcts/search_tree.h) · [根窗口测试](../training_window/training_window_test.cpp)
 
 ```cpp
-GoEnv selfplay;
+GoEnv selfplay({kSearchBoard});
 constexpr int max_search_depth = 2;
 std::mt19937_64 rng(42);
 SelfPlaySearchOptions options{.max_depth = max_search_depth, .budget_mode = SearchBudgetMode::Mixed};

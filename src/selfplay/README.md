@@ -1,5 +1,7 @@
 # 真实模型自对弈
 
+自对弈使用 [kSearchBoard](../mcts/search_tree.h) 指定的 9 路棋盘。规则、探测起点和传给单盘评估器的观测都要匹配该尺寸。完局从真实环境取得本盘尺寸、贴目和生效的手数上限。[尺寸校验与完局复盘测试](selfplay_test.cpp)
+
 `model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对段内动作前缀读出末位 logits 和胜负价值。适配器沿动作轴做 softmax，把整批先验和价值一次传回 CPU，复盘时另保留原始 logits。价值采用末位轮到一方的视角。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
 
 `SelfPlay` 每轮从各盘收一项请求，分别合批真实根、段起点和段内后缀。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，段长必须为正。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)

@@ -12,9 +12,6 @@ GoEnv initial_environment(const GameRecord& record) {
     if (record.model_step < 0) {
         throw RecordError("model_step", "expected a nonnegative training step");
     }
-    if (record.board_size != kBoardSize) {
-        throw RecordError("board_size", "only 9x9 games are supported");
-    }
     if (record.ko_rule != kPositionalKoRule) {
         throw RecordError("ko_rule", "expected positional superko");
     }
@@ -32,7 +29,7 @@ ReplayedGame::ReplayedGame(GoEnv env, std::vector<RecordedMove> moves, std::vect
 
 ReplayedGame replay_game(const GameRecord& record) {
     auto env = initial_environment(record);
-    auto moves = parse_record_text(record.record_text);
+    auto moves = parse_record_text(env.board_size(), record.record_text);
     std::vector<Player> to_play{env.to_play()};
     for (const auto& move : moves) {
         const auto line = to_play.size();

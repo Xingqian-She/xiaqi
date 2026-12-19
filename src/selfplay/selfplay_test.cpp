@@ -26,6 +26,17 @@ void prefer_pass(PolicyValueModel& model) {
     p["value.second.weight"].fill_(.01);
 }
 
+TEST_CASE("fixed-size selfplay rejects a large board in rules, probes and root evaluation") {
+    PolicyValueModel model(test_model::small());
+    std::mt19937_64 seeds(5);
+    GoEnv large({BoardSize{19}});
+    SelfPlayOptions options;
+    options.rules = large.rules();
+    CHECK_THROWS_AS(options.validate(), std::invalid_argument);
+    CHECK_THROWS_AS(SelfPlay(model, {}, 1, 0, 1, seeds, {large}), std::invalid_argument);
+    CHECK_THROWS_AS(model_root_evaluator(model)(root_observation(large)), std::invalid_argument);
+}
+
 TEST_CASE("serial model and batched selfplay yield replayable area-scored games across slot reuse") {
     PolicyValueModel model(test_model::small());
     prefer_pass(model);
@@ -39,7 +50,7 @@ TEST_CASE("serial model and batched selfplay yield replayable area-scored games 
         std::mt19937_64 rng(9);
         std::vector<RecordedMove> expected;
         while (auto move = search_and_play(env, evaluate, options.search, rng)) {
-            REQUIRE(move->move.action == kPass);
+            REQUIRE(move->move.action == kBoard9.pass());
             expected.push_back(move->move);
         }
         REQUIRE(env.result()->black_margin == -7);
@@ -54,7 +65,9 @@ TEST_CASE("serial model and batched selfplay yield replayable area-scored games 
                     REQUIRE(ids.insert(game.local_id).second);
                     CHECK(game.record.model_step == 12);
                     CHECK(game.record.game_id == 0);
-                    CHECK(game.record.record_text == serialize_record_text(expected));
+                    CHECK(game.record.rules.board_size == env.board_size());
+                    CHECK(game.record.rules.max_moves == max_moves);
+                    CHECK(game.record.record_text == serialize_record_text(kBoard9, expected));
                     game.record.game_id = game.local_id;
                     auto replay = replay_game(game.record);
                     CHECK(replay.result().reason == env.result()->reason);
@@ -76,15 +89,15 @@ TEST_CASE("equal priors split visits evenly until the value head favors one move
     torch::NoGradGuard guard;
     auto parameters = model.named_parameters();
     parameters["policy.q.weight"].zero_();
-    const auto obs = root_observation(GoEnv{});
+    const auto obs = root_observation(GoEnv({kBoard9}));
     for (float weight : {0.f, .1f, -.1f}) {
         CAPTURE(weight);
         // 落点 0 对应零向量，pass 读取 CLS。子节点胜负按下一方计。
         parameters["value.second.weight"].fill_(weight);
         auto root = model_root_evaluator(model)(obs);
-        SearchTree tree(std::array{0,kPass}, root.prediction, {600,1});
+        SearchTree tree(std::array{0,kBoard9.pass()}, root.prediction, {600,1});
         while (auto request = tree.next_leaf()) {
-            tree.complete_leaf(request, root.evaluate_leaf(*request), std::array{kPass});
+            tree.complete_leaf(request, root.evaluate_leaf(*request), std::array{kBoard9.pass()});
         }
         const auto edges = tree.root_edges();
         CHECK(edges[0].prior == .5);
@@ -146,7 +159,7 @@ TEST_CASE("batched games draw the configured 100 or 600 visits independently at 
     SelfPlay task(model, options, expected.size(), 0, 1, seeds);
     while (task.completed() < static_cast<int>(expected.size())) {
         task.advance([&](FinishedGame game) {
-            auto moves = parse_record_text(game.record.record_text);
+            auto moves = parse_record_text(kBoard9, game.record.record_text);
             REQUIRE(moves.size() == 2);
             const auto& budgets = expected.at(game.local_id-1);
             for (size_t i = 0; i < moves.size(); ++i) {
@@ -170,9 +183,9 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
     Trainer other(test_model::small());
     auto second = other.save_checkpoint(dir.path / "b.pt");
     REQUIRE(first.model_step == second.model_step);
-    GoEnv env;
+    GoEnv env({kBoard9});
     auto obs = root_observation(env).unsqueeze(0);
-    std::array<int,1> slot{0}, action{kPass};
+    std::array<int,1> slot{0}, action{kBoard9.pass()};
     std::array<int64_t,1> parent{0};
     InferenceRoot stale;
     torch::Tensor old, old_memory;
@@ -191,7 +204,7 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
         auto roots = arena.prepare_encoded(slot,memory);
         auto root = roots.handles.front();
         auto branch = arena.evaluate_segment(std::array{BranchInput{root, action, parent, 1}},memory);
-        auto full = model.forward(obs, torch::full({1,1},kPass,torch::kInt64), torch::ones({1},torch::kInt64));
+        auto full = model.forward(obs, torch::full({1,1},kBoard9.pass(),torch::kInt64), torch::ones({1},torch::kInt64));
         for (auto field : {&ModelOutput::logits, &ModelOutput::v}) {
             CHECK(torch::allclose(roots.predictions.*field,(full.*field).narrow(1,0,1),1e-4,1e-5));
             CHECK(torch::allclose(branch.*field,(full.*field).narrow(1,1,1),1e-4,1e-5));
@@ -232,8 +245,8 @@ TEST_CASE("review keeps the unmodified root logit and distinguishes terminal val
     prefer_pass(model);
     model.eval();
     auto empty = torch::empty({1,0},torch::kInt64);
-    auto root = model.forward(root_observation(GoEnv{}).unsqueeze(0),empty,torch::zeros({1},torch::kInt64));
-    auto child = model.forward(root_observation(GoEnv{}).unsqueeze(0),torch::full({1,1},kPass,torch::kInt64),
+    auto root = model.forward(root_observation(GoEnv({kBoard9})).unsqueeze(0),empty,torch::zeros({1},torch::kInt64));
+    auto child = model.forward(root_observation(GoEnv({kBoard9})).unsqueeze(0),torch::full({1,1},kBoard9.pass(),torch::kInt64),
                                torch::ones({1},torch::kInt64));
     SelfPlayOptions options;
     options.search = {.fixed_budget=1, .temperature=0};
@@ -254,8 +267,8 @@ TEST_CASE("review keeps the unmodified root logit and distinguishes terminal val
             REQUIRE(game.review->turns.size() == 2);
             const auto& first = game.review->turns[0];
             REQUIRE(first.action);
-            CHECK(first.action->selected.edge.action == kPass);
-            CHECK(std::abs(first.action->logit - root.logits[0][0][kPass].item<float>()) < 1e-5);
+            CHECK(first.action->selected.edge.action == kBoard9.pass());
+            CHECK(std::abs(first.action->logit - root.logits[0][0][kBoard9.pass()].item<float>()) < 1e-5);
             CHECK(std::abs(first.root_value - root.v[0][0].item<float>()) < 1e-5);
             CHECK(std::abs(first.action->selected.child_value - child.v[0][1].item<float>()) < 1e-5);
             CHECK_FALSE(first.action->selected.terminal);
@@ -333,7 +346,7 @@ TEST_CASE("encoder cache compares full inputs, isolates games and keeps live sto
     const int64_t bytes = 82LL*config.width*4;
     SearchInference inference(model,9,2,8,5,false);
     EncoderCache cache(inference,model.device(),2,{.bytes=4*bytes,.across_moves=true,.trace=true});
-    GoEnv game;
+    GoEnv game({kBoard9});
     auto obs = root_observation(game);
     auto anchor = std::make_shared<EncoderInput>(obs);
     auto equal = std::make_shared<EncoderInput>(obs.clone());

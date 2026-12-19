@@ -38,7 +38,8 @@ struct InferenceStats {
 /// 对象析构释放整池；只读整数句柄不延长张量寿命。
 class SearchInference {
 public:
-    /// max_prefix_length 是单段最多解码的动作数，须为正；整树可跨越任意多个段。
+    /// board_size 为正奇数，槽数、预算和单段动作上限 max_prefix_length 均为正，非法时抛
+    /// std::invalid_argument。整树可跨越任意多个段。
     SearchInference(PolicyValueModel& model, int board_size, int slots, int max_budget, int max_prefix_length, bool cached,
                     bool profile = false);
     SearchInference(const SearchInference&) = delete;

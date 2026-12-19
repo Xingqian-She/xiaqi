@@ -1,5 +1,6 @@
 #include "selfplay/encoder_cache.h"
 #include "go_observation/root_observation.h"
+#include "mcts/search_tree.h"
 #include <ATen/DeviceAccelerator.h>
 #include <algorithm>
 #include <utility>
@@ -11,7 +12,7 @@ void EncoderCacheOptions::validate() const {
 }
 EncoderInput::EncoderInput(const torch::Tensor& obs) {
     if (obs.device() != torch::kCPU || obs.scalar_type() != torch::kFloat32 ||
-        obs.sizes() != at::IntArrayRef{kObservationChannels,kBoardSize,kBoardSize})
+        obs.sizes() != at::IntArrayRef{kObservationChannels,kSearchBoard.side(),kSearchBoard.side()})
         throw std::invalid_argument("invalid encoder observation");
     observation_ = obs.detach().contiguous().clone();
     key_.assign(static_cast<const char*>(observation_.const_data_ptr()),observation_.nbytes());

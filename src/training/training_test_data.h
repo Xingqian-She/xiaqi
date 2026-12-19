@@ -21,10 +21,10 @@ inline ReplayBuffer example_pool(bool with_policy = true) {
     std::vector<GameRecord> games;
     for (int id = 1; id <= 4; ++id) {
         if (id == 1 && with_policy) {
-            games.push_back({.game_id = id, .rules = {.max_moves = 1}, .move_count = 1, .black_result = 1,
+            games.push_back({.game_id = id, .rules = {.board_size = kBoard9, .max_moves = 1}, .move_count = 1, .black_result = 1,
                              .end_reason = EndReason::MoveLimit, .record_text = "0 0:450 81:150"});
         } else {
-            games.push_back({.game_id = id, .move_count = 1, .black_result = 1,
+            games.push_back({.game_id = id, .rules = {kBoard9}, .move_count = 1, .black_result = 1,
                              .end_reason = EndReason::Resignation, .record_text = "2 2:100"});
         }
     }

@@ -8,9 +8,7 @@ namespace {
 Json frames(const GameRecord& record) {
     const auto game = replay_game(record);
     Json boards = Json::array(), players = Json::array(), moves = Json::array();
-    std::string columns;
-    for (int col = 0; col < kBoardSize; ++col)
-        columns += format_gtp_vertex(action_id(0,col).value()).value().front();
+    const auto size = game.board_size();
     for (const auto& board : game.board_history()) {
         std::string cells;
         for (auto stone : board) cells += !stone ? '.' : *stone == Player::Black ? 'B' : 'W';
@@ -23,12 +21,14 @@ Json frames(const GameRecord& record) {
             total += visit.count;
             if (visit.action == move.action) selected = visit.count;
         }
-        moves.push_back({{"id",move.action},{"vertex",format_gtp_vertex(move.action).value()},
+        moves.push_back({{"id",move.action},{"vertex",size.format_gtp_vertex(move.action).value()},
                          {"total",total},{"selected",selected}});
     }
-    auto margin = game.result().black_margin;
-    return {{"game_id",record.game_id},{"columns",columns},{"boards",std::move(boards)},{"players",std::move(players)},
-            {"moves",std::move(moves)},{"black_margin",margin ? Json(*margin) : Json(nullptr)}};
+    const auto result = game.result();
+    return {{"game_id",record.game_id},{"board_size",size.side()},{"columns",size.columns()},
+            {"boards",std::move(boards)},{"players",std::move(players)},{"moves",std::move(moves)},
+            {"black_result",result.black_result},{"end_reason",end_reason_name(result.reason)},
+            {"black_margin",result.black_margin ? Json(*result.black_margin) : Json(nullptr)}};
 }
 
 }  // namespace

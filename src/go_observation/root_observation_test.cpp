@@ -7,17 +7,20 @@
 namespace xiaqi {
 
 TEST_CASE("a historical prefix uses its last board and the supplied turn") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     REQUIRE(env.play(40));
     const auto expected = root_observation(env);
     REQUIRE(env.play(41));
     const auto earlier = env.board_history().first(2);
-    CHECK(torch::equal(root_observation(earlier, Player::White), expected));
-    CHECK_THROWS_AS(root_observation({}, Player::Black), std::invalid_argument);
+    CHECK(torch::equal(root_observation(kBoard9, earlier, Player::White), expected));
+    CHECK_THROWS_AS(root_observation(kBoard9, {}, Player::Black), std::invalid_argument);
+    CHECK_THROWS_AS(root_observation(BoardSize{13}, earlier, Player::White), std::invalid_argument);
+    const std::array mixed{Board(361), Board(81)};
+    CHECK_THROWS_AS(root_observation(kBoard9, mixed, Player::Black), std::invalid_argument);
 }
 
 TEST_CASE("empty board has float32 CPU planes with black to play") {
-    const auto observation = root_observation(GoEnv{});
+    const auto observation = root_observation(GoEnv({kBoard9}));
     const std::vector<std::int64_t> shape{18, 9, 9};
     CHECK(observation.sizes().vec() == shape);
     CHECK(observation.is_cpu());
@@ -29,7 +32,7 @@ TEST_CASE("empty board has float32 CPU planes with black to play") {
 }
 
 TEST_CASE("captures preserve the older stone and encode every frame from the current turn") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     REQUIRE(env.play(9));  // A2
     REQUIRE(env.play(0));  // A1
     REQUIRE(env.play(1));  // B1 提白 A1，轮白
@@ -44,7 +47,7 @@ TEST_CASE("captures preserve the older stone and encode every frame from the cur
     expected[17].fill_(1);
     REQUIRE(torch::equal(observation, expected));
 
-    REQUIRE(env.play(kPass));
+    REQUIRE(env.play(kBoard9.pass()));
     const auto after_pass = root_observation(env);
     CHECK(torch::equal(after_pass[0], observation[1]));
     CHECK(torch::equal(after_pass[1], observation[0]));
@@ -55,7 +58,7 @@ TEST_CASE("captures preserve the older stone and encode every frame from the cur
     CHECK(after_pass[17].eq(0).all().item<bool>());
     CHECK(torch::equal(observation, expected));
 
-    REQUIRE(env.play(kPass));
+    REQUIRE(env.play(kBoard9.pass()));
     REQUIRE(env.result().has_value());
     const auto terminal = root_observation(env);
     CHECK(torch::equal(terminal[1], observation[1]));
@@ -63,7 +66,7 @@ TEST_CASE("captures preserve the older stone and encode every frame from the cur
 }
 
 TEST_CASE("only the most recent eight positions enter the observation") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     // 黑从 A1 向右，白从 J9 向左，每手增加一子。
     for (ActionId action : {0, 80, 1, 79, 2, 78, 3, 77, 4, 76}) {
         REQUIRE(env.play(action));
@@ -80,7 +83,7 @@ TEST_CASE("only the most recent eight positions enter the observation") {
 }
 
 TEST_CASE("each observation owns writable storage independent of the game and other observations") {
-    GoEnv env;
+    GoEnv env({kBoard9});
     REQUIRE(env.play(40));
     auto first = root_observation(env);
     const auto second = root_observation(env);

@@ -55,7 +55,7 @@ SearchInference::SearchInference(PolicyValueModel& model, int side, int slots, i
                                  bool profile)
     : model_(model), side_(side), slots_(slots), depth_(depth), capacity_(int64_t{budget}+1), task_(next_task++),
       profile_(profile) {
-    if (slots < 1 || side < 1 || side%2 == 0 || budget < 1 || depth < 1)
+    if (slots < 1 || !has_tengen(side) || budget < 1 || depth < 1)
         throw std::invalid_argument("invalid search inference dimensions");
     c10::InferenceMode guard;
     model_.eval();

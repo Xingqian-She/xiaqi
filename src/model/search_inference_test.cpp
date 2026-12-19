@@ -52,7 +52,7 @@ void check_branches(torch::Device device) {
             auto a = roots.handles[0], b = roots.handles[1];
             same_last(roots.predictions,0,reference(0,{}));
             same_last(roots.predictions,1,reference(1,{}));
-            int left = reverse ? kPass : 0, right = reverse ? 0 : kPass;
+            int left = reverse ? kBoard9.pass() : 0, right = reverse ? 0 : kBoard9.pass();
             auto branch = [&](InferenceRoot handle, std::vector<int> actions, std::vector<int64_t> parents, int id) {
                 auto out = arena.evaluate_segment(std::array{BranchInput{handle,actions,parents,id}},
                                                   memory.narrow(0,handle.slot,1));
@@ -64,8 +64,8 @@ void check_branches(torch::Device device) {
             branch(a,{left,left},{0,1},4);
             branch(a,{left,left,40},{0,1,4},5);
             branch(a,{left,left,40,80},{0,1,4,5},6);
-            std::array deep{left,left,40,80,kPass};
-            std::array shallow{kPass};
+            std::array deep{left,left,40,80,kBoard9.pass()};
+            std::array shallow{kBoard9.pass()};
             std::array<int64_t,5> path{0,1,4,5,6};
             std::array<int64_t,1> parent{0};
             auto mixed = arena.evaluate_segment(std::array{BranchInput{b,shallow,parent,1},BranchInput{a,deep,path,7}},
@@ -76,7 +76,7 @@ void check_branches(torch::Device device) {
             auto next = arena.prepare_encoded(std::array{0},memory.narrow(0,1,1));
             same_last(next.predictions,0,reference(1,{}));
             CHECK_THROWS(arena.evaluate_segment(std::array{BranchInput{a,shallow,parent,1}},memory.narrow(0,0,1)));
-            branch(b,{kPass,0},{0,1},2);
+            branch(b,{kBoard9.pass(),0},{0,1},2);
             arena.release(next.handles[0]);
             arena.release(b);
         }
@@ -93,11 +93,11 @@ TEST_CASE("fresh 32-4 segment ROOT and mixed-length siblings agree with full CUD
     torch::manual_seed(42);
     PolicyValueModel model;
     model.to(torch::kCUDA);
-    GoEnv black, white;
+    GoEnv black({kBoard9}), white({kBoard9});
     REQUIRE(white.play(40));
     auto initial = torch::stack({root_observation(black),root_observation(white)}).to(model.device());
-    for (auto a : {0,1,kPass,9,kPass}) REQUIRE(black.play(a));
-    for (auto a : {80,kPass,79,kPass,78}) REQUIRE(white.play(a));
+    for (auto a : {0,1,kBoard9.pass(),9,kBoard9.pass()}) REQUIRE(black.play(a));
+    for (auto a : {80,kBoard9.pass(),79,kBoard9.pass(),78}) REQUIRE(white.play(a));
     auto boundary = torch::stack({root_observation(black),root_observation(white)}).to(model.device());
     auto reference = [&](const torch::Tensor& obs, int row, std::vector<int64_t> actions) {
         auto ids = torch::tensor(actions,torch::kInt64).to(model.device()).unsqueeze(0);
@@ -113,18 +113,18 @@ TEST_CASE("fresh 32-4 segment ROOT and mixed-length siblings agree with full CUD
         auto anchors = arena.evaluate_segment(std::array{BranchInput{a,{},{},5},BranchInput{b,{},{},7}},h);
         same_last(anchors,0,reference(boundary,0,{}));
         same_last(anchors,1,reference(boundary,1,{}));
-        std::array pass{kPass};
+        std::array pass{kBoard9.pass()};
         std::array<int64_t,1> parent_a{5}, parent_b{7};
         std::array one{1};
         auto child = arena.evaluate_segment(std::array{BranchInput{a,one,parent_a,6}},h.narrow(0,0,1));
         same_last(child,0,reference(boundary,0,{1}));
-        std::array path{1,kPass};
+        std::array path{1,kBoard9.pass()};
         std::array<int64_t,2> ancestors{5,6};
         auto both = arena.evaluate_segment(std::array{BranchInput{a,path,ancestors,9},BranchInput{b,pass,parent_b,8}},h);
-        same_last(both,0,reference(boundary,0,{1,kPass}));
-        same_last(both,1,reference(boundary,1,{kPass}));
+        same_last(both,0,reference(boundary,0,{1,kBoard9.pass()}));
+        same_last(both,1,reference(boundary,1,{kBoard9.pass()}));
         auto sibling = arena.evaluate_segment(std::array{BranchInput{a,pass,parent_a,10}},h.narrow(0,0,1));
-        same_last(sibling,0,reference(boundary,0,{kPass}));
+        same_last(sibling,0,reference(boundary,0,{kBoard9.pass()}));
         std::array<int64_t,2> crossed{0,6};
         CHECK_THROWS(arena.evaluate_segment(std::array{BranchInput{a,path,crossed,11}},h.narrow(0,0,1)));
         // 第二个局部 ROOT 和深度 11，祖先编号仍属于同一棵树。
@@ -133,7 +133,7 @@ TEST_CASE("fresh 32-4 segment ROOT and mixed-length siblings agree with full CUD
         same_last(second_root,0,reference(next_boundary,0,{}));
         std::array<int64_t,1> parent_10{13};
         auto depth_11 = arena.evaluate_segment(std::array{BranchInput{b,pass,parent_10,14}},second);
-        same_last(depth_11,0,reference(next_boundary,0,{kPass}));
+        same_last(depth_11,0,reference(next_boundary,0,{kBoard9.pass()}));
         // 另一分段仍可按原祖先读取。
         auto older = arena.evaluate_segment(std::array{BranchInput{b,one,parent_b,15}},h.narrow(0,1,1));
         same_last(older,0,reference(boundary,1,{1}));

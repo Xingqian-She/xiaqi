@@ -12,6 +12,12 @@
 namespace xiaqi {
 namespace {
 
+void check_search_board(const GoEnv& env) {
+    if (env.board_size() != kSearchBoard) {
+        throw std::invalid_argument("search requires a 9x9 board");
+    }
+}
+
 const RootVisit& most_visited(std::span<const RootVisit> visits) {
     // 快照按 ActionId 升序，第一个最大项即为并列时选取的动作。
     return *std::ranges::max_element(visits, {}, &RootVisit::count);
@@ -78,6 +84,7 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
 }  // namespace
 
 RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment, RuleTiming* timing) {
+    check_search_board(root);
     if (segment <= 0 || max_depth < 0 || prefix.empty() || (max_depth && prefix.size() > size_t(max_depth)))
         throw std::invalid_argument("invalid segment or search depth");
     using Clock = std::chrono::steady_clock;
@@ -112,7 +119,7 @@ RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix,
 double SelfPlaySearchOptions::move_temperature(int played) const {
     if (played < 0) throw std::invalid_argument("negative move count");
     const auto end = temperature_end.value_or(temperature);
-    return end + (temperature-end)*std::exp2(-played/(2.*kBoardSize));
+    return end + (temperature-end)*std::exp2(-played/(2.*kSearchBoard.side()));
 }
 
 void SelfPlaySearchOptions::validate() const {
@@ -144,6 +151,7 @@ SearchLimits draw_search_limits(const SelfPlaySearchOptions& options, std::mt199
 }
 
 SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double temperature, std::mt19937_64& rng) {
+    check_search_board(env);
     if (tree.completed_simulations() != tree.budget()) throw std::logic_error("unfinished search");
     if (!std::isfinite(temperature) || temperature < 0) throw std::invalid_argument("invalid temperature");
     SearchMoveResult result{.budget = tree.budget(), .root_player = env.to_play(), .root_value = tree.root_value()};
@@ -163,6 +171,7 @@ SearchMoveResult finish_search_move(GoEnv& env, const SearchTree& tree, double t
 
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root, SearchLimits limits,
                                                 int segment_length) {
+    check_search_board(env);
     if (env.result()) {
         return std::nullopt;
     }
@@ -172,6 +181,7 @@ std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator&
 
 std::optional<SearchMoveResult> search_and_play(GoEnv& env, const RootEvaluator& evaluate_root,
                                                 SelfPlaySearchOptions options, std::mt19937_64& rng) {
+    check_search_board(env);
     if (env.result()) {
         return std::nullopt;
     }

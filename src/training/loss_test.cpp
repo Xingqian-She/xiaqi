@@ -45,9 +45,9 @@ TEST_CASE("the last nonterminal output learns the next roots visits including at
         auto grad = p.logits.grad()[0][K];
         CHECK(grad[0].item<float>() < 0);
         if (K == 1) {
-            CHECK(batch.actions[0][0].item<int>() == kPass);
+            CHECK(batch.actions[0][0].item<int>() == kBoard9.pass());
             CHECK(close(grad[0].item<float>(), (1./82 - 1)/2));
-            CHECK(grad[kPass].item<float>() > 0);
+            CHECK(grad[kBoard9.pass()].item<float>() > 0);
         }
     }
 }
@@ -66,7 +66,7 @@ TEST_CASE("value supervision includes resignation and draws even without a polic
         CHECK(metrics.total_loss == expected);
     };
     check(example_batch(false), 1.);
-    auto draw = window_batch({.game_id=9, .rules={.komi=0}, .move_count=2,
+    auto draw = window_batch({.game_id=9, .rules={.board_size = kBoard9, .komi=0}, .move_count=2,
                               .black_result=0, .record_text="81\n81"}, 0, 2);
     check(draw, 0.);
 }

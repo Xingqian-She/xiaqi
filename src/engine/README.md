@@ -15,9 +15,39 @@ Python 启动 `xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON`，在同一进程内�
 
 具体命令、事件字段和完整对话见[协议参考](协议.md)。其中包括[完局与入池](协议.md#采集与导入)、[分深度训练指标](协议.md#训练与指标)、[在途对局查询](协议.md#状态查询)和[退出时的消息顺序](协议.md#正常退出与中断)。
 
-## 入口与代表性测试
+## 独立复盘
 
-复盘、基准测试和换色对弈共用独立的 [xiaqi_replay](replay_main.cpp)。向 stdin 写一次已提交的 `games` 行数组，即可从 stdout 读取对应的棋盘、执子方历史、动作编号与 GTP 坐标、访问计数和实际净目数（认输为空）。复盘错误时整批退出非零并写 stderr。与 `add_games` 共用 [game_from_row](game_json.h) 和[棋谱解码](game_json.cpp)，按 [replay_game](../game_replay/README.md) 核验，无须加载模型。[Python 调用](../../xiaqi/replay.py) · [提子、停一手与认输用例](../../xiaqi/replay_test.py)
+[xiaqi_replay](replay_main.cpp) 从 stdin 读取一批已提交的 `games` 行，每行都要提供棋盘尺寸、贴目和实际手数上限。[9 至 19 路的六种奇数棋盘](../go_env/README.md#棋盘尺寸与动作)可以混排，无须启动数据库或加载模型。与 `add_games` 共用 [game_from_row](game_json.h) 和[棋谱解码](game_json.cpp)，按 [replay_game](../game_replay/README.md) 核验。
+
+在已构建的开发容器内，从项目根目录运行以下 Python 示例。
+
+```python
+from xiaqi.replay import replay
+
+games = [
+    dict(game_id=n, model_step=0, board_size=n, komi=7, ko_rule="positional",
+         max_moves=1, move_count=1, end_reason="move_limit", black_result=result,
+         record_text="81 81:3 0:1")
+    for n, result in [(9, -1), (11, 1), (13, 1), (15, 1), (17, 1), (19, 1)]
+]
+for game in replay(games):
+    print(game["board_size"], game["moves"][0]["vertex"], game["black_margin"])
+```
+
+按面积计分，空盘双方都没有面积，只有一颗黑子时整盘都算黑方面积。上例将同一个动作 81 解释为以下六行。
+
+```text
+9 pass -7.0
+11 E8 114.0
+13 D7 162.0
+15 G6 218.0
+17 O5 282.0
+19 F5 354.0
+```
+
+stdout 按输入顺序返回每盘的 T+1 帧棋盘和执子方、T 手动作编号与 GTP 坐标、访问计数、终局原因、黑方胜负和实际净目数（认输为空）。每帧有 N² 个字符，按从 A1 起的动作编号排列。复盘错误时整批退出非零并写 stderr，Python 抛出 `ValueError`。[Python 契约](../../xiaqi/replay.py) · [混合尺寸和错误用例](../../xiaqi/replay_test.py)
+
+## 入口与代表性测试
 
 | 要核对的行为 | 契约 | 实现 | 测试 |
 | --- | --- | --- | --- |

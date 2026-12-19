@@ -38,7 +38,7 @@ PreparedRoot PolicyValueModel::prepare_root(const torch::Tensor& memory) {
     }
     auto points = memory.size(1) - 1;
     auto side = static_cast<int64_t>(std::sqrt(static_cast<double>(points)));
-    if (side % 2 == 0 || side * side != points) {
+    if (!has_tengen(side) || side * side != points) {
         throw std::invalid_argument("root memory must contain CLS and a positive odd square board");
     }
     PreparedRoot root;

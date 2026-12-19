@@ -8,11 +8,11 @@
 
 namespace xiaqi {
 namespace {
-std::bitset<kActionCount> legal_mask(std::span<const ActionId> actions) {
+std::bitset<kSearchActionCount> legal_mask(std::span<const ActionId> actions) {
     if (actions.empty()) throw std::invalid_argument("nonterminal node requires legal actions");
-    std::bitset<kActionCount> mask;
+    std::bitset<kSearchActionCount> mask;
     for (int a : actions) {
-        if (a < 0 || a >= kActionCount || mask[a]) throw std::invalid_argument("invalid or duplicate legal action");
+        if (a < 0 || a >= kSearchActionCount || mask[a]) throw std::invalid_argument("invalid or duplicate legal action");
         mask.set(a);
     }
     return mask;
@@ -79,14 +79,14 @@ double SearchTree::search_value() const {
     return root_mean_;
 }
 
-SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const std::bitset<kActionCount>& candidates,
+SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const std::bitset<kSearchActionCount>& candidates,
                                        bool at_depth_limit) const {
     if (!std::isfinite(prediction.value) || std::abs(prediction.value) > 1) {
         throw std::invalid_argument("search value must be finite and in [-1,1]");
     }
     bool has_positive_prior = false;
     double candidate_mass = 0;
-    for (ActionId action = 0; action < kActionCount; ++action) {
+    for (ActionId action = 0; action < kSearchActionCount; ++action) {
         const float weight = prediction.priors[action];
         if (!std::isfinite(weight) || weight < 0) {
             throw std::invalid_argument("search prior must be finite and nonnegative");
@@ -106,7 +106,7 @@ SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, const
     }
     const auto count = candidates.count();
     node.edges.reserve(count);
-    for (ActionId action = 0; action < kActionCount; ++action) {
+    for (ActionId action = 0; action < kSearchActionCount; ++action) {
         if (candidates[action]) {
             const double prior = candidate_mass > 0 ? prediction.priors[action] / candidate_mass : 1.0 / count;
             node.edges.push_back({{action, prior, 0}, std::nullopt});

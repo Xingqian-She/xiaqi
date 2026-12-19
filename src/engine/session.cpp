@@ -13,7 +13,7 @@ GoEnv probe_position(GoRules rules, const Json& history) {
     GoEnv env(rules);
     if (!history.is_array()) throw std::invalid_argument("expected an action array");
     for (const auto& item : history) {
-        if (!item.is_number_integer() || item < 0 || item >= kActionCount || !env.play(item.get<int>()))
+        if (!item.is_number_integer() || item < 0 || item >= env.board_size().action_count() || !env.play(item.get<int>()))
             throw std::invalid_argument("invalid probe history");
     }
     if (env.result()) throw std::invalid_argument("probe root already terminal");

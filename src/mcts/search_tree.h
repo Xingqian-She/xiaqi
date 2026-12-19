@@ -14,8 +14,12 @@
 
 namespace xiaqi {
 
+/// 当前搜索树的预测与合法集固定为 9 路。接收真实棋局的入口须先检查此尺寸。
+inline constexpr BoardSize kSearchBoard = kBoard9;
+inline constexpr int kSearchActionCount = kSearchBoard.action_count();
+
 struct SearchPrediction {
-    std::array<float, kActionCount> priors{};  ///< 按 ActionId 排列的非负有限权重，至少一项为正。
+    std::array<float, kSearchActionCount> priors{};  ///< 按 ActionId 排列的非负有限权重，至少一项为正。
     float value = 0;                          ///< 此节点执子方视角的胜负预测，有限且在 [-1,1] 内。
 };
 
@@ -38,8 +42,8 @@ struct SearchEdgeStats {
 
 /// 可选的真实根诊断，按动作 ID 取值，仅合法边有意义。未实际抽样时 noise 为空。
 struct RootPolicy {
-    std::array<double, kActionCount> model{};
-    std::optional<std::array<double, kActionCount>> noise;
+    std::array<double, kSearchActionCount> model{};
+    std::optional<std::array<double, kSearchActionCount>> noise;
 };
 
 struct VisitedAction {
@@ -117,7 +121,7 @@ private:
         std::size_t edge;
     };
 
-    Node make_node(const SearchPrediction&, const std::bitset<kActionCount>& candidates,
+    Node make_node(const SearchPrediction&, const std::bitset<kSearchActionCount>& candidates,
                    bool at_depth_limit) const;
     std::size_t select_edge(const Node& node) const;
     void backup(double value);

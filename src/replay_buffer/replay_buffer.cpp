@@ -78,6 +78,9 @@ AddGamesResult ReplayBuffer::add_games(std::span<const GameRecord> records) {
             continue;
         }
         try {
+            if (record.rules.board_size != kBoard9) {
+                throw RecordError("board_size", "training pool requires a 9x9 game");
+            }
             retain(record.game_id, replay_game(record));
             result.accepted.push_back(record.game_id);
         } catch (const RecordError& error) {

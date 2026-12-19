@@ -2,6 +2,8 @@
 
 `SearchTree` 管理一个真实根的 CPU 搜索统计。调用方提供合法动作和根预测，随后用 `next_leaf()` 取动作前缀，用 `complete_leaf()` 回填该叶的合法动作、策略先验和胜负价值。根初始化结束时访问数为零。每次回传到根边消耗一次预算。CMake 目标和 CTest 标签均为 `mcts`。 [头文件契约](search_tree.h) · [PUCT 与回传实现](search_tree.cpp) · [代表性测试](search_tree_test.cpp)
 
+搜索预测的数组宽度取自 [kSearchBoard](search_tree.h)，当前固定为 9 路的 82 个动作。传入合法动作前，调用方须确认棋局尺寸匹配。[搜索入口检查](../search_move/search_move.cpp)
+
 ## 三次模拟
 
 ```cpp
