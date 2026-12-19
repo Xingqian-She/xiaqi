@@ -132,8 +132,7 @@ async def _run_engine(
         log.write("initial", initial)
     writer = TrainingWriter(root, selected.model_step if selected else None)
     publisher = RoundPublisher(root, log.run_id, config.engine_settings["selfplay"])
-    tasks = Tasks(saves, budget, summary, log, writer, publisher,
-                  store.dumper() if config.archive_on_checkpoint else None)
+    tasks = Tasks(saves, budget, summary, log, writer, publisher)
     failure = None
     try:
         if not selected:
@@ -144,10 +143,6 @@ async def _run_engine(
             budget.request_stop("仅初始化")
         elif not budget.finished():
             await _schedule(tasks, store, show)
-        if config.archive_on_checkpoint:
-            if tasks.dirty:
-                await tasks.save()
-            await tasks.export()
     except Exception as exc:
         failure = exc
         raise
@@ -168,7 +163,6 @@ async def _run_engine(
             await publisher.drain()
             await asyncio.to_thread(writer.close)
             summary.observations = f"TensorBoard {writer.status}，复盘 {publisher.status}"
-    await tasks.backup()
 
 
 async def run_experiment(

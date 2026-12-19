@@ -28,13 +28,12 @@ class ResignationTest(unittest.TestCase):
     def test_config_defaults_do_not_change_identity(self):
         base = Path("xiaqi/configs/first_train.toml").read_bytes()
         before = parse_config(base, "test")
-        self.assertFalse(before.archive_on_checkpoint)
         self.assertEqual(before.resign_policy, "fixed")
         updated = base.replace(b"7200", b"86400").replace(b"archive_interval_steps = 100",
                                                           b"archive_interval_steps = 0")
-        cfg = parse_config(updated + b'\nresign_policy="auto_v1"\narchive_on_checkpoint=true', "test")
+        cfg = parse_config(updated + b'\nresign_policy="auto_v1"', "test")
         self.assertEqual(cfg.identity, before.identity)
-        for invalid in (b'resign_policy="auto"', b'archive_on_checkpoint=1', b'archive_on_checkpont=true'):
+        for invalid in (b'resign_policy="auto"', b'resign_polcy="auto_v1"'):
             with self.assertRaises(ValueError):
                 parse_config(base + b"\n" + invalid, "test")
 

@@ -15,15 +15,13 @@ def command(*argv, tty=False):
 
 
 class LaunchTest(unittest.TestCase):
-    def test_transfer_paths(self):
-        self.assertEqual(command("pack", "model-a")[-4:], ["-m", "xiaqi", "pack", "model-a"])
-        with tempfile.TemporaryDirectory() as folder:
-            source = Path(folder) / ("backup-123-step-1-" + "c" * 64 + ".tar")
-            source.touch()
-            cmd = command("restore", "model-a-return", "--from", str(source))
-            target = "/tmp/" + source.name
-            self.assertIn(f"{source.resolve()}:{target}:ro", cmd)
-            self.assertEqual(cmd[-4:], ["restore", "model-a-return", "--from", target])
+    def test_local_maintenance(self):
+        self.assertEqual(command("inspect", "demo")[-4:], ["-m", "xiaqi", "inspect", "demo"])
+        self.assertNotIn("bash", command("doctor", "demo"))
+        verified = command("doctor", "demo", "--verify")
+        self.assertIn("bash", verified)
+        self.assertEqual(verified[-3:], ["doctor", "demo", "--verify"])
+        self.assertEqual(command("export", "demo")[-4:], ["-m", "xiaqi", "export", "demo"])
 
     def test_paths_tty_and_no_shell_interpolation(self):
         name = "九路 smoke & (2)"

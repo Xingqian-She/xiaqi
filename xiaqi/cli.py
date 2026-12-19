@@ -25,11 +25,6 @@ def parser(*, host: bool = False) -> argparse.ArgumentParser:
             run.add_argument(
                 "--init-only", action="store_true", help="初始化第 0 步，不能与本次任务参数同时使用"
             )
-    package = commands.add_parser("pack", help="核验并打包实验到 dist/，用于云端续训")
-    package.add_argument("name")
-    restore = commands.add_parser("restore", help="从可信备份恢复至新实验目录")
-    restore.add_argument("name")
-    restore.add_argument("--from", dest="source", type=Path, required=True, help="backup-*.tar 的路径")
     maintenance = {
         "doctor": "检查实验索引" + ("，省略实验名时检查容器与 GPU" if host else ""),
         "inspect": "列出实验的恢复候选和归档",

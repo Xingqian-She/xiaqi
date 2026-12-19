@@ -61,19 +61,18 @@ def container_command(args: argparse.Namespace, argv: list[str], *, tty: bool) -
         forwarded = list(argv)
         if args.build:
             forwarded.pop(0)
-        if op == "restore" or (op == "new" and args.config is not None):
-            flag = "--from" if op == "restore" else "--config"
-            source = (args.source if op == "restore" else args.config).resolve(strict=True)
+        if op == "new" and args.config is not None:
+            source = args.config.resolve(strict=True)
             if not source.is_file():
-                raise ValueError(f"{flag} 须为文件")
+                raise ValueError("--config 须为文件")
             if source.is_relative_to(ROOT):
                 dest = "/workspace/" + source.relative_to(ROOT).as_posix()
             else:
-                dest = f"/tmp/{source.name}" if op == "restore" else "/tmp/xiaqi-config.toml"
+                dest = "/tmp/xiaqi-config.toml"
                 cmd.extend(["-v", f"{source}:{dest}:ro"])
-            i = next(i for i, v in enumerate(forwarded) if v == flag or v.startswith(flag+"="))
-            size = 2 if forwarded[i] == flag else 1
-            forwarded[i : i + size] = [flag, dest]
+            i = next(i for i, v in enumerate(forwarded) if v == "--config" or v.startswith("--config="))
+            size = 2 if forwarded[i] == "--config" else 1
+            forwarded[i : i + size] = ["--config", dest]
         task = ["python", "-m", "xiaqi", *forwarded]
         if op not in {"doctor", "inspect"} or getattr(args, "verify", False):
             # 编译命令固定。exec 保持前台终端，定时和 Ctrl+C 由调度器处理。

@@ -42,10 +42,6 @@ python launch.py resume model-a --mode train --steps 6
 
 手动停止只用前台 **Ctrl+C**，等待摘要和进程退出，再执行 `resume`。到时和 Ctrl+C 都等当前推理批或完整更新结束，提交已交付的完局，舍弃并行中的未完局，补存最新进度。下一次混合运行接着补齐本轮。详见[调度、归档和故障恢复](xiaqi/README.md)。
 
-## 在 Docker 主机上续训
-
-计划在云端训练时，先在配置的 `[run]` 中设置 `archive_on_checkpoint = true`，再新建实验。待本机实验停止后，执行 `python launch.py pack model-a` 获得上传目录。按[云端手册](xiaqi/cloud/README.md)设置截止时间和备份盘。[归档与恢复](xiaqi/backup/README.md) · [自动认输](xiaqi/README.md#自动认输)
-
 ## 查看已完成的棋局和训练曲线
 
 在另外的终端分别启动。默认只向宿主回环地址发布端口，可用 `--port` 改端口。关闭查看服务不影响训练。
@@ -55,13 +51,14 @@ python launch.py viewer model-a
 python launch.py tensorboard model-a
 ```
 
-[本机复盘](http://127.0.0.1:8000) · [复盘与认输试算](xiaqi/viewer/README.md) · [本机 TensorBoard](http://127.0.0.1:6006) · [指标与续训曲线](xiaqi/metrics/README.md)
+[本机复盘](http://127.0.0.1:8000) · [复盘与认输试算](xiaqi/viewer/README.md) · [自动认输](xiaqi/README.md#自动认输) · [本机 TensorBoard](http://127.0.0.1:6006) · [指标与续训曲线](xiaqi/metrics/README.md)
 
 ## 从哪里继续读
 
 | 想了解什么 | 入口 |
 | --- | --- |
 | 从 ROOT 和动作前缀怎样得到策略，实走后怎样换根 | [模型架构](docs/模型架构.md) · [搜索与训练](docs/搜索与训练.md) |
+| 怎样扩展到多种棋盘尺寸和多机采集 | [发展规划](docs/发展规划/README.md) · [阶段与验收](docs/发展规划/阶段与验收.md) |
 | 一个功能的公开接口、实现和代表性测试在哪里 | [模块索引](docs/模块索引.md) |
 | 怎样验证训练闭环、测量缓存命中率和吞吐 | [实验记录与复现命令](docs/实验记录.md) |
 | 有哪些备选设计，当时为什么保留 Decoder ROOT | [点子](docs/点子/README.md) · [困惑](docs/困惑/README.md) · [人机与观战设想](docs/点子/README.md#可选扩展) |

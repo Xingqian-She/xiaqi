@@ -55,9 +55,6 @@ flowchart LR
 | `weights/step-000000.pt`、`weights/step-*.pt` | 第 0 步和周期 FP32 权重，仅推理、评估或收藏。建议保留第 0 步，停机后可移动。重名时带版本后缀 |
 | `events.jsonl`、`tensorboard/` | 运行诊断与曲线，可缺失 |
 | `viewer/`、`resignation.jsonl` | 五轮展示、未完成轮次的诊断片段和长期试算，独立于棋谱 |
-| `backups/backup-*.tar` | 开启 `run.archive_on_checkpoint` 后保留两份独立恢复包，详见[备份手册](backup/README.md) |
-
-计划在云端续训时，在新实验配置的 `[run]` 中设置 `archive_on_checkpoint=true`。完整归档随检查点产生，普通本机运行不会触发网盘同步。详见[云端续训手册](cloud/README.md)。
 
 [首训配置](configs/first_train.toml) 使用空间/深度 RoPE **24/14**，配置字段以模板为准。`[run]` 中 `steps=100` 只作为缺省任务量，`page_size=64` 控制回填。`checkpoint_interval_seconds=7200` 按实际耗时触发，采棋时允许在推理批之间保存，整步执行中顺延到步末。没有新更新就不重复写大文件，已过期时首次完成更新即可保存。成功发布才重置周期。退出补存未发布更新。`archive_interval_steps=100` 每百步另导出权重，0 关闭周期归档。第 0 步单独导出。配置摘要绑定引擎与逻辑轮长，禁止换实验、改训练配置后直接续训。
 

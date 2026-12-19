@@ -4,7 +4,7 @@ import json
 import random
 import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -79,17 +79,6 @@ class GameStore:
         self._connection = connection
         self._dsn = connection.info.dsn
         self._has_policy = connection.execute("SELECT to_regclass('resign_rounds') IS NOT NULL AS ok").fetchone()["ok"]
-
-    def dumper(self) -> Callable[[Path], None]:
-        """在交给提交工作者前取得导出函数。库关闭前可从其他线程调用，pg_dump 自建只读连接。"""
-        dsn = self._dsn
-
-        def dump(destination: Path) -> None:
-            subprocess.run(["pg_dump", "-Fc", "--no-owner", "--no-acl", "-f", str(destination),
-                            "--dbname", dsn], check=True, timeout=1200)
-            subprocess.run(["pg_restore", "--file=/dev/null", str(destination)], check=True, timeout=1200)
-
-        return dump
 
     def resignation(self, turn: Round, *, auto: bool) -> Decision | None:
         """开局前持久化决策。补采只读已提交名单，旧的未完成轮次按原固定规则走完。"""
@@ -254,18 +243,12 @@ class GameStore:
 
 
 @contextmanager
-def open_database(experiment: LockedExperiment, *, create: bool = False,
-                  restore: Path | None = None) -> Iterator[GameStore]:
+def open_database(experiment: LockedExperiment, *, create: bool = False) -> Iterator[GameStore]:
     """在实验写锁内启停 postgresql/，返回在本上下文有效的棋谱接口。
 
-    create 只允许在空位置初始化。restore 仅向全新目录单事务恢复可信 pg_dump，
-    与 create 互斥。续训遇缺库、坏库或身份不符抛错。
+    create 允许在空位置初始化。续训遇缺库、坏库或身份不符抛错。
     """
     data = experiment.root / "postgresql"
-    if restore is not None:
-        if create or data.exists() or not restore.is_file():
-            raise ValueError("恢复需要有效的备份和全新的数据库目录")
-        create = True
     if data.is_symlink():
         raise ValueError(f"数据库目录须属于本实验：{data}")
     if not (data / "PG_VERSION").is_file() and not create:
@@ -293,10 +276,7 @@ def open_database(experiment: LockedExperiment, *, create: bool = False,
                     else {"experiment_id": "-", "config_hash": "-"}
                 )
                 try:
-                    if restore is not None:
-                        subprocess.run(["pg_restore", "--single-transaction", "--no-owner", "--no-acl",
-                                        "--dbname", conn.info.dsn, str(restore)], check=True, timeout=1200)
-                    elif (
+                    if (
                         create
                         and conn.execute(
                             "SELECT NOT EXISTS (SELECT FROM pg_tables WHERE schemaname = 'public') AS empty"
