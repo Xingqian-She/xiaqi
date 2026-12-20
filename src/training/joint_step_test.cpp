@@ -70,7 +70,7 @@ TEST_CASE("two board sizes use full-step denominators and clip and update only o
     int backwards = 0;
     split.model().named_parameters()["value.second.weight"].register_hook([&](const torch::Tensor&) { ++backwards; });
     const auto before = split.origin().version;
-    const TrainingProgress progress{6,3,2};
+    const TrainingProgress progress{6,1};
     x = whole.train_step(full);
     y = split.sample_and_train(pools, plan, progress);
     CHECK(backwards == 6);
@@ -141,7 +141,7 @@ TEST_CASE("one selected pool matches the original sampler and joint sampling res
     same_metrics(a.sample_and_train(pools.at(nineteen), plan[1].options), b.sample_and_train(pools, one));
     CHECK(a.sampler() == b.sampler());
     same_progress(a,b);
-    const TrainingProgress progress{6,2,1};
+    const TrainingProgress progress{6,1};
     a.sample_and_train(pools,plan,progress);
     test_checkpoint::Directory directory;
     auto saved = a.save_checkpoint(directory.path/"joint.pt");
@@ -195,7 +195,7 @@ TEST_CASE("invalid or undersupplied plans leave the sampler and progress untouch
     auto trainer = fresh();
     const auto rng = trainer.sampler();
     const auto origin = trainer.origin();
-    const TrainingProgress progress{6,3,2};
+    const TrainingProgress progress{6,1};
     auto missing = plan;
     missing[1].options.batch_size = 5;
     auto invalid = missing;
@@ -213,7 +213,7 @@ TEST_CASE("invalid or undersupplied plans leave the sampler and progress untouch
 TEST_CASE("failure before backward on the second pool discards the first gradient and both draws") {
     auto pools = joint_pools();
     auto trainer = fresh(), baseline = fresh();
-    for (auto* t : {&trainer,&baseline}) t->sample_and_train(pools,plan,{6,2,2});
+    for (auto* t : {&trainer,&baseline}) t->sample_and_train(pools,plan,{6,1});
     auto retry = plan;
     retry[0].options = {4,2,4,601};
     retry[1].options.mini_batch_size = 4;  // 首块必含策略标签，不依赖抽样行序。
@@ -226,7 +226,7 @@ TEST_CASE("failure before backward on the second pool discards the first gradien
     auto gain = params["policy.gain_raw"].detach();
     auto saved = gain.clone();
     gain.fill_(std::numeric_limits<float>::quiet_NaN());
-    const TrainingProgress next{7,2,1};
+    const TrainingProgress next{7,2};
     CHECK_THROWS_AS(trainer.sample_and_train(pools,retry,next), std::runtime_error);
     REQUIRE(backwards == 1);
     CHECK(std::isnan(gain.item<float>()));

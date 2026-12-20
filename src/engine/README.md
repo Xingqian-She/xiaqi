@@ -43,7 +43,7 @@ docker compose run --rm -T dev ctest --test-dir build -R '^engine[.]src[.]engine
 
 ## 管道用例
 
-启动前 `xiaqi_engine --check SETTINGS_JSON` 只运行同一套配置解析和参数检查，未知键会报错。引擎接收 UTF-8 JSONL，诊断写 stderr。下面请求写出当前完整训练候选，再复用该文件退出。调用方核对回执后通过[发布接口](../../xiaqi/checkpoints.py)选择默认恢复点。
+启动前 `xiaqi_engine --check SETTINGS_JSON [TRAIN_BATCHES_JSON]` 只校验配置。可选参数是按训练阶段排列的 `batches` 数组列表。[实验入口](../../xiaqi/run.py)传入计划中所有训练阶段，逐一调用 `read_batches` 和 `training_deficits` 检查选池、容量与分块，不创建模型或抽样。引擎接收 UTF-8 JSONL，诊断写 stderr。下面请求写出当前完整训练候选，再复用该文件退出。调用方核对回执后通过[发布接口](../../xiaqi/checkpoints.py)选择默认恢复点。
 
 ```jsonl
 {"request_id":"p0","command":"save"}

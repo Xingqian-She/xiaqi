@@ -31,10 +31,19 @@ use_kv_cache = true
 target_windows = 8
 min_train_windows = 4
 
+[[plan]]
+kind = "collect"
+board_size = 9
+min_games = 2
+
+[[plan]]
+kind = "train"
+steps = 2
+batches = [{ board_size = 9, batch_size = 4, mini_batch_size = 2 }]
+
 [run]
 mode = "train"
-games_per_round = 2
-train_steps_per_round = 2
+games_per_task = 2
 steps = 100
 checkpoint_interval_seconds = 7200
 archive_interval_steps = 100

@@ -1,6 +1,6 @@
 # xiaqi
 
-这是一个个人围棋实验。**9、11、13、15、17、19 路**都支持自对弈、存谱、复盘、训练和续训。同一实验可[按尺寸配置自对弈参数](xiaqi/README.md#按尺寸配置自对弈)，通过[引擎采棋请求](src/engine/README.md#按请求选择采棋尺寸)切换尺寸，管理[多个经验池](xiaqi/README.md#多个经验池共存)，通过[引擎 `train.batches`](src/engine/README.md#指定训练池) 任选多个尺寸完成一次更新。`launch.py` 仍按同一固定尺寸采棋和训练，默认 9 路。[棋盘与动作](src/go_env/README.md#棋盘尺寸与动作) · [混合尺寸读谱](src/engine/README.md#独立复盘) · [选择棋盘尺寸](xiaqi/README.md#选择棋盘尺寸)
+这是一个个人围棋实验。**9、11、13、15、17、19 路**都支持自对弈、存谱、复盘、训练和续训。在同一实验里，可以[按尺寸配置自对弈](xiaqi/README.md#按尺寸配置自对弈)、管理[多个经验池](xiaqi/README.md#多个经验池共存)，用一份[循环计划](xiaqi/README.md#编写循环计划)安排各尺寸的采棋、分开训练或联合更新。中断后用 `resume` 接着执行。[棋盘与动作](src/go_env/README.md#棋盘尺寸与动作) · [混合尺寸读谱](src/engine/README.md#独立复盘) · [选择棋盘尺寸](xiaqi/README.md#选择棋盘尺寸)
 
 每走一手，引擎从真实局面搜索，把选中的着法和根访问次数写进棋谱。Python 逐盘提交 PostgreSQL，C++ 引擎复盘、采样并更新模型。下一轮自对弈直接使用更新后的权重。可以只采棋、只训练，也可以交替运行。
 
@@ -22,13 +22,15 @@ python launch.py test
 
 ## 跑通自对弈与训练
 
-先用 [CPU 小模型](xiaqi/configs/small.toml) 跑通混合、跨进程续训和完整核验。换尺寸时复制这份配置，在 `[selfplay]` 中改 `board_size`，用新实验名和副本路径执行 `new`。[六种尺寸的短局验收](xiaqi/README.md#选择棋盘尺寸)。Compose 即使跑 CPU 用例也需要 GPU 运行环境。
+先用 [CPU 小模型](xiaqi/configs/small.toml) 跑通混合、跨进程续训和完整核验。换尺寸时复制这份配置，同时改 `[selfplay]` 和 `[[plan]]` 中的 `board_size`，用新实验名和副本路径执行 `new`。[六种尺寸的短局验收](xiaqi/README.md#选择棋盘尺寸)。Compose 即使跑 CPU 用例也需要 GPU 运行环境。
 
 ```sh
 python launch.py new loop-demo --config xiaqi/configs/small.toml --mode mixed --steps 3 --show-games 1
 python launch.py resume loop-demo --mode mixed --steps 1
 python launch.py doctor loop-demo --verify
 ```
+
+要看多尺寸计划，可用 [9 路与 19 路的短局配置](xiaqi/configs/plan_demo.toml)。[分三次运行](xiaqi/README.md#复现联合训练与续训)可核对实际盘数、逐池抽样量和跨循环续训。
 
 首次正式实验可先单独初始化第 0 步。将 `model-a` 换成自己的新实验名。下面各条 `resume` 是可独立选择的日常命令，均读取**指定实验**的最新完整恢复点。[首训模板](xiaqi/configs/first_train.toml)
 
@@ -42,7 +44,7 @@ python launch.py resume model-a --mode train --steps 6
 
 `--steps` 是本次新增的完整更新数。只设时长时忽略模板默认步数，两项都设时先到者生效。纯训练要求棋谱池已达标。启动器复用容器内的 `python -m xiaqi` 和实验专用 PostgreSQL 生命周期，无需手动开库。
 
-手动停止只用前台 **Ctrl+C**，等待摘要和进程退出，再执行 `resume`。到时和 Ctrl+C 都等当前推理批或完整更新结束，提交已交付的完局，舍弃并行中的未完局，补存最新进度。下一次混合运行接着补齐本轮。详见[调度、归档和故障恢复](xiaqi/README.md)。
+手动停止只用前台 **Ctrl+C**，等待摘要和进程退出，再执行 `resume`。到时和 Ctrl+C 都等当前推理批或完整更新结束，提交已交付的完局，舍弃并行中的未完局，补存最新进度。下一次混合运行从未完成的批次或下一完整训练步继续。详见[调度、归档和故障恢复](xiaqi/README.md)。
 
 ## 查看已完成的棋局和训练曲线
 

@@ -50,10 +50,19 @@ slow_probability = 0.25
 target_windows = 1000000
 min_train_windows = 16384
 
+[[plan]]
+kind = "collect"
+board_size = 9
+min_games = 160
+
+[[plan]]
+kind = "train"
+steps = 6
+batches = [{ board_size = 9, batch_size = 4096, mini_batch_size = 32 }]
+
 [run]
 mode = "mixed"
-games_per_round = 160
-train_steps_per_round = 6
+games_per_task = 160
 steps = 100
 checkpoint_interval_seconds = 7200
 archive_interval_steps = 100

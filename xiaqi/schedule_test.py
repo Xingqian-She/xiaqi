@@ -28,7 +28,7 @@ class ScheduleTest(unittest.IsolatedAsyncioTestCase):
         for mode in ("train", "collect", "mixed"):
             self.assertIsNone(Limits.resolve(cfg, mode, None, None, 1).count)
         self.assertEqual(Limits.resolve(cfg, None, None, None, None).count, cfg.steps)
-        self.assertEqual(Limits.resolve(cfg, "collect", None, None, None).count, cfg.games_per_round)
+        self.assertEqual(Limits.resolve(cfg, "collect", None, None, None).count, cfg.games_per_task)
         for incompatible in (("collect", 1, None), ("train", None, 1), ("mixed", None, 1), ("mixed", 0, None)):
             with self.assertRaises(ValueError):
                 Limits.resolve(cfg, *incompatible, 30)
@@ -104,8 +104,7 @@ class ScheduleTest(unittest.IsolatedAsyncioTestCase):
                 model_version="a" * 32,
                 snapshot_id="b" * 32,
                 game_id=1,
-                round_id=0,
-                remaining=0,
+                plan_steps=0,
                 **cfg.identity,
             )
             engine = Mock(request=AsyncMock(return_value={"ok": True, "result": data}))

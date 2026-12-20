@@ -18,7 +18,8 @@ def parser(*, host: bool = False) -> argparse.ArgumentParser:
         run.add_argument("--mode", choices=["train", "collect", "mixed"])
         run.add_argument("--steps", type=int, help="本次新增完整更新数")
         run.add_argument("--games", type=int, help="只采棋的本次提交数")
-        run.add_argument("--show-games", type=int, help="每轮抽样数，0 关闭")
+        run.add_argument("--board-size", type=int, help="仅独立采棋，可选已声明的池尺寸，省略时使用默认尺寸")
+        run.add_argument("--show-games", type=int, help="每批抽样数，0 关闭")
         run.add_argument("--duration", type=duration_seconds, help="例如 8.5h、30m、90s，数量和时间先到者结束")
         if op == "new":
             run.add_argument("--config", type=Path, help="TOML 配置文件，默认使用首训模板")

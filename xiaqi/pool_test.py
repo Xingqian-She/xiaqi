@@ -111,7 +111,9 @@ min_train_windows = 4
         self.run_cli("resume", "go", "--mode", "mixed", "--steps", "1")
         self.assertEqual(self.snapshot.model_step, 1)
         sends = [m for m in self.last_run() if m["kind"] == "send" and m["command"] in {"selfplay", "train"}]
-        self.assertEqual([(m["command"], m["board_size"]) for m in sends], [("selfplay", 9), ("train", 9)])
+        collect, train = sends
+        self.assertEqual((collect["command"], collect["board_size"]), ("selfplay", 9))
+        self.assertEqual((train["command"], train["batches"][0]["board_size"]), ("train", 9))
 
     def test_unconfigured_size_in_a_mixed_page_prevents_updates(self):
         _, invalid, _ = self.seed(resignation(9, 4), resignation(11, 2), resignation(13, 3))

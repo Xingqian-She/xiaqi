@@ -1,4 +1,4 @@
-"""轮次快照的生产、发布和只读访问。仅实验写锁持有者发布。"""
+"""批次快照的生产、发布和只读访问。仅实验写锁持有者发布。"""
 
 import asyncio
 import json
@@ -19,12 +19,12 @@ KEEP_ROUNDS = 5
 ROUND_ID = re.compile(r"[0-9a-f]{32}-[1-9][0-9]*")
 
 
-def display_count(requested: int | None, games_per_round: int) -> int:
-    """返回完整轮抽样数，默认至多 8 盘，0 关闭。显式值非法时在开库前抛 ValueError。"""
+def display_count(requested: int | None, games_per_task: int) -> int:
+    """返回整批抽样数，默认至多 8 盘，0 关闭。显式值非法时在开库前抛 ValueError。"""
     if requested is None:
-        return min(8, games_per_round - 1)
-    if type(requested) is not int or not 0 <= requested < games_per_round:
-        raise ValueError("--show-games 须为 0 或严格小于 games_per_round 的正整数")
+        return min(8, games_per_task - 1)
+    if type(requested) is not int or not 0 <= requested < games_per_task:
+        raise ValueError("--show-games 须为 0 或严格小于 games_per_task 的正整数")
     return requested
 
 
@@ -53,14 +53,14 @@ def _game(row: Message, review: Message, frames: Message) -> Message:
 
 @dataclass(frozen=True)
 class RoundSnapshot:
-    """一轮已核实的完局。生产者独占 reviews，发布后页面只读取 JSON，不借用引擎或数据库。"""
+    """一批已核实的完局。生产者独占 reviews，发布后页面只读取 JSON，不借用引擎或数据库。"""
 
     meta: Message
     reviews: list[tuple[Message, Message]]
     selected: list[int]
 
     def build(self) -> tuple[Message, list[Message]]:
-        """校验抽样序号、复盘并核对棋盘尺寸和实走，返回索引项与详细对局。失败时不改变已发布轮次。"""
+        """校验抽样序号、复盘并核对棋盘尺寸和实走，返回索引项与详细对局。失败时不改变已发布批次。"""
         pairs = sorted(self.reviews, key=lambda pair: pair[1]["index"])
         if [review["index"] for _, review in pairs] != self.selected:
             raise ValueError("收到的诊断与抽样名单不一致")
@@ -97,7 +97,7 @@ class Archive:
             return []
 
     def game(self, round_id: str, game_id: int) -> Message:
-        """只读取当前索引中的一盘。轮次过期、标识非法或盘不存在均抛 KeyError。"""
+        """只读取当前索引中的一盘。批次过期、标识非法或盘不存在均抛 KeyError。"""
         if not ROUND_ID.fullmatch(round_id) or not any(r["round_id"] == round_id for r in self.rounds()):
             raise KeyError(round_id)
         try:
@@ -123,10 +123,10 @@ class Archive:
         return rows[::-1]
 
     def publish(self, snapshot: RoundSnapshot) -> None:
-        """原子替换整轮详情与索引，成功后回收最近五轮以外的详情。空抽样只写汇总。"""
+        """原子替换整批详情与索引，成功后回收最近五批以外的详情。空抽样只写汇总。"""
         key = snapshot.meta["round_id"]
         if not ROUND_ID.fullmatch(key):
-            raise ValueError("轮次标识无效")
+            raise ValueError("批次标识无效")
         with self.history.open("ab+") as f:
             if f.tell():
                 f.seek(-1, os.SEEK_END)
@@ -148,31 +148,30 @@ class Archive:
 
 
 class RoundPublisher:
-    """实验内单写入者。只在提交核对成功后入队，至多一轮在后台复盘，不占用训练引擎。"""
+    """实验内单写入者。只在提交核对成功后入队，至多一批在后台复盘，不占用训练引擎。"""
 
-    def __init__(self, root: Path, run_id: str, search: Message) -> None:
+    def __init__(self, root: Path, run_id: str) -> None:
         self.archive = Archive(root)
         self.run_id = run_id
-        self.search = search
         self.pending: asyncio.Task | None = None
         self.status = "未启用"
 
     async def submit(self, number: int, step: int, result: Message, selected: list[int],
                      reviews: list[tuple[Message, Message]], checkpoint: Path | None, *,
-                     target: int, mixed: bool) -> None:
-        """转移本轮诊断的所有权。等待上一轮发布，随后让本轮与下一项训练或采棋并行。"""
+                     target: int, mixed: bool, budget_mode: str) -> None:
+        """传入本次尺寸的实际搜索模式，转移本批诊断的所有权。等待上一批发布，随后让本批与下一项训练或采棋并行。"""
         await self.drain()
         meta = {"version": 2, "model_version":result["model_version"], "round_id": f"{self.run_id}-{number}", "run_id": self.run_id,
                 "round": number, "model_step": step, "checkpoint": str(checkpoint) if checkpoint else None,
                 "time": datetime.now(timezone.utc).isoformat(), "collected": result["completed_games"],
-                "resignation": deepcopy(result.get("resignation")), "budget_mode": self.search.get("budget_mode", "fixed"),
+                "resignation": deepcopy(result.get("resignation")), "budget_mode": budget_mode, "board_size": result["board_size"],
                 "slow_budget": result["slow_budget"]}
         snapshot = RoundSnapshot(meta, reviews, selected)
         if mixed or result["completed_games"] == target:
             self.pending = asyncio.create_task(asyncio.to_thread(self._publish_part,snapshot,target))
 
     def _publish_part(self, snapshot: RoundSnapshot, target: int) -> None:
-        # 仅展示需要此文件。缺失时跳过不完整轮次，绝不拿它推进训练。
+        # 仅展示需要此文件。缺失时跳过不完整批次，绝不拿它推进训练。
         self.archive.folder.mkdir(exist_ok=True)
         meta = snapshot.meta
         version = meta["model_version"]

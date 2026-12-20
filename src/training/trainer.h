@@ -31,7 +31,7 @@ public:
     const std::mt19937_64& sampler() const { require_training(); return sampler_; }
 
     /// 整批无放回采一次，显式开启八对称。仅训练成功后提交采样状态和本步所属进度。
-    /// 池门槛、参数错误沿用 sample_batch 契约。无效分块在抽样前抛 invalid_argument。
+    /// 池门槛、参数错误沿用 sample_batch 契约。无效分块或超出更新后步数范围的进度在抽样前抛 invalid_argument。
     TrainMetrics sample_and_train(const ReplayBuffer& pool, StepOptions options = {}, TrainingProgress progress = {});
     /// 同步借用多池和非空计划。按 training_deficits 校验，缺数据抛 logic_error，非法计划抛 invalid_argument。
     /// 各池按序无放回抽样并逐行八对称，整步成功才一起提交采样器、progress 和新版本。失败规则同 train_step。

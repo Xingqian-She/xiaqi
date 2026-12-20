@@ -17,7 +17,7 @@ STATE = re.compile(r"checkpoints/state-([0-9]{6,})-[0-9a-f]{32}\.pt")
 
 @dataclass(frozen=True)
 class Snapshot:
-    """由 C++ 已验证的完整文件身份。路径相对实验根，game_id 是最后训练所见的棋谱水位。"""
+    """由 C++ 已验证的完整文件身份。路径相对实验根，game_id 是最后训练所见的棋谱水位，plan_steps 只计计划内更新。"""
 
     path: str
     model_step: int
@@ -26,8 +26,7 @@ class Snapshot:
     experiment_id: str
     config_hash: str
     game_id: int
-    round_id: int
-    remaining: int
+    plan_steps: int
 
     @classmethod
     def check(cls, root: Path, config: RunConfig, data: Message) -> "Snapshot":
@@ -45,10 +44,9 @@ class Snapshot:
         if (
             any(
                 type(i) is not int or i < 0
-                for i in (info.model_step, info.game_id, info.round_id, info.remaining)
+                for i in (info.model_step, info.game_id, info.plan_steps)
             )
-            or info.remaining >= config.train_steps_per_round
-            or bool(info.round_id) != bool(info.remaining)
+            or info.plan_steps > info.model_step
         ):
             raise ValueError("恢复点进度异常")
         return info
@@ -147,7 +145,7 @@ class Saves:
                 ):
                     raise RuntimeError(f"保存回执与最后已确认的更新不符，拒绝发布：{candidate}")
                 if progress and any(candidate.get(k) != v for k, v in progress.items()):
-                    raise RuntimeError(f"保存回执的棋谱水位或剩余更新与已完成步不符，拒绝发布：{candidate}")
+                    raise RuntimeError(f"保存回执的棋谱水位或计划步数与已完成步不符，拒绝发布：{candidate}")
                 if "path" not in candidate and not (
                     quit
                     and self.current

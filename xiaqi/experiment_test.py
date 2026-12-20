@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from dataclasses import asdict
 from pathlib import Path
 from unittest.mock import patch
 
@@ -24,10 +25,13 @@ class ExperimentTest(unittest.TestCase):
                     path = f"checkpoints/state-{step:06}-{'0' * 32}.pt"
                     (root / path).touch()
                     return Snapshot(
-                        path, step, "a" * 32, "b" * 32, **cfg.identity, game_id=0, round_id=0, remaining=0
+                        path, step, "a" * 32, "b" * 32, **cfg.identity, game_id=0, plan_steps=0
                     )
 
                 first, second = candidate(0), candidate(10)
+                for invalid in (-1, 11, False):
+                    with self.assertRaisesRegex(ValueError, "进度"):
+                        Snapshot.check(root, cfg, {**asdict(second), "plan_steps": invalid})
                 with self.assertRaisesRegex(RuntimeError, "recover"):
                     latest(root, cfg)
                 publish(root, cfg, first, None)
@@ -55,7 +59,7 @@ class ExperimentTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             small = (Path(__file__).with_name("configs") / "small.toml").read_text()
-            implicit = read_config(root, new=True, source=small.replace("board_size = 9", "").encode())
+            implicit = read_config(root, new=True, source=small.replace("board_size = 9", "", 1).encode())
             self.assertEqual(implicit.board_size, 9)
             config = root / "config.toml"
             config.write_text(small)
@@ -74,6 +78,9 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(read_config(root, new=True), new)
             with self.assertRaisesRegex(ValueError, "原配置"):
                 read_config(root, new=True, source=small)
+            (root / "config.toml").write_bytes(small.read_bytes().replace(b"min_games = 2", b"min_games = 3"))
+            with self.assertRaisesRegex(ValueError, "原实验不符"):
+                read_config(root, new=False)
 
     def test_selfplay_fields_do_not_leak_between_sizes_and_all_overrides_bind_identity(self):
         small = Path("xiaqi/configs/small.toml").read_bytes()
@@ -93,6 +100,7 @@ use_kv_cache = false
             root = Path(directory)
             cfg = read_config(root, new=True, source=source)
             self.assertEqual(cfg.parallel_games, 3)
+            self.assertEqual(cfg.parallel_games_for(19), 2)
             self.assertEqual(cfg.selfplay["komi"], 0.5)
             self.assertNotIn("by_size", cfg.selfplay)
             self.assertNotIn("segment_length", cfg.selfplay)

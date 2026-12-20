@@ -1,6 +1,6 @@
 CREATE TABLE experiment (
     singleton boolean PRIMARY KEY CHECK (singleton),
-    format integer NOT NULL CHECK (format = 3),
+    format integer NOT NULL CHECK (format = 4),
     experiment_id text NOT NULL,
     config_hash text NOT NULL
 );
@@ -11,10 +11,15 @@ CREATE TABLE rounds (
     model_step bigint NOT NULL,
     target integer NOT NULL CHECK (target > 0),
     selected integer[] NOT NULL,
-    mixed boolean NOT NULL,
-    skipped boolean NOT NULL DEFAULT false
+    board_size smallint NOT NULL,
+    cycle bigint CHECK (cycle > 0),
+    stage integer CHECK (stage > 0),
+    train_step bigint CHECK (train_step >= 0),
+    batch bigint NOT NULL CHECK (batch > 0),
+    CHECK (num_nonnulls(cycle, stage, train_step) IN (0,3)),
+    UNIQUE (model_version, cycle, stage, train_step, batch),
+    UNIQUE (round_id, board_size, model_step)
 );
-CREATE INDEX rounds_version ON rounds(model_version, round_id DESC) WHERE mixed AND NOT skipped;
 
 CREATE TABLE collections (
     collection_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -38,5 +43,6 @@ CREATE TABLE games (
     opening integer CHECK (opening >= 0),
     CHECK (num_nonnulls(round_id,collection_id,opening) IN (0,3)),
     FOREIGN KEY (round_id,collection_id) REFERENCES collections(round_id,collection_id),
+    FOREIGN KEY (round_id,board_size,model_step) REFERENCES rounds(round_id,board_size,model_step),
     UNIQUE (round_id,opening)
 );

@@ -11,6 +11,7 @@ from .database.store_test import TWO_PASSES
 from .evaluate import evaluate
 from .experiment import locked_experiment
 from .match import match
+from .plan import StageKey
 from .replay import replay
 from .run_test import ExperimentCase
 from .viewer.archive import Archive
@@ -48,7 +49,7 @@ class BoardSizeTest(ExperimentCase):
                 self.assertEqual(start["snapshot_id"], saved.snapshot_id)
             self.assertEqual((start["model_step"], start["model_version"]), (step - 1, versions[-1]))
             sends = [r for r in records if r["kind"] == "send"]
-            self.assertEqual([r["board_size"] for r in sends if r["command"] == "train"], [n])
+            self.assertEqual([r["batches"][0]["board_size"] for r in sends if r["command"] == "train"], [n])
             requests = [r for r in sends if r["command"] == "selfplay"]
             rounds = [r for r in records if r["kind"] == "collection"]
             commits = [r for r in records if r["kind"] == "committed"]
@@ -66,7 +67,7 @@ class BoardSizeTest(ExperimentCase):
                                      (n, step - 1, versions[-1]))
             saved = self.snapshot
             metric, = [r for r in records if r.get("event") == "train_metrics"]
-            self.assertEqual((saved.model_step, saved.remaining), (step, step % 2))
+            self.assertEqual((saved.model_step, saved.plan_steps), (step, step))
             self.assertEqual((metric["model_step"], metric["model_version"]), (step, saved.model_version))
             self.assertNotIn(saved.model_version, versions)
             versions.append(saved.model_version)
@@ -77,7 +78,7 @@ class BoardSizeTest(ExperimentCase):
         self.run_cli("doctor", name, "--verify")
         with locked_experiment(name, runs=self.runs) as exp, open_database(exp) as store:
             for step in (0, 2):
-                turn = store.find_round(versions[step])
+                turn = store.find_round(versions[step], StageKey(1 + step // 2, 1))
                 self.assertIsNotNone(turn)
                 self.assertEqual((turn.step, turn.target, turn.missing), (step, 2, []))
             rows = [row for page in store.pages(2) for row in page]

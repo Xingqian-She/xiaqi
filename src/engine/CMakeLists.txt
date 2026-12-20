@@ -16,7 +16,7 @@ if(BUILD_TESTING)
 
     add_executable(engine_test_driver test_driver.cpp)
     target_link_libraries(engine_test_driver PRIVATE engine_runtime)
-    foreach(suite IN ITEMS launch_test xiaqi.schedule_test src.engine.protocol_test src.engine.joint_train_test
+    foreach(suite IN ITEMS launch_test xiaqi.schedule_test xiaqi.plan_test src.engine.protocol_test src.engine.joint_train_test
                            src.engine.multi_selfplay_test xiaqi.experiment_test
                            xiaqi.database.store_test xiaqi.pool_test xiaqi.run_test xiaqi.resignation_test)
         add_test(NAME engine.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest ${suite})
@@ -26,13 +26,14 @@ if(BUILD_TESTING)
     endforeach()
     add_test(NAME collection.collection COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.collection_test)
     add_test(NAME collection.board_size COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.board_size_test)
+    add_test(NAME collection.plan COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.plan_run_test)
     foreach(suite IN ITEMS replay_test viewer.viewer_test metrics.writer_test)
         add_test(NAME observation.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest xiaqi.${suite})
         set_tests_properties(observation.${suite} PROPERTIES LABELS observation WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
             ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_REPLAY=$<TARGET_FILE:xiaqi_replay>"
             TIMEOUT 180)
     endforeach()
-    set_tests_properties(collection.collection collection.board_size PROPERTIES LABELS collection WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+    set_tests_properties(collection.collection collection.board_size collection.plan PROPERTIES LABELS collection WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
         ENVIRONMENT "OMP_NUM_THREADS=1;XIAQI_ENGINE=$<TARGET_FILE:xiaqi_engine>;XIAQI_TEST_DRIVER=$<TARGET_FILE:engine_test_driver>;XIAQI_REPLAY=$<TARGET_FILE:xiaqi_replay>"
         TIMEOUT 240)
 endif()

@@ -13,6 +13,8 @@ from typing import Any
 
 import tomllib
 
+from .plan import Plan, parse_plan
+
 DEFAULT_CONFIG = Path(__file__).with_name("configs") / "first_train.toml"
 
 
@@ -89,24 +91,34 @@ class RunConfig:
     archive_interval_steps: int
     page_size: int
     mode: str
-    games_per_round: int
-    train_steps_per_round: int
+    games_per_task: int
+    plan: Plan
     resign_policy: str = "fixed"
 
     @property
     def board_size(self) -> int:
-        """命令行采棋与默认单池训练使用的边长。引擎请求可独立选池。"""
+        """独立采棋未指定 --board-size 时以及引擎默认请求使用的边长。"""
         return self.engine_settings["selfplay"]["board_size"]
 
     @property
     def selfplay(self) -> dict[str, Any]:
         """默认尺寸执行采棋、评估和基准测试所用的显式字段副本，含该尺寸的覆盖项。"""
-        return selfplay_fields(self.engine_settings["selfplay"])
+        return self.selfplay_for(self.board_size)
+
+    def selfplay_for(self, board_size: int) -> dict[str, Any]:
+        """返回已声明尺寸的显式自对弈参数副本。省略项沿用引擎默认值，未知尺寸抛 ValueError。"""
+        if type(board_size) is not int or board_size not in self.pools:
+            raise ValueError(f"board_size 必须是已声明的经验池尺寸，收到 {board_size!r}")
+        return selfplay_fields(self.engine_settings["selfplay"], board_size)
 
     @property
     def parallel_games(self) -> int:
         """默认尺寸的并行盘数，省略时沿用 SelfPlayOptions 的 32 盘。"""
-        return self.selfplay.get("parallel_games", 32)
+        return self.parallel_games_for(self.board_size)
+
+    def parallel_games_for(self, board_size: int) -> int:
+        """所选尺寸的并发盘数。未知尺寸抛 ValueError，省略时沿用 SelfPlayOptions 的默认值。"""
+        return self.selfplay_for(board_size).get("parallel_games", 32)
 
     @property
     def pools(self) -> dict[int, dict[str, int]]:
@@ -117,7 +129,7 @@ class RunConfig:
 
     @property
     def required_windows(self) -> int:
-        """当前训练池同时满足就绪与整批无放回抽样的最小起点数。"""
+        """单尺寸基准请求的默认池最少起点数。计划运行直接使用引擎的逐池缺口。"""
         return max(self.pools[self.board_size]["min_train_windows"], self.engine_settings["training"]["batch_size"])
 
     @property
@@ -152,12 +164,13 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 
 def parse_config(data: bytes, experiment_id: str) -> RunConfig:
-    """解析 TOML 调度字段，默认边长（缺省 9）、全部尺寸的采棋覆盖项及池配置计入实验身份。
+    """解析 TOML 显式计划，计划、任务盘数、尺寸覆盖项及池配置计入实验身份。
 
     [pool] 与 [[pools]] 须二选一，结构错误抛 ValueError。池尺寸、容量等由 C++ read_settings 统一校验。
     """
     document = tomllib.loads(data.decode("utf-8"))
-    run = document.pop("run")
+    run = document.pop("run", None)
+    stages = document.pop("plan", None)
     document.pop("benchmark", None)  # 计时报告不属于引擎参数。
     core = {"engine", "training", "model", "optimizer", "selfplay"}
     if set(document) not in (core | {"pool"}, core | {"pools"}) or not all(
@@ -166,7 +179,7 @@ def parse_config(data: bytes, experiment_id: str) -> RunConfig:
         raise ValueError("需要 engine/model/optimizer/training/selfplay 及 [pool] 或 [[pools]] 之一")
     if {"experiment_id", "config_hash"} & document["engine"].keys():
         raise ValueError("实验身份由程序管理")
-    positive = ("steps", "checkpoint_interval_seconds", "page_size", "games_per_round", "train_steps_per_round")
+    positive = ("steps", "checkpoint_interval_seconds", "page_size", "games_per_task")
     if isinstance(run, dict):
         run.setdefault("resign_policy", "fixed")
     if not isinstance(run, dict) or set(run) != {*positive, "mode", "archive_interval_steps", "resign_policy"}:
@@ -174,18 +187,31 @@ def parse_config(data: bytes, experiment_id: str) -> RunConfig:
     if run["resign_policy"] not in ("fixed", "auto_v1"):
         raise ValueError("resign_policy 须为 fixed 或 auto_v1")
     document["selfplay"].setdefault("board_size", 9)
-    if run["resign_policy"] == "auto_v1" and selfplay_fields(document["selfplay"]).get("resign_turns", 3) != 3:
-        raise ValueError("auto_v1 需要 resign_turns=3")
     if any(type(run[k]) is not int or run[k] <= 0 for k in positive):
         raise ValueError(f"{positive} 须为正整数")
     if type(run["archive_interval_steps"]) is not int or run["archive_interval_steps"] < 0:
         raise ValueError("archive_interval_steps 须为非负整数，0 关闭周期归档")
     if run["mode"] not in ("train", "mixed", "collect"):
         raise ValueError("无效的运行模式")
-    stable = [3, document, run["games_per_round"], run["train_steps_per_round"]]
+    if run["games_per_task"] > 2**31 - 1:
+        raise ValueError("games_per_task 超过引擎整数上限")
+    if type(document["selfplay"]["board_size"]) is not int:
+        raise ValueError("selfplay.board_size 须为整数")
+    sizes = {document["selfplay"]["board_size"]}
+    if "pools" in document:
+        pools = document["pools"]
+        if not pools or any(not isinstance(p, dict) or type(p.get("board_size")) is not int for p in pools):
+            raise ValueError("[[pools]] 中的每个池都需要整数 board_size")
+        sizes = {p["board_size"] for p in pools}
+    plan = parse_plan(stages, sizes)
+    if run["resign_policy"] == "auto_v1":
+        for size in sizes:
+            if selfplay_fields(document["selfplay"], size).get("resign_turns", 3) != 3:
+                raise ValueError(f"auto_v1 需要 board_size={size} 的 resign_turns=3")
+    stable = [4, document, run["games_per_task"], stages]
     digest = hashlib.sha256(json.dumps(stable, sort_keys=True, allow_nan=False).encode()).hexdigest()
     document["engine"].update(experiment_id=experiment_id, config_hash=digest)
-    return RunConfig(document, **run)
+    return RunConfig(document, plan=plan, **run)
 
 
 def read_config(root: Path, *, new: bool, source: Path | bytes | None = None) -> RunConfig:
@@ -205,7 +231,7 @@ def read_config(root: Path, *, new: bool, source: Path | bytes | None = None) ->
             raise ValueError("实验 ID 不合法")
         config = parse_config(data, identity["experiment_id"])
         if not install and identity != config.identity:
-            raise ValueError("训练、搜索或轮次配置与原实验不符")
+            raise ValueError("训练、搜索或计划配置与原实验不符")
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
         raise ValueError(f"实验配置或身份无效：{exc}") from exc
     if install:

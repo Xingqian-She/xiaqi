@@ -9,6 +9,8 @@ class Session {
 public:
     Session(std::filesystem::path root, const Settings& settings);
     int64_t step() const { return trainer_.model_step(); }
+    /// 最近一次完整更新的进度。未指定 progress 的引擎训练请求保留原计划位置。
+    TrainingProgress progress() const { return trainer_.origin().progress; }
     /// 默认训练池状态，与当前采棋任务无关。首次导入前和卸载后返回空池状态。
     ReplayBufferStatus pool_status() const;
     /// 解码 train 请求。省略 batches 时使用默认尺寸和配置，显式列表与顶层 board_size 互斥。

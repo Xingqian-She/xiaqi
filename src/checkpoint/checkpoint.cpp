@@ -25,8 +25,8 @@ namespace {
 using Tuple = c10::ivalue::Tuple;
 using Bytes = std::vector<char>;
 constexpr size_t header_size = 1024;
-constexpr const char* format = "XIAQI-5/row-major-cls-pi-root-0/mt19937_64";
-constexpr const char* weights_format = "XIAQI-5/row-major-cls-pi-root-0/weights";
+constexpr const char* format = "XIAQI-6/row-major-cls-pi-root-0/mt19937_64";
+constexpr const char* weights_format = "XIAQI-6/row-major-cls-pi-root-0/weights";
 
 struct Header {
     CheckpointInfo info;
@@ -64,7 +64,7 @@ std::string encode_header(const Header& h) {
     const auto& origin = h.info.origin;
     const auto& p = origin.progress;
     out << ' ' << origin.experiment << ' ' << origin.config << ' ' << origin.version
-        << ' ' << p.game_id << ' ' << p.round_id << ' ' << p.remaining;
+        << ' ' << p.game_id << ' ' << p.plan_steps;
     auto bytes = out.str();
     constexpr auto fields_size = header_size - 8;
     if (bytes.size() >= fields_size) throw std::runtime_error("checkpoint header too large");
@@ -97,9 +97,9 @@ public:
                      >> c.ffn_width >> c.encoder_layers >> c.decoder_layers >> c.board_rope_base
                      >> c.depth_rope_base >> c.layer_scale >> header.weights_size >> header.weights_crc
                      >> header.optimizer_size >> header.optimizer_crc
-                     >> origin.experiment >> origin.config >> origin.version >> p.game_id >> p.round_id >> p.remaining)
-            || fields >> extra || origin.version.size() != 32 || p.game_id < 0 || p.round_id < 0 || p.remaining < 0 ||
-            (p.remaining > 0) != (p.round_id > 0) || (version == weights_format) != (header.optimizer_size == 0) ||
+                     >> origin.experiment >> origin.config >> origin.version >> p.game_id >> p.plan_steps)
+            || fields >> extra || origin.version.size() != 32 || p.game_id < 0 || p.plan_steps < 0 ||
+            p.plan_steps > header.info.model_step || (version == weights_format) != (header.optimizer_size == 0) ||
             (version != format && version != weights_format) || header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
             c != expected || header.weights_size > size - header_size ||
             header.optimizer_size != size - header_size - header.weights_size) {

@@ -195,7 +195,7 @@ Json Session::checkpoint_fields(const CheckpointInfo& info) const {
     const auto& p = info.origin.progress;
     return {{"model_step",info.model_step},{"path",path.generic_string()},{"snapshot_id",info.snapshot_id},
             {"model_version",info.origin.version},{"experiment_id",info.origin.experiment},{"config_hash",info.origin.config},
-            {"game_id",p.game_id},{"round_id",p.round_id},{"remaining",p.remaining},{"weights_only",info.weights_only}};
+            {"game_id",p.game_id},{"plan_steps",p.plan_steps},{"weights_only",info.weights_only}};
 }
 
 Json Session::last_checkpoint() const {

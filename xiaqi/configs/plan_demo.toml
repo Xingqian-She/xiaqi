@@ -1,0 +1,72 @@
+# small.toml 的短局示例。9 路两批收 4 盘，19 路一批收 2 盘，两池共同更新 2 步。
+[engine]
+device = "cpu"
+seed = 42
+
+[model]
+width = 32
+heads = 4
+ffn_width = 64
+encoder_layers = 2
+decoder_layers = 2
+board_rope_base = 100.0
+depth_rope_base = 256.0
+
+[optimizer]
+lr = 0.0002
+
+[training]
+batch_size = 4
+mini_batch_size = 2
+unroll = 2
+
+[selfplay]
+board_size = 9
+max_depth = 3
+parallel_games = 1
+fixed_budget = 4
+max_moves = 2
+resign_enabled = false
+use_kv_cache = true
+
+[selfplay.by_size."19"]
+budget_mode = "mixed"
+fast_budget = 2
+slow_budget = 8
+slow_probability = 1.0
+
+[[pools]]
+board_size = 9
+target_windows = 8
+min_train_windows = 4
+
+[[pools]]
+board_size = 19
+target_windows = 8
+min_train_windows = 4
+
+[run]
+mode = "mixed"
+games_per_task = 2
+steps = 2
+checkpoint_interval_seconds = 7200
+archive_interval_steps = 0
+page_size = 2
+
+[[plan]]
+kind = "collect"
+board_size = 9
+min_games = 3
+
+[[plan]]
+kind = "collect"
+board_size = 19
+min_games = 2
+
+[[plan]]
+kind = "train"
+steps = 2
+batches = [
+  { board_size = 9, batch_size = 4, mini_batch_size = 2 },
+  { board_size = 19, batch_size = 4, mini_batch_size = 1, unroll = 0 },
+]

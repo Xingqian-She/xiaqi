@@ -16,6 +16,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from ..experiment import LockedExperiment
+from ..plan import StageKey
 from ..resignation import WINDOW, Decision, decide, merge_trials
 
 
@@ -34,7 +35,7 @@ class Game(TypedDict):
 
 
 class DeliveredGame(Game):
-    """调度器交付的完整棋谱。开局序号属于整轮，collection_id 只标记本次请求。"""
+    """调度器交付的完整棋谱。开局序号属于整批，collection_id 只标记本次请求。"""
 
     round_id: int
     collection_id: int
@@ -60,7 +61,10 @@ INSERT_GAME = (
 
 @dataclass(frozen=True)
 class Round:
-    """逻辑轮次的数据库快照。missing 为尚未提交的整轮开局序号，升序且可不连续。"""
+    """一批采棋的数据库快照。key 为空表示独立采棋，否则 batch 是该位置同版的批号（从 1 开始）。
+
+    missing 是本批尚未提交的开局序号，升序且可不连续。moves 是已提交棋谱的实走手数总和。
+    """
 
     id: int
     version: str
@@ -68,6 +72,10 @@ class Round:
     target: int
     selected: list[int]
     missing: list[int]
+    board_size: int
+    key: StageKey | None
+    batch: int
+    moves: int = 0
 
 
 class GameStore:
@@ -81,11 +89,10 @@ class GameStore:
         self._has_policy = connection.execute("SELECT to_regclass('resign_rounds') IS NOT NULL AS ok").fetchone()["ok"]
 
     def resignation(self, turn: Round, *, auto: bool) -> Decision | None:
-        """开局前持久化决策。补采只读已提交名单，旧的未完成轮次按原固定规则走完。"""
+        """开局前按同尺寸、同批量的完整报告决策。实验固定各尺寸搜索参数，补采复用原名单。"""
         if not self._has_policy:
             if not auto:
                 return None
-            # v3 库按需增加独立表，不改旧棋谱、快照或实验身份。
             self._connection.execute(
                 "CREATE TABLE resign_rounds (round_id bigint PRIMARY KEY REFERENCES rounds, "
                 "decision jsonb NOT NULL, reported integer NOT NULL DEFAULT 0, report jsonb)"
@@ -101,8 +108,8 @@ class GameStore:
         history = self._connection.execute(
             "SELECT report FROM resign_rounds JOIN rounds USING (round_id) "
             "WHERE reported=target AND target=%s AND report IS NOT NULL AND round_id<%s "
-            "AND model_step<=%s ORDER BY round_id DESC LIMIT %s",
-            (turn.target, turn.id, turn.step, WINDOW + 1),
+            "AND board_size=%s AND model_step<=%s ORDER BY round_id DESC LIMIT %s",
+            (turn.target, turn.id, turn.board_size, turn.step, WINDOW + 1),
         )
         decision = decide([row["report"] for row in history], turn.target, random.SystemRandom())
         self._connection.execute("INSERT INTO resign_rounds(round_id,decision) VALUES(%s,%s)",
@@ -110,7 +117,7 @@ class GameStore:
         return decision
 
     def record_trials(self, turn: Round, decision: Decision, report: dict, games: list[DeliveredGame]) -> None:
-        """提交核对成功后串行合并一次请求。旧片段缺失时整轮不再参与校准，不能重复累计。"""
+        """提交核对成功后串行合并一次请求。旧片段缺失时整批不再参与校准，不能重复累计。"""
         previous = self._connection.execute(
             "SELECT reported,report FROM resign_rounds WHERE round_id=%s", (turn.id,)
         ).fetchone()
@@ -127,18 +134,20 @@ class GameStore:
             (len(games), Jsonb(merged), turn.id),
         )
 
-    def find_round(self, version: str) -> Round | None:
-        """查询当前权重最后一个未跳过的混合轮。旧权重采集记录不抵扣本轮。"""
+    def find_round(self, version: str, key: StageKey) -> Round | None:
+        """在本实验固定计划内，查指定权重、循环、阶段和阶段内训练步的最后一批。
+
+        没有分配过返回 None。未完成的批次只补缺少的开局，越界序号报错。独立采棋不参与。
+        """
         row = self._connection.execute(
-            "SELECT * FROM rounds WHERE model_version=%s AND mixed AND NOT skipped ORDER BY round_id DESC LIMIT 1",
-            (version,),
+            "SELECT * FROM rounds WHERE model_version=%s AND cycle=%s AND stage=%s AND train_step=%s "
+            "ORDER BY batch DESC LIMIT 1", (version, key.cycle, key.stage, key.train_step),
         ).fetchone()
         if not row:
             return None
-        done = {
-            r["opening"]
-            for r in self._connection.execute("SELECT opening FROM games WHERE round_id=%s", (row["round_id"],))
-        }
+        done = {r["opening"]: r["move_count"] for r in self._connection.execute(
+            "SELECT opening,move_count FROM games WHERE round_id=%s", (row["round_id"],)
+        )}
         if any(not 0 <= i < row["target"] for i in done):
             raise ValueError("数据库含越界的开局序号")
         return Round(
@@ -148,15 +157,27 @@ class GameStore:
             row["target"],
             row["selected"],
             [i for i in range(row["target"]) if i not in done],
+            row["board_size"], key, row["batch"], sum(done.values()),
         )
 
-    def new_round(self, version: str, step: int, target: int, selected: list[int], mixed: bool) -> Round:
-        """持久化整轮抽样名单，未提交的开局不会计入进度。"""
+    def new_round(self, version: str, step: int, target: int, selected: list[int],
+                  board_size: int, key: StageKey | None = None) -> Round:
+        """提交一批开局及抽样名单。独立采棋不传 key，计划采集和缺口补采须先完成同位置的前一批。
+
+        本实验独占写入。采集阶段每批使用固定目标和尺寸，补采可以依次补不同的池。冲突时抛 ValueError。
+        """
+        prior = self.find_round(version, key) if key else None
+        if prior and (prior.missing or prior.step != step or prior.target != target
+                      or (not key.train_step and prior.board_size != board_size)):
+            raise ValueError("前一批未完成或与采集任务不符")
+        batch = prior.batch + 1 if prior else 1
+        position = (key.cycle, key.stage, key.train_step) if key else (None, None, None)
         row = self._connection.execute(
-            "INSERT INTO rounds(model_version,model_step,target,selected,mixed) VALUES(%s,%s,%s,%s,%s) RETURNING round_id",
-            (version, step, target, selected, mixed),
+            "INSERT INTO rounds(model_version,model_step,target,selected,board_size,cycle,stage,train_step,batch) "
+            "VALUES(%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING round_id",
+            (version, step, target, selected, board_size, *position, batch),
         ).fetchone()
-        return Round(row["round_id"], version, step, target, selected, list(range(target)))
+        return Round(row["round_id"], version, step, target, selected, list(range(target)), board_size, key, batch)
 
     def reserve(self, round_id: int) -> int:
         """发出采棋命令之前提交独立序号，失败或中断后再申请新的序号。"""
@@ -164,26 +185,13 @@ class GameStore:
             "INSERT INTO collections(round_id) VALUES(%s) RETURNING collection_id", (round_id,)
         ).fetchone()["collection_id"]
 
-    def skip(self, round_id: int) -> None:
-        """本轮终了时起点不足，永久跳过本轮更新。"""
-        self._connection.execute("UPDATE rounds SET skipped=true WHERE round_id=%s", (round_id,))
-
-    def validate_progress(self, game_id: int, round_id: int, step: int) -> int:
-        """核对检查点训练所见棋谱及待更新轮次。返回来源步数高于恢复步的棋谱数。"""
+    def validate_progress(self, game_id: int, step: int) -> int:
+        """核对完整检查点训练所见的棋谱水位。缺行时报错，返回来源步数高于恢复步的棋谱数。"""
         if (
             game_id
             and not self._connection.execute("SELECT 1 FROM games WHERE game_id=%s", (game_id,)).fetchone()
         ):
             raise RuntimeError(f"数据库缺少训练水位棋谱 {game_id}")
-        if (
-            round_id
-            and not self._connection.execute(
-                "SELECT 1 FROM rounds r WHERE round_id=%s AND mixed AND NOT skipped AND model_step<%s "
-                "AND target=(SELECT count(*) FROM games g WHERE g.round_id=r.round_id)",
-                (round_id, step),
-            ).fetchone()
-        ):
-            raise RuntimeError(f"数据库缺少待更新的完整轮次 {round_id}")
         return self._connection.execute(
             "SELECT count(*) AS n FROM games WHERE model_step>%s", (step,)
         ).fetchone()["n"]
@@ -285,12 +293,12 @@ def open_database(experiment: LockedExperiment, *, create: bool = False) -> Iter
                         with conn.transaction():
                             conn.execute(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
                             conn.execute(
-                                "INSERT INTO experiment VALUES(true,3,%s,%s)",
+                                "INSERT INTO experiment VALUES(true,4,%s,%s)",
                                 (identity["experiment_id"], identity["config_hash"]),
                             )
                     if (
                         conn.execute(
-                            "SELECT experiment_id, config_hash FROM experiment WHERE format=3"
+                            "SELECT experiment_id, config_hash FROM experiment WHERE format=4"
                         ).fetchone()
                         != identity
                     ):
@@ -299,7 +307,8 @@ def open_database(experiment: LockedExperiment, *, create: bool = False) -> Iter
                     conn.execute(SELECT_GAMES + " LIMIT 0")
                     conn.execute("SELECT round_id, opening, collection_id FROM games LIMIT 0")
                     conn.execute(
-                        "SELECT model_version, model_step, target, selected, mixed, skipped FROM rounds LIMIT 0"
+                        "SELECT model_version,model_step,target,selected,board_size,cycle,stage,train_step,batch "
+                        "FROM rounds LIMIT 0"
                     )
                     conn.execute("SELECT round_id, collection_id FROM collections LIMIT 0")
                 except psycopg.Error as exc:

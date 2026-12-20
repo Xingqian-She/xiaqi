@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +12,7 @@ from .database import GameStore, Round
 from .engine_client import Message, result
 from .events import EventLog, warn
 from .metrics import TrainingWriter
+from .plan import NextUpdate
 from .schedule import Budget, RunSummary
 from .viewer.archive import RoundPublisher
 
@@ -32,7 +34,7 @@ class Tasks:
         self.engine = saves.engine
         self.version = saves.current.model_version
         self.progress: dict[str, int] | None = None
-        self._previous_rate: float | None = None
+        self._previous_rate: dict[int, float] = {}
 
     @property
     def dirty(self) -> bool:
@@ -94,15 +96,23 @@ class Tasks:
             warn(f"历史权重导出失败：{reply['error']}")
             self.log.write("archive_error", reply["error"])
 
-    async def train(self, progress: dict[str, int]) -> bool:
-        """一次完整更新，核对实际指标、权重身份与步数，更新成功后才递增目标计数。"""
+    async def train(self, update: NextUpdate, game_id: int, *, advance: bool) -> list[Message] | None:
+        """执行一个有序取样计划。成功返回空列表，缺池返回逐池缺口，开始前被中断返回 None。
+
+        game_id 为本步可见水位，advance 指定是否计入计划。只在收到完整、匹配的回执后推进计数。
+        """
+        batches = update.train.batches
+        progress = {"game_id": game_id, "plan_steps": self.summary.plan_steps + int(advance)}
         events = []
         reply = await self._business(
-            "train", events.append, board_size=self.saves.config.board_size, steps=1, progress=progress
+            "train", events.append, batches=batches, steps=1, progress=progress
         )
         if self._interrupted(reply) and reply["result"]["completed_steps"] == 0 and not events:
-            return False
+            return None
         state = result(reply)
+        if (state["completed_steps"] == 0 and state["model_step"] == self.summary.step
+                and not events and state.get("deficits")):
+            return state["deficits"]
         step = self.summary.step + 1
         if (
             state["completed_steps"] != 1
@@ -110,15 +120,25 @@ class Tasks:
             or len(events) != 1
             or events[0].get("event") != "train_metrics"
             or events[0]["model_step"] != step
+            or len(events[0]["batches"]) != len(batches)
+            or any(actual.get(k) != v for spec, actual in zip(batches, events[0]["batches"])
+                   for k, v in spec.items())
         ):
             raise RuntimeError(f"训练更新回执不一致：{reply}")
         version = events[0]["model_version"]
         if not version or version == self.version:
             raise RuntimeError("完整更新未产生新权重版本")
         self.summary.step = step
+        self.summary.plan_steps = progress["plan_steps"]
+        totals = self.summary.windows_by_size
+        for batch in events[0]["batches"]:
+            size = batch["board_size"]
+            totals[size] = totals.get(size, 0) + batch["batch_size"]
         self.version = version
         self.progress = dict(progress)
         self.budget.completed += 1
+        self.log.write("plan_update", {**asdict(update.key), **progress, "advance": advance,
+                                       "model_step": step, "model_version": version, "batches": batches})
         try:
             self.writer.record(events[0])
         except Exception as exc:
@@ -126,55 +146,59 @@ class Tasks:
         interval = self.saves.config.archive_interval_steps
         if interval and step % interval == 0:
             await self.export()
-        return True
+        return []
 
     def _interrupted(self, reply: Message) -> bool:
         return self.budget.stop.is_set() and reply.get("error", {}).get("code") == "interrupted"
 
     def _collection_health(self, turn: Round, stats: Message, delivery: GameDelivery) -> None:
-        """逐请求统计缓存和吞吐。仅比较满并发的完整轮次，避免把补采尾盘当成性能下降。"""
-        options = self.saves.config.selfplay
+        """逐请求统计缓存和吞吐。仅比较满并发的完整批次，避免把补采尾盘当成性能下降。"""
+        config = self.saves.config
+        options = config.selfplay_for(turn.board_size)
         cache = stats["encoder_cache"]
         if not delivery.committed:
             return
         hits = cache["hits"] / max(1, cache["requests"])
         rate = sum(g["move_count"] for g in delivery.committed) / max(delivery.seconds, 1e-6)
-        full = len(delivery.committed) == turn.target >= self.saves.config.parallel_games
+        full = len(delivery.committed) == turn.target >= config.parallel_games_for(turn.board_size)
         problems = []
         if options.get("encoder_cache_bytes", 1):
             if cache["limit_bytes"] == 0:
                 problems.append("Encoder 缓存可用额度为零")
             elif full and cache["requests"] >= 10000 and hits < .5:
                 problems.append("Encoder 命中率低于 50%")
-        if full and self._previous_rate and rate < .5 * self._previous_rate:
-            problems.append("每秒实走手数低于上个完整轮次的一半")
+        if full and rate < .5 * self._previous_rate.get(turn.board_size, 0):
+            problems.append("每秒实走手数低于上个完整批次的一半")
         if full:
-            self._previous_rate = rate
+            self._previous_rate[turn.board_size] = rate
         resigned = sum(g["end_reason"] == "resignation" for g in delivery.committed)
-        self.log.write("collection_health", dict(round_id=turn.id, model_step=turn.step,
+        self.log.write("collection_health", dict(round_id=turn.id, model_step=turn.step, board_size=turn.board_size,
                        encoder_bytes=cache["limit_bytes"], hit_rate=hits, moves_per_second=rate,
                        resigned=resigned, games=len(delivery.committed),
                        resign_rate=resigned / len(delivery.committed), warnings=problems))
         if problems or self.saves.config.resign_policy == "auto_v1":
-            warn(f"第 {turn.id} 轮 Step {turn.step}，Encoder 上限 {cache['limit_bytes']} B，命中 {hits:.1%}，"
+            warn(f"第 {turn.id} 批 {turn.board_size} 路 Step {turn.step}，Encoder 上限 {cache['limit_bytes']} B，命中 {hits:.1%}，"
                  f"{rate:.2f} 手/s，认输 {resigned}/{len(delivery.committed)} 盘。{'，'.join(problems)}")
 
     async def collect(self, store: GameStore, turn: Round) -> list[Message]:
-        """按开局序号补齐本轮。单工作者串行提交已交付完局，排空且核对后归还数据库。"""
+        """按开局序号补齐本批。单工作者串行提交已交付完局，排空且核对后归还数据库。"""
         config = self.saves.config
+        options = config.selfplay_for(turn.board_size)
         decision = store.resignation(turn, auto=config.resign_policy == "auto_v1")
         overrides = decision.request(turn.missing, turn.target) if decision else {}
         if decision:
-            self.log.write("resign_decision", {"round_id": turn.id, **decision.fields()})
+            self.log.write("resign_decision", {"round_id": turn.id, "board_size": turn.board_size, **decision.fields()})
         serial = store.reserve(turn.id)
         if self.budget.finished():
             return []
         selected = [i for i, slot in enumerate(turn.missing) if slot in turn.selected]
         self.log.write(
-            "collection_seed", {"collection_id": serial, "round_id": turn.id, "version": turn.version}
+            "collection_seed", {"collection_id": serial, "round_id": turn.id, "version": turn.version,
+                                "board_size": turn.board_size, "batch": turn.batch, "target": turn.target,
+                                "position": asdict(turn.key) if turn.key else None}
         )
         delivery = GameDelivery(
-            store, self.summary.step, self.log.write, turn, serial, board_size=config.board_size, version=self.version
+            store, self.summary.step, self.log.write, turn, serial, board_size=turn.board_size, version=self.version
         )
         # 请求本身限制事件数。读取协程不等待磁盘或数据库，提交失败也要排空在途消息。
         queue: asyncio.Queue[Message | None] = asyncio.Queue(len(turn.missing) + 1)
@@ -191,7 +215,7 @@ class Tasks:
                 "selfplay",
                 queue.put_nowait,
                 games=len(turn.missing),
-                board_size=config.board_size,
+                board_size=turn.board_size,
                 collection_id=serial,
                 partial_round=len(turn.missing) < turn.target,
                 review_games=selected,
@@ -202,6 +226,8 @@ class Tasks:
             await queue.put(None)
             await worker
             self.summary.committed += len(delivery.committed)
+            totals = self.summary.games_by_size
+            totals[turn.board_size] = totals.get(turn.board_size, 0) + len(delivery.committed)
             self.summary.finished_games += delivery.received
             self.summary.started_games += delivery.received  # 无最终回执时只能确认已完局的盘数。
         stats = reply.get("result", {})
@@ -230,6 +256,7 @@ class Tasks:
                 file,
                 target=turn.target,
                 mixed=self.budget.limits.mode == "mixed",
+                budget_mode=options.get("budget_mode", "fixed"),
             )
         except Exception as exc:
             warn(f"复盘交付失败：{exc}")

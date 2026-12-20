@@ -32,6 +32,8 @@ class LaunchTest(unittest.TestCase):
         self.assertIn("-T", line)
         self.assertNotIn(name, line[line.index("bash") + 2])
         self.assertNotIn("-T", command("resume", name, "--steps", "3", tty=True))
+        collect = ["resume", name, "--mode", "collect", "--board-size", "19", "--games", "3"]
+        self.assertEqual(command(*collect)[-len(collect):], collect)
         with tempfile.TemporaryDirectory() as folder:
             config = Path(folder) / "目录 one.toml"
             config.touch()

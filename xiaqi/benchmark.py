@@ -229,10 +229,10 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
             measurement = dict(games=n * count, updates=updates, collection_seconds=seconds,
                                training_seconds=train_seconds, windows_per_second=windows / seconds,
                                slow_moves_per_second=slow / seconds, policy_labels_per_second=policy_labels / seconds,
-                               round_collection_seconds=seconds * cfg.games_per_round / (n * count),
+                               board_size=cfg.board_size, seconds_per_game=seconds / (n * count),
                                budget_mode=search.get("budget_mode", "fixed"))
             if updates:
-                measurement["round_training_seconds"] = train_seconds * cfg.train_steps_per_round / updates
+                measurement["seconds_per_update"] = train_seconds / updates
             report("benchmark_summary", **measurement)
             original = (exp.root / "config.toml").read_text(encoding="utf8")
             (exp.root / "measured.toml").write_text(measured_config(original, measurement), encoding="utf8")

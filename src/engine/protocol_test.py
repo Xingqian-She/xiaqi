@@ -20,6 +20,7 @@ def settings(minimum=4):
     with Path("xiaqi/configs/small.toml").open("rb") as stream:
         value = tomllib.load(stream)
     value.pop("run")
+    value.pop("plan")
     value["pool"]["min_train_windows"] = minimum
     return value
 

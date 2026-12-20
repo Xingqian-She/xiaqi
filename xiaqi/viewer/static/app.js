@@ -14,7 +14,7 @@ function notice(text = "") {
 
 async function get(path) {
   const result = await fetch(path, {cache:"no-store"});
-  if (!result.ok) throw new Error(result.status === 404 ? "对局已过期，请选择其他轮次。" : "读取失败。");
+  if (!result.ok) throw new Error(result.status === 404 ? "对局已过期，请选择其他批次。" : "读取失败。");
   return result.json();
 }
 
@@ -87,7 +87,7 @@ async function refresh() {
       $("round").replaceChildren(...rounds.map((r,i) => {
         const duplicate = rounds.some(other => r !== other && r.round === other.round && r.model_step === other.model_step);
         const suffix = duplicate ? " · "+stamp(r.time).slice(-8) : i ? "" : " · 最新";
-        const option = new Option(`第 ${r.round} 轮 · Step ${r.model_step}${suffix}`,r.round_id);
+        const option = new Option(`第 ${r.round} 批 · ${r.board_size} 路 · Step ${r.model_step}${suffix}`,r.round_id);
         option.title = stamp(r.time);
         return option;
       }));
@@ -100,10 +100,10 @@ async function refresh() {
         const old = !!game || initial.has("round");
         const opened = await loadGame(selected ? target : rounds[0],selected?.game_id,
                                      selected ? Number(initial.get("step")) || 0 : 1);
-        if (opened && old && !selected) notice("原对局已过期，已打开最新轮次。");
+        if (opened && old && !selected) notice("原对局已过期，已打开最新批次。");
       } else {
         round = game = undefined;
-        $("empty").textContent = "暂无可复盘对局。等待采棋完成并发布首轮数据。";
+        $("empty").textContent = "暂无可复盘对局。等待采棋完成并发布首批数据。";
         showPage();
       }
     }

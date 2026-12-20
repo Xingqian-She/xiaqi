@@ -23,7 +23,7 @@ TEST_CASE("sampling and symmetry resume at the next draw across warmup and stagi
         CHECK(torch::equal(l.actions,r.actions));
         CHECK(torch::equal(l.policy_target,r.policy_target));
         auto expected = a.sample_and_train(pool,spec);
-        auto actual = b.sample_and_train(pool,spec,{7,1,6-t});
+        auto actual = b.sample_and_train(pool,spec,{7,t/2});
         CHECK(a.sampler() == left);
         CHECK(b.sampler() == left);
         same_metrics(expected,actual);
@@ -32,7 +32,7 @@ TEST_CASE("sampling and symmetry resume at the next draw across warmup and stagi
         auto saved = b.save_checkpoint(directory.path/"resume.pt");
         auto reopened = fresh(torch::kCPU,99);
         reopened.load_checkpoint(saved.path);
-        CHECK(reopened.origin().progress.remaining == 6-t);
+        CHECK(reopened.origin().progress.plan_steps == t/2);
         b = std::move(reopened);
     }
 }

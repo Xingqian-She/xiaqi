@@ -172,7 +172,7 @@ board_size = 9"""})
         expected = dict(model_step=0, board_size=9, model_version="v0")
         event = dict(request_id="s", event="game_finished", local_game_id="g1", model_version="v0",
                      game=dict(TWO_PASSES, model_step=0), fast_moves=0, slow_moves=0)
-        turn = Round(id=1, step=0, version="v1", target=1, selected=[], missing=[0])
+        turn = Round(id=1, step=0, version="v1", target=1, selected=[], missing=[0], board_size=9, key=None, batch=1)
         with self.assertRaisesRegex(ValueError, "权重"):
             GameDelivery(store, 0, lambda *_: None, turn, 1, board_size=9, version="v0")
         for bad, field in ((dict(game=dict(event["game"], board_size=13)), "board_size"),
@@ -239,8 +239,8 @@ board_size = 9"""})
             "max_depth = 3": 'max_depth = 1\nbudget_mode = "mixed"',
             "max_moves = 6": "max_moves = 1", "unroll = 2": "unroll = 0",
             "batch_size = 4": "batch_size = 16", "min_train_windows = 4": "min_train_windows = 16",
-            "target_windows = 8": "target_windows = 16", "games_per_round = 2": "games_per_round = 8",
-            "train_steps_per_round = 2": "train_steps_per_round = 1", 'mode = "train"': 'mode = "mixed"',
+            "target_windows = 8": "target_windows = 16", "games_per_task = 2": "games_per_task = 8",
+            "steps = 2": "steps = 1", 'mode = "train"': 'mode = "mixed"',
             "lr = 0.0002": "lr = 0.0002\nwarmup_steps = 30",
         })
         self.run_cli("new", "go", "--config", cfg, "--steps", "2")
@@ -305,7 +305,7 @@ board_size = 9"""})
         self.assertEqual(len(self.rows()), 4)
 
     def test_timed_parallel_cut_resumes_only_missing_openings_and_remaining_updates(self):
-        cfg = self.config({"games_per_round = 2":"games_per_round = 4", "max_moves = 6":"max_moves = 2"})
+        cfg = self.config({"games_per_task = 2":"games_per_task = 4", "max_moves = 6":"max_moves = 2"})
         self.run_cli("new","go","--config",cfg,"--init-only")
         env = {**self.env, "XIAQI_ENGINE":os.environ["XIAQI_TEST_DRIVER"],"XIAQI_TEST_PAUSE_GAMES":"2"}
         with foreground([*self.cli,"resume","go","--mode","mixed","--duration","5s"],env) as (proc,_,wait):
@@ -320,14 +320,14 @@ board_size = 9"""})
         second = next(r for r in self.last_run() if r["kind"]=="collection")
         self.assertEqual(second["committed"],2)
         self.assertEqual(len(self.rows()),4)
-        self.assertEqual(self.snapshot.remaining,1)
+        self.assertEqual(self.snapshot.plan_steps,1)
         completed, = Archive(self.root).summaries()
         self.assertEqual(completed["collected"],4)
         self.assertEqual(completed["resignation"]["natural"]["games"],4)
         self.assertEqual(len(Archive(self.root).rounds()[0]["games"]),3)
         self.run_cli("resume","go","--mode","mixed","--steps","1")
         self.assertEqual(len(self.rows()),4)
-        self.assertEqual((self.snapshot.remaining,self.snapshot.model_step),(0,2))
+        self.assertEqual((self.snapshot.plan_steps,self.snapshot.model_step),(2,2))
 
     def test_commit_then_kill_recovers_from_120_and_imports_the_121_game(self):
         self.create()
@@ -447,7 +447,7 @@ board_size = 9"""})
         self.assertEqual((self.snapshot.model_step,self.snapshot.game_id),(2,2))
         self.assertEqual(len(self.rows()),2)
         self.run_cli("resume","go","--mode","mixed","--steps","1")
-        self.assertEqual((self.snapshot.model_step,self.snapshot.remaining),(3,1))
+        self.assertEqual((self.snapshot.model_step,self.snapshot.plan_steps),(3,3))
         self.assertEqual(len(self.rows()),4)
 
     def test_submission_failure_drains_and_import_rejection_stops_before_training(self):

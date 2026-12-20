@@ -60,6 +60,8 @@ TrainMetrics Trainer::sample_and_train(const ReplayPools& pools, std::span<const
 }
 
 TrainMetrics Trainer::train_from(std::span<const BatchSource> sources, TrainingProgress progress) {
+    if (progress.game_id < 0 || progress.plan_steps < 0 || progress.plan_steps > step_ + 1)
+        throw std::invalid_argument("invalid training progress");
     auto rng = sampler_;
     std::vector<TrainingBatch> batches;
     std::vector<BatchView> views;

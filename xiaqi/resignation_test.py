@@ -8,6 +8,7 @@ from pathlib import Path
 from .database import open_database
 from .database.store_test import TWO_PASSES
 from .experiment import locked_experiment, parse_config
+from .plan import StageKey
 from .resignation import Decision, THRESHOLDS, decide, merge_trials, safe_error_rate
 from .run_test import ExperimentCase
 
@@ -80,12 +81,19 @@ class ResignationTest(unittest.TestCase):
 
 class RoundTest(ExperimentCase):
     def test_partial_allowlist_survives_reopen_and_missing_report_is_excluded(self):
-        self.create()
+        source = Path("xiaqi/configs/small.toml").read_text()
+        path = self.runs / "auto.toml"
+        source = source.replace("games_per_task = 2", "games_per_task = 160").replace(
+            "[pool]", "[[pools]]\nboard_size = 9"
+        )
+        path.write_text(source + '\nresign_policy = "auto_v1"\n[[pools]]\nboard_size = 19\n'
+                        'target_windows = 8\nmin_train_windows = 4\n')
+        self.run_cli("new", "go", "--config", str(path), "--init-only")
         version = self.snapshot.model_version
         with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
             # 独立的历史统计夹具。每个决定先登记，再记录一次按当轮核对的汇总。
             for _ in range(5):
-                turn = store.new_round(version, 0, 160, [], True)
+                turn = store.new_round(version, 0, 160, [], 9)
                 d = store.resignation(turn, auto=True)
                 self.assertIsNone(d.threshold)
                 serial = store.reserve(turn.id)
@@ -94,7 +102,9 @@ class RoundTest(ExperimentCase):
                 for game in games:
                     store.append_game(game)
                 store.record_trials(turn, d, report(), games)
-            turn = store.new_round(version, 0, 160, [], True)
+            nineteen = store.new_round(version, 0, 160, [], 19)
+            self.assertEqual(store.resignation(nineteen, auto=True).rounds, 0)
+            turn = store.new_round(version, 0, 160, [], 9, StageKey(1, 1))
             d = store.resignation(turn, auto=True)
             self.assertEqual(d.threshold, -.9)
             serial = store.reserve(turn.id)
@@ -102,14 +112,14 @@ class RoundTest(ExperimentCase):
                 store.append_game(dict(TWO_PASSES, model_step=0, opening=i, round_id=turn.id, collection_id=serial))
             # 模拟提交过 62 盘后没有试算回执而退出。
         with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
-            resumed = store.find_round(version)
+            resumed = store.find_round(version, StageKey(1, 1))
             self.assertEqual(len(resumed.missing), 98)
             self.assertEqual(d, store.resignation(resumed, auto=True))
             allowed = d.request(resumed.missing, 160)["resign_allowed"]
             self.assertEqual([i+62 for i in allowed], [i for i in d.allowed if i >= 62])
         output = self.run_cli("resume", "go", "--mode", "mixed", "--steps", "1")
         self.assertIn("已提交 98", output)
-        self.assertEqual(self.snapshot.remaining, 1)
+        self.assertEqual(self.snapshot.plan_steps, 1)
         with locked_experiment("go", runs=self.runs) as exp, open_database(exp) as store:
-            other = store.new_round(version, 0, 160, [], True)
+            other = store.new_round(version, 0, 160, [], 9)
             self.assertEqual(store.resignation(other, auto=True).rounds, 5)

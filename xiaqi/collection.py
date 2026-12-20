@@ -12,7 +12,7 @@ from .engine_client import Message
 class GameDelivery:
     """单一提交工作者按完局顺序核对本次请求的棋盘尺寸、权重步数和版本。
 
-    提供轮次时，构造时核对其步数和版本，不符抛 ValueError。逐盘独立提交，
+    提供批次时，构造时核对其步数、版本和尺寸，不符抛 ValueError。逐盘独立提交，
     错误完局不写入，记录错误后继续排空本请求。finish 汇总报告异常。
     """
 
@@ -28,7 +28,9 @@ class GameDelivery:
         version: str,
     ) -> None:
         if turn and (step, version) != (turn.step, turn.version):
-            raise ValueError("采集轮次与当前权重不符")
+            raise ValueError("采集批次与当前权重不符")
+        if turn and board_size != turn.board_size:
+            raise ValueError("采集批次的 board_size 不符")
         self.store = store
         self.turn, self.serial = turn, serial
         self.step, self.version, self.board_size = step, version, board_size

@@ -40,9 +40,10 @@ void validate_snapshot(const AdamWSnapshot& snapshot, const PolicyValueModel& mo
 
 enum class LoadMode { Weights, Resume };
 /// 仅在成功更新时提交。game_id 是参与本步抽样的池所见的最大持久 ID。
-/// remaining>0 时 round_id 指明仍有更新额度的逻辑轮。0 表示无待接续更新。
+/// plan_steps 是本实验已完成的计划内更新数，范围 [0, model_step]，额外纯训练不增加它。
+/// 具体的循环、阶段由固定计划推导，完局进度以同版棋谱库为准。
 struct TrainingProgress {
-    int64_t game_id = 0, round_id = 0, remaining = 0;
+    int64_t game_id = 0, plan_steps = 0;
     bool operator==(const TrainingProgress&) const = default;
 };
 

@@ -191,11 +191,14 @@ int serve(Session& session, const ServerObserver& observer) {
                 job->batches = session.training_plan(request);
                 job->requested = field<int64_t>(request, "steps");
                 if (job->requested < 1) throw std::invalid_argument("steps must be positive");
+                job->progress = session.progress();
                 if (request.contains("progress")) {
                     const auto& p = request.at("progress");
-                    job->progress = {field<int64_t>(p,"game_id"),field<int64_t>(p,"round_id"),field<int64_t>(p,"remaining")};
-                    auto [id, round, left] = job->progress;
-                    if (job->requested != 1 || id < 0 || round < 0 || left < 0 || (round > 0) != (left > 0))
+                    job->progress = {field<int64_t>(p,"game_id"),field<int64_t>(p,"plan_steps")};
+                    const auto [water, completed] = job->progress;
+                    const auto prior = session.progress();
+                    if (p.size() != 2 || job->requested != 1 || water < prior.game_id ||
+                        completed < prior.plan_steps || completed - prior.plan_steps > 1)
                         throw std::invalid_argument("invalid training progress");
                 }
                 auto deficits = session.deficits(job->batches);
@@ -244,9 +247,22 @@ int serve(Session& session, const ServerObserver& observer) {
 
 int engine_main(int argc, char** argv, const ServerObserver& observer) {
     try {
-        if (argc != 3) throw std::invalid_argument("usage: xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON");
+        const bool checking = argc >= 2 && std::string_view(argv[1]) == "--check";
+        if (argc != 3 && !(checking && argc == 4))
+            throw std::invalid_argument("usage: xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON or --check SETTINGS_JSON [TRAIN_BATCHES_JSON]");
         auto settings = read_settings(Json::parse(argv[2]));
-        if (std::string_view(argv[1]) == "--check") return 0;
+        if (checking) {
+            if (argc == 4) {
+                const auto stages = Json::parse(argv[3]);
+                if (!stages.is_array() || stages.empty()) throw std::invalid_argument("expected training stages");
+                const ReplayPools pools(settings.pools);
+                for (const auto& stage : stages) {
+                    const auto plan = read_batches(stage, settings);
+                    training_deficits(pools, plan);
+                }
+            }
+            return 0;
+        }
         at::manual_seed(settings.seed);
         Session session(argv[1], settings);
         return serve(session, observer);

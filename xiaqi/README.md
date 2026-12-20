@@ -7,8 +7,10 @@
 ```mermaid
 flowchart LR
     CLI["launch.py / CLI"] --> Run["run.py 管理锁、数据库与引擎"]
-    Run --> Plan["schedule.py 时钟和目标"]
-    Run --> Tasks["tasks.py 串行业务和控制"]
+    Run --> Dispatch["dispatch.py 核对进度并调度"]
+    Plan["plan.py 固定循环"] --> Dispatch
+    Budget["schedule.py 时钟和目标"] --> Dispatch
+    Dispatch --> Tasks["tasks.py 串行业务和控制"]
     Tasks --> Engine["engine_client.py ⇄ C++ Session"]
     Engine --> Delivery["collection.py 完局核对"]
     Delivery --> DB["PostgreSQL 整盘提交"]
@@ -22,7 +24,7 @@ flowchart LR
 
 ## 选择棋盘尺寸
 
-复制 [small.toml](configs/small.toml)，把副本中 `[selfplay]` 的 `board_size` 改成 **9、11、13、15、17、19** 之一，使用整数。缺省为 9。`launch.py` 按实验默认尺寸采棋和训练，`resume` 核对原配置。命令行更换默认尺寸请用新实验名。直接调用引擎时可以[按请求切换尺寸](#按尺寸配置自对弈)。棋盘边长为 N 时，pass 是 N²，策略宽度为 N²+1。默认手数上限为 2N²+1，模板显式设置的 `max_moves = 6` 在六种尺寸上都生效。[动作表](../src/go_env/README.md#棋盘尺寸与动作) · [配置预检](../src/engine/settings.cpp)
+复制 [small.toml](configs/small.toml)，把副本中 `[selfplay]`、采集阶段和训练 `batches` 里三处 `board_size` 都改成 **9、11、13、15、17、19** 之一，使用整数。模板默认 9 路。`resume` 核对原配置，更换计划请用新实验名。直接调用引擎时可以[按请求切换尺寸](#按尺寸配置自对弈)。棋盘边长为 N 时，pass 是 N²，策略宽度为 N²+1。默认手数上限为 2N²+1，模板显式设置的 `max_moves = 6` 在六种尺寸上都生效。[动作表](../src/go_env/README.md#棋盘尺寸与动作) · [配置预检](../src/engine/settings.cpp)
 
 例如把副本存为 `small-19.toml`，只改成 `board_size = 19`，在仓库根目录运行以下命令。
 
@@ -69,9 +71,9 @@ target_windows = 8
 min_train_windows = 4
 ```
 
-每种尺寸只能声明一次，须包含默认尺寸。每池要求 `1 ≤ min_train_windows ≤ target_windows`。目标和门槛均按实走起点计，整盘保留可略超目标。此例中 `launch.py` 仍采 9 路、每步只从 9 路抽 4 个窗口。只有这个池的目标须容纳 `training.batch_size`。另外两个池接收已提交的棋谱，空池或未就绪都不阻止 9 路训练。
+每种尺寸只能声明一次，须包含默认尺寸。每池要求 `1 ≤ min_train_windows ≤ target_windows`。目标和门槛均按实走起点计，整盘保留可略超目标。保留原 `[[plan]]` 时，混合模式只采 9 路，每步只从 9 路池抽 4 个窗口。未选中的池即使为空也不阻止本步训练。
 
-直接调用引擎时可用 [`train.batches`](../src/engine/README.md#指定训练池) 按请求选池，分别设置每步窗口数、分块大小、展开长度和策略门槛。`launch.py` 的训练请求仍使用默认池。
+`[training]` 的默认批量用于未指定 `batches` 的引擎请求及单尺寸基准，默认池须能容纳它。[计划](#编写循环计划)的每个训练阶段显式选择一个或多个池，各池容量须能满足所有选中它的阶段。
 
 [回填](pool.py)按最新 `game_id` 逐页读取，直到所有池分别达到目标或读完。读到未声明的尺寸时，报告棋谱 ID 和 `board_size` 并停止训练。引擎的 [`status` 和 `add_games`](../src/engine/协议.md#状态查询) 都返回各池的盘数、起点数和就绪状态。需要核对逐盘明细时，向 `status` 传 `include_games=true`。
 
@@ -121,15 +123,72 @@ inference_batch_size = 1
 
 除选择尺寸的 `board_size` 外，棋规、预算、深度、温度、根噪声、认输、并行、缓存和性能统计等所有自对弈选项都能单独覆盖。表名用已声明池的十进制边长，表内不能再写 `board_size` 或 `by_size`。启动时逐个检查合并后的参数。混合预算要求 `0 < fast_budget < slow_budget`，设置终温时须满足 `0 ≤ temperature_end ≤ temperature`。
 
-[引擎请求示例](../src/engine/README.md#按请求选择采棋尺寸)展示如何在同一进程切换尺寸。Python 调度、复盘标记、基准测试和评估使用[默认尺寸的生效配置](experiment.py)。`auto_v1` 要求该尺寸的 `resign_turns = 3`。所有尺寸的配置都参与实验身份核对。
+[引擎请求示例](../src/engine/README.md#按请求选择采棋尺寸)展示如何在同一进程切换尺寸。[Python 调度](experiment.py)和复盘读取当前采棋尺寸的生效配置，基准测试和评估仍用默认尺寸。所有尺寸的配置都参与实验身份核对。
+
+## 编写循环计划
+
+每个实验固定一份有序的 `[[plan]]`，单尺寸也一样。按文件顺序循环，至少有一个训练阶段。可以先训练、连续采同一尺寸，或在一轮末尾安排采集。换计划时用新实验名执行 `new`。完整示例见 [small.toml](configs/small.toml) 和 [plan_demo.toml](configs/plan_demo.toml)。
+
+```toml
+[[plan]]
+kind = "collect"
+board_size = 9
+min_games = 3
+
+[[plan]]
+kind = "collect"
+board_size = 19
+min_games = 2
+
+[[plan]]
+kind = "train"
+steps = 2
+batches = [
+  { board_size = 9, batch_size = 4, mini_batch_size = 2 },
+  { board_size = 19, batch_size = 4, mini_batch_size = 1, unroll = 0 },
+]
+```
+
+- **采集**按 `run.games_per_task` 分配整批。示例每批 2 盘，9 路最低 3 盘，第二批也要收齐，实际保留 4 盘。连续采集共用同一份权重。每个阶段只计入分配给它的开局，过去的棋谱、其他阶段多收的盘数和独立采棋均不能抵扣。
+- **训练**按阶段的 `steps` 指定完整更新次数。每一步把 `batches` 依次交给[同一个训练器](../src/training/README.md#多个尺寸完成一次更新)。每个尺寸最多出现一次，分别指定窗口数和能整除它的分块大小。可逐池覆盖 `unroll` 和 `min_policy_visits`，详见[选池协议](../src/engine/协议.md#训练与指标)。示例每步分 2 + 4 块反向，最后统一更新一次。
+- **分开训练**时把上例拆为「采 9 路 → 只训 9 路 2 步 → 采 19 路 → 只训 19 路 2 步」。两个训练阶段的 `batches` 各保留相应的一项。19 路使用 9 路更新两步后的权重。另见[9 路和 13 路的跨循环验收](plan_run_test.py)。
+- **补采**由引擎逐池检查起点数。每个所选池须同时满足开训门槛和本步抽样量。混合模式按顺序只给有缺口的尺寸补一整批，再检查缺口。零手完局计盘但不提供起点，补采整批仍无起点且缺口未消除时报告错误。建实验前会校验所有阶段，拒绝超出容量、分块不整除或重复选池的计划。
+
+## 复现联合训练与续训
+
+在仓库根目录用新实验名运行。示例关闭认输，每盘最多 2 手。每次只做一个完整更新，`doctor --verify` 会实际加载快照并核对库中的接续位置。
+
+```sh
+python launch.py new plan-demo --config xiaqi/configs/plan_demo.toml --steps 1 --show-games 1
+python launch.py doctor plan-demo --verify
+python launch.py resume plan-demo --steps 1
+python launch.py resume plan-demo --steps 1
+python launch.py doctor plan-demo --verify
+```
+
+以下为 [CPU 短局配置](configs/plan_demo.toml)的实测结果。两列数量均按 9 路、19 路的顺序列出。
+
+| 本次运行 | 新提交盘数 | 本步抽取窗口 | 全局步 | 下一项 |
+| --- | ---: | ---: | --- | --- |
+| 新建 | 4、2 | 4、4 | 0 → 1 | 第 1 轮联合训练第 2 步 |
+| 首次续训 | 0、0 | 4、4 | 1 → 2 | 第 2 轮采 9 路 |
+| 再次续训 | 4、2 | 4、4 | 2 → 3 | 第 2 轮联合训练第 2 步 |
+
+在构建好的开发环境中运行下列[跨进程测试](plan_run_test.py)，可重复核对同尺寸两次采集、两种循环、切换模式、联合反向中途 Ctrl+C、单池补采和引擎异常退出。
+
+```sh
+docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]plan$' --output-on-failure
+```
 
 ## 采棋、训练与混合运行
 
 | 模式 | 数量参数 | 无时长也无显式数量时 | 如何推进 |
 | --- | --- | --- | --- |
-| `mixed` | `--steps` | 配置 `run.steps` | 首训每轮采满 160 盘。起点达到开训门槛及一批所需数量后，每轮更新 6 步。未达标轮只采棋 |
-| `train` | `--steps` | `run.steps` | 回填后只更新。池不够给出缺口并返回失败 |
-| `collect` | `--games` | `games_per_round` | 只加载权重并逐盘提交，不创建训练池。尾轮可少于整轮 |
+| `mixed` | `--steps` | `run.steps` | 按计划循环，直到完成指定数量的更新 |
+| `train` | `--steps` | `run.steps` | 优先完成已就绪的计划步，遇到未完成采集时按下一训练阶段的取样方案额外更新。缺起点则列出各池缺口并失败退出 |
+| `collect` | `--games` | `run.games_per_task` | 独立计数，提交后可供回填，不推进混合计划。尾批可少于整批 |
+
+只采棋时可用 `python launch.py resume plan-demo --mode collect --board-size 19 --games 3` 指定已声明的池。省略 `--board-size` 时使用 `selfplay.board_size`。混合和纯训练的尺寸由计划确定。
 
 `new` 安装一次配置，目录须为空。可用 `--init-only` 单独创建第 0 步。`resume` 使用原配置和数据库。运行时模式优先于配置。`--show-games` 只用于有采棋的模式，0 关闭展示，默认规则见[复盘手册](viewer/README.md#数据流与保留)。
 
@@ -137,31 +196,33 @@ inference_batch_size = 1
 
 **到点与前台 Ctrl+C 走同一收尾流程。** 已经开始的新实验初始化会先建立可恢复的第 0 步。其余情形在准备或当前回填页结束后停止，采棋通过 `stop_task` 在下一次推理推进结束时释放所有并行局，已交付的完局排空提交，舍弃未完局。训练完成当前整步，包括 AdamW 更新与必要的归档。写盘中等结果，避免半步和重复保存。最后核对步数与恢复点，排空辅助输出，关库、释放锁并打印摘要。耗时可能因当前操作、最终写盘或重试超过目标。人工只支持前台 Ctrl+C，勿以停止容器代替。成功退出码 0，核心故障非零。
 
-**混合轮可跨进程。** 数据库按权重版本保存本轮目标、展示名单和已提交的开局序号。比如到点已提交 93/160，下一次混合重新开 67 盘补齐。若 6 步已做 2 步，完整检查点记录尚余 4 步，下次先更新 4 步。只采棋独立计数。纯训练会先消耗已就绪轮的更新额度，未完成采集就改用纯训练会改变权重，后续混合以新版本开轮，之前的棋谱仍可采样。
+**接续位置由两处记录共同决定。** 完整检查点的 `model_step` 统计全部成功更新，`plan_steps` 只统计计划内的更新。[计划定位](plan.py)从后者算出下一步及其前面的连续采集。[调度器](dispatch.py)按权重版本、循环、阶段和阶段内步号查[数据库](database/README.md)，先补齐未完成的批次，包括训练前已经分配的补采批次。若同一阶段两批各 2 盘，第二批只提交 1 盘，重启时只补那 1 盘。若训练阶段的 2 步已保存 1 步，重启时只做第 2 步。
+
+**中途改用纯训练时**，如已有一组采集尚未完成，额外更新只增加 `model_step`。权重改变后恢复混合模式，要从这一组连续采集的开头重采。之前的棋谱仍可参与抽样。若纯训练没有成功更新，原来的采集进度保留。若重启回到较早的完整检查点，其他权重版本留下的棋谱同样可以回填，不能抵扣本阶段的任务。
 
 ## 自动认输
 
-`[run]` 可选 `resign_policy="auto_v1"`，缺省 `"fixed"` 沿用原 selfplay 段。自动模式要求 `resign_turns=3`。每轮首次请求前，[GameStore](database/store.py) 查询最近 16 个有完整试算的同目标轮次，排除来源步数更高的轮次。关闭时看全部自然完局，开启后只看随机豁免组。历史日志和未核对完整的轮次不参与。已有固定策略的未完成轮原样补齐。
+`[run]` 可选 `resign_policy="auto_v1"`，缺省 `"fixed"` 沿用原 selfplay 段。自动模式要求所有声明尺寸的 `resign_turns=3`。每批首次请求前，[GameStore](database/store.py) 查询最近 16 个同尺寸、同目标盘数且有完整试算的批次，排除来源步数更高的批次。关闭时看全部自然完局，开启后只看随机豁免组。历史日志和未核对完整的批次不参与。已有固定策略的未完成批次原样补齐。
 
-[decide](resignation.py) 对四档分别累计胜、和、负。触发方后胜或后和都算误判。至少 4 轮，每次触发平均少搜至少 5 手，统计时从 `saved_moves` 减去已完成搜索的触发手。按 2% 误判目标，用[精确二项单侧上限](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm)筛选。四档共用 5% 显著性水平，单档比较下尾概率是否不超过 0.0125，零误判至少需 217 次触发。此筛选不保证下一轮误判率。
+[decide](resignation.py) 对四档分别累计胜、和、负。触发方后胜或后和都算误判。至少 4 批，每次触发平均少搜至少 5 手，统计时从 `saved_moves` 减去已完成搜索的触发手。按 2% 误判目标，用[精确二项单侧上限](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm)筛选。四档共用 5% 显著性水平，单档比较下尾概率是否不超过 0.0125，零误判至少需 217 次触发。此筛选不保证下一批误判率。
 
-开启或放宽需同一档在相邻两个窗口都合格，当前档不合格立即收紧或关闭。合格档优先节省总手数多者，并列优先更严格者。用独立随机源无放回选定最多五分之一开局可认输，其余强制完局。单轮允许名单在数据库持久化，补采仅将仍缺少的开局映射到本次序号。详见[统计与中断测试](resignation_test.py)。
+开启或放宽需同一档在相邻两个窗口都合格，当前档不合格立即收紧或关闭。合格档优先节省总手数多者，并列优先更严格者。用独立随机源无放回选定最多五分之一开局可认输，其余强制完局。每批允许名单在数据库持久化，补采仅将仍缺少的开局映射到本次序号。详见[统计与中断测试](resignation_test.py)。
 
-在 `events.jsonl` 查 `resign_decision` 的阈值、各档误判数和可节省搜索手数，`collection_health` 的实际认输率、缓存与吞吐。每次采棋结束检查缓存为零、宽样本命中率低于 50% 或完整轮次吞吐较上次减半等异常。仅报警，保留原搜索预算。
+在 `events.jsonl` 查 `resign_decision` 的阈值、各档误判数和可节省搜索手数，`collection_health` 的实际认输率、缓存与吞吐。每次采棋结束检查缓存为零、宽样本命中率低于 50% 或同尺寸整批吞吐较上次减半等异常。仅报警，保留原搜索预算。
 
 ## 实验目录与续训
 
 | `runs/实验名/` 下的内容 | 用途及保留规则 |
 | --- | --- |
-| `config.toml`、`experiment.json`、`postgresql/`、`.writer.lock` | 原配置、实验身份与配置摘要、棋谱和轮次、写锁。保留原位 |
+| `config.toml`、`experiment.json`、`postgresql/`、`.writer.lock` | 原配置、实验身份与配置摘要、棋谱和采集批次、写锁。保留原位 |
 | `checkpoints/latest.json` 及其指向的 `state-步数-随机标识.pt` | 唯一默认续训入口及完整训练状态。必须一起保留 |
 | `weights/step-000000.pt`、`weights/step-*.pt` | 第 0 步和周期 FP32 权重，仅推理、评估或收藏。建议保留第 0 步，停机后可移动。重名时带版本后缀 |
 | `events.jsonl`、`tensorboard/` | 运行诊断与曲线，可缺失 |
-| `viewer/`、`resignation.jsonl` | 五轮展示、未完成轮次的诊断片段和长期试算，独立于棋谱 |
+| `viewer/`、`resignation.jsonl` | 最近五批展示、未完成批次的诊断片段和长期试算，独立于棋谱 |
 
-[首训配置](configs/first_train.toml) 使用空间/深度 RoPE **24/14**，配置字段以模板为准。`[run]` 中 `steps=100` 只作为缺省任务量，`page_size=64` 控制回填。`checkpoint_interval_seconds=7200` 按实际耗时触发，采棋时允许在推理批之间保存，整步执行中顺延到步末。没有新更新就不重复写大文件，已过期时首次完成更新即可保存。成功发布才重置周期。退出补存未发布更新。`archive_interval_steps=100` 每百步另导出权重，0 关闭周期归档。第 0 步单独导出。配置摘要绑定引擎与逻辑轮长，禁止换实验、改训练配置后直接续训。
+[首训配置](configs/first_train.toml) 使用空间/深度 RoPE **24/14**，配置字段以模板为准。`[run]` 中 `steps=100` 只作为缺省任务量，`page_size=64` 控制回填。`checkpoint_interval_seconds=7200` 按实际耗时触发，采棋时允许在推理批之间保存，整步执行中顺延到步末。没有新更新就不重复写大文件，已过期时首次完成更新即可保存。成功发布才重置周期。退出补存未发布更新。`archive_interval_steps=100` 每百步另导出权重，0 关闭周期归档。第 0 步单独导出。配置摘要绑定引擎参数、整批盘数和有序计划。实验目录只支持匹配的数据库与检查点格式，不自动迁移已有实验。
 
-完整文件含模型、AdamW、学习率、步数、训练采样器、权重身份、训练所见棋谱水位和剩余更新额度。[二进制格式](../src/checkpoint/README.md) 在同目录创建唯一候选，刷盘并回读校验。调度器核对候选的步数、权重版本、棋谱水位与剩余更新，原子替换索引并重读，最后回收原索引指向的文件。默认不扫描编号，不回退，也不依赖权重目录。正式规模约 3.40 GB 一份完整文件、1.13 GB 一份权重。保存期间需同时容纳新旧两份，另留归档、库与日志空间。开始下一步前检查余量，归档不足优先留给完整保存。
+完整文件含模型、AdamW、学习率、步数、训练采样器、权重身份、训练所见棋谱水位和计划内累计步数。[二进制格式](../src/checkpoint/README.md) 在同目录创建唯一候选，刷盘并回读校验。调度器核对候选的步数、权重版本、棋谱水位与计划内累计步数，原子替换索引并重读，最后回收原索引指向的文件。默认不扫描编号，不回退，也不依赖权重目录。正式规模约 3.40 GB 一份完整文件、1.13 GB 一份权重。保存期间需同时容纳新旧两份，另留归档、库与日志空间。开始下一步前检查余量，归档不足优先留给完整保存。
 
 ## 故障和手动恢复
 
@@ -188,13 +249,14 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 
 ## 读取实验日志
 
-`events.jsonl` 逐行记录 UTC 时间和 `run_id`。用 `request_id` 关联 `send`、`receive` 和回执。`loaded` 表示加载来源，`collection_seed` 关联轮和请求序号，`committed` 关联本地棋局和 `game_id`，`commit_error` 与 `collection` 核对异常。`train_metrics` 含各头有效数、均值、梯度与学习率。`finish` 或 `failure` 记录结果。逐手诊断和棋谱正文另存。遇残行跳过，恢复进度以索引和数据库为准。长期运行注意数据库、日志、权重和曲线的磁盘增长。
+`events.jsonl` 逐行记录 UTC 时间和 `run_id`。用 `request_id` 关联 `send`、`receive` 和回执。`loaded` 表示加载来源，`collection_seed` 关联计划位置、尺寸、批次与请求序号，`committed` 关联本地棋局和 `game_id`，`commit_error` 与 `collection` 核对异常。`train_metrics.batches` 逐池列出实际窗口数、展开、策略门槛、各头有效数与损失。`plan_update` 记录阶段、步号、`advance` 和 `plan_steps`，额外更新的 `advance` 为假。`finish` 或 `failure` 记录结果。逐手诊断和棋谱正文另存。遇残行跳过，恢复进度以索引和数据库为准。长期运行注意数据库、日志、权重和曲线的磁盘增长。
 
 ## 接口与测试
 
 | 从哪里读 | 如何核对 |
 | --- | --- |
 | [宿主启动器](../launch.py) · [共享参数](cli.py) · [配置与锁](experiment.py) | [参数、路径、退出码](../launch_test.py) · [锁和索引](experiment_test.py) |
+| [计划](plan.py) · [接续与派发](dispatch.py) | [位置和配置约束](plan_test.py) · [跨进程验收](plan_run_test.py) |
 | [生命周期](run.py) · [时间与数量](schedule.py) · [任务边界](tasks.py) | [时钟、回填与保存](schedule_test.py) · [前台中断与故障](run_test.py) |
 | [选档和发布](checkpoints.py) · [离线维护](maintenance.py) · [事件日志](events.py) | [真实恢复与磁盘故障](run_test.py) · [协议故障](../src/engine/protocol_test.py) |
 | [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [三池回填](pool_test.py) · [混合闭环](collection_test.py) · [六种尺寸与换色](board_size_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |

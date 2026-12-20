@@ -37,7 +37,7 @@ class JointTrainTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_joint_counts_order_inheritance_progress_and_next_request(self):
         events = []
-        progress = dict(game_id=6, round_id=3, remaining=1)
+        progress = dict(game_id=6, plan_steps=1)
         async with open_engine(self.root, joint_settings(), lambda *_: None) as engine:
             added = result(await engine.request("add_games", games=games()))
             self.assertEqual(added["accepted"], list(range(1, 7)))
@@ -63,6 +63,10 @@ class JointTrainTest(unittest.IsolatedAsyncioTestCase):
             saved = result(await engine.request("save"))
             self.assertEqual({k: saved[k] for k in progress}, progress)
             self.assertEqual(saved["model_version"], metric["model_version"])
+            for invalid in (dict(progress, game_id=5), dict(progress, plan_steps=0), dict(progress, extra=0)):
+                rejected = await engine.request("train", steps=1, batches=[THIRTEEN], progress=invalid)
+                self.assertEqual(rejected["error"]["code"], "invalid_request")
+            self.assertEqual(result(await engine.request("status"))["model_version"], metric["model_version"])
 
             # 先算较短的池。显式 0 只训练 ROOT，未指定的深度和门槛都恢复配置值。
             short = dict(board_size=19, batch_size=4, mini_batch_size=4, unroll=0)
@@ -83,7 +87,8 @@ class JointTrainTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 0)
             state = result(await engine.request("status"))
             self.assertEqual((state["model_step"], state["board_size"], state["min_policy_visits"]), (4, 9, 600))
-            result(await engine.request("save_and_quit"))
+            saved = result(await engine.request("save_and_quit"))
+            self.assertEqual({k: saved[k] for k in progress}, progress)
 
     async def test_pool_threshold_follows_its_own_budget_and_overrides_last_one_request(self):
         cfg = joint_settings()
@@ -120,7 +125,9 @@ class JointTrainTest(unittest.IsolatedAsyncioTestCase):
                               dict(min_policy_visits=0), dict(min_policy_visits=1.2), dict(unrol=2)):
                 reply = await engine.request("train", steps=1, batches=[THIRTEEN, dict(NINETEEN, **overrides)])
                 self.assertEqual(reply["error"]["code"], "invalid_request", overrides)
-            for args in (dict(steps=1, board_size=9), dict(steps=2, progress=dict(game_id=0, round_id=0, remaining=0))):
+            for args in (dict(steps=1, board_size=9), dict(steps=2, progress=dict(game_id=0, plan_steps=0)),
+                         dict(steps=1, progress=dict(game_id=0, plan_steps=2)),
+                         dict(steps=1, progress=dict(game_id=0, plan_steps=-1))):
                 reply = await engine.request("train", batches=[THIRTEEN], **args)
                 self.assertEqual(reply["error"]["code"], "invalid_request")
             batches = [dict(THIRTEEN, batch_size=2), dict(NINETEEN, batch_size=6)]

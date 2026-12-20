@@ -53,7 +53,7 @@ xiaqi::TrainMetrics first_update() {
 
 ## 采样和更新提交
 
-`Trainer` 构造参数 `seed` 初始化独立采样器。每步只复制一次采样状态，按计划顺序从每个 [ReplayBuffer](../replay_buffer/README.md) 先抽起点再抽八对称。全部成功后一起提交采样状态、`TrainingProgress` 和新权重身份。固定批次 `train_step` 不消耗采样器。
+`Trainer` 构造参数 `seed` 初始化独立采样器。每步只复制一次采样状态，按计划顺序从每个 [ReplayBuffer](../replay_buffer/README.md) 先抽起点再抽八对称。全部成功后一起提交采样状态、`TrainingProgress` 和新权重身份。进度包含训练所见棋谱水位与计划内累计更新数，约束见[引擎协议](../engine/协议.md#训练与指标)。固定批次 `train_step` 不消耗采样器。
 
 若后一个池在反向前失败，前面累积的梯度一起清除。保持池内容和顺序不变，重试能抽到相同起点和八对称。AdamW 改写或更新后的参数及动量有限性检查失败时进入 `FailedUpdate`，禁止借用模型和保存，须从完整文件恢复。[多池重试和续训](joint_step_test.cpp) · [连续五步与逐步重启对照](trainer_checkpoint_test.cpp)
 
