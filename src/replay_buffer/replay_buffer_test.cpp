@@ -10,13 +10,13 @@ namespace xiaqi {
 namespace {
 
 // 从 A1 起依次落子，下一位执子方认输。用于构造不同 ID 和长度的完整小棋局。
-GameRecord resignation(GameId id, int count) {
+GameRecord resignation(GameId id, int count, BoardSize size = kBoard9) {
     std::vector<RecordedMove> moves;
     for (int t = 0; t < count; ++t) {
-        moves.push_back({t, {{t, 3}, {kBoard9.pass(), 1}}});
+        moves.push_back({t, {{t, 3}, {size.pass(), 1}}});
     }
-    return {.game_id = id, .rules = {kBoard9}, .move_count = count, .black_result = count % 2 == 0 ? -1 : 1,
-            .end_reason = EndReason::Resignation, .record_text = serialize_record_text(kBoard9, moves)};
+    return {.game_id = id, .rules = {size}, .move_count = count, .black_result = count % 2 == 0 ? -1 : 1,
+            .end_reason = EndReason::Resignation, .record_text = serialize_record_text(size, moves)};
 }
 
 void check_tensor(const torch::Tensor& tensor, torch::ScalarType type, std::vector<std::int64_t> shape) {
@@ -24,6 +24,78 @@ void check_tensor(const torch::Tensor& tensor, torch::ScalarType type, std::vect
     CHECK(tensor.is_contiguous());
     CHECK(tensor.scalar_type() == type);
     CHECK(tensor.sizes().vec() == shape);
+}
+
+TEST_CASE("interleaved pools retain and sample independently of other sizes and submission order") {
+    constexpr BoardSize n13{13}, n19{19};
+    const std::array specs{ReplayPoolSpec{kBoard9, {8, 4}}, ReplayPoolSpec{n13, {3, 2}}, ReplayPoolSpec{n19, {8, 4}}};
+    const std::array games{resignation(1, 4), resignation(2, 2, n13), resignation(3, 2, n19),
+                           resignation(4, 2, n13), resignation(5, 4), resignation(6, 0, n19)};
+    ReplayPools pools(specs);
+    ImportReport report;
+    for (const auto& game : games) pools.add_game(game, report);
+    REQUIRE(report.accepted == std::vector<GameId>{1, 2, 3, 4, 5, 6});
+    const auto& small = pools.at(kBoard9);
+    const auto& middle = pools.at(n13);
+    const auto& large = pools.at(n19);
+    CHECK((middle.retained_games() == std::vector<RetainedGame>{{2, 2}, {4, 2}}));
+    CHECK((large.retained_games() == std::vector<RetainedGame>{{3, 2}, {6, 0}}));
+    CHECK_FALSE(large.status().ready);
+    std::mt19937_64 rng(42), same_rng = rng;
+    CHECK_THROWS_AS(large.sample_batch(1, 1, rng), std::logic_error);
+    const auto before = small.sample_batch(8, 1, rng, {.augment_symmetries = true});
+    const auto newest = resignation(7, 3, n13);
+    pools.add_game(newest, report);
+    CHECK((middle.retained_games() == std::vector<RetainedGame>{{7, 3}}));
+    CHECK(large.status().window_count == 2);
+    CHECK_FALSE(large.status().ready);
+    const auto after = small.sample_batch(8, 1, same_rng, {.augment_symmetries = true});
+    CHECK(std::ranges::equal(after.starts, before.starts));
+    CHECK(std::ranges::equal(after.symmetries, before.symmetries));
+    const auto batch = middle.sample_batch(3, 1, rng);
+    CHECK(batch.board_size == n13);
+    check_tensor(batch.policy_target, torch::kFloat32, {3, 2, 170});
+    const std::array expected{WindowStart{7, 0}, WindowStart{7, 1}, WindowStart{7, 2}};
+    CHECK(std::ranges::is_permutation(batch.starts, expected));
+
+    ReplayPools reversed(specs);
+    ImportReport other;
+    reversed.add_game(newest, other);
+    for (auto it = games.rbegin(); it != games.rend(); ++it) reversed.add_game(*it, other);
+    for (const auto& [size, config] : specs) {
+        const auto& restored = reversed.at(size);
+        CHECK(std::ranges::equal(restored.retained_games(), pools.at(size).retained_games()));
+        CHECK(restored.status().ready == pools.at(size).status().ready);
+        if (!restored.status().ready) continue;
+        std::mt19937_64 a(11), b(11);
+        const auto count = restored.status().window_count;
+        CHECK(std::ranges::equal(restored.sample_batch(count, 1, a).starts, pools.at(size).sample_batch(count, 1, b).starts));
+    }
+}
+
+TEST_CASE("a committed ID belongs to one configured pool even after eviction") {
+    const BoardSize n13{13}, n19{19};
+    const std::array specs{ReplayPoolSpec{kBoard9, {1, 1}}, ReplayPoolSpec{n13, {2, 2}}};
+    ReplayPools pools(specs);
+    CHECK_THROWS_AS(pools.at(n19), std::invalid_argument);
+    ImportReport report;
+    pools.add_game(resignation(1, 1, n19), report);
+    pools.add_game(resignation(1, 1), report);
+    pools.add_game(resignation(2, 1), report);
+    pools.add_game(resignation(1, 1), report);
+    pools.add_game(resignation(1, 1, n13), report);
+    auto broken = resignation(3, 1, n13);
+    broken.record_text = "169 169:0";
+    pools.add_game(broken, report);
+    pools.add_game(resignation(3, 2, n13), report);
+    CHECK(report.accepted == std::vector<GameId>{1, 2, 3});
+    CHECK(report.duplicates == std::vector<GameId>{1});
+    REQUIRE(report.rejected.size() == 3);
+    CHECK(report.rejected[0].field == "board_size");
+    CHECK(report.rejected[1].field == "board_size");
+    CHECK(report.rejected[2].line == 1);
+    CHECK((pools.at(kBoard9).retained_games() == std::vector<RetainedGame>{{2, 1}}));
+    CHECK((pools.at(n13).retained_games() == std::vector<RetainedGame>{{3, 2}}));
 }
 
 TEST_CASE("the 9x9 training pool rejects replayable larger games before registering their IDs") {

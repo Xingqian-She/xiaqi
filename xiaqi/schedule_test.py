@@ -46,16 +46,17 @@ class ScheduleTest(unittest.IsolatedAsyncioTestCase):
 
         async def request(command, **options):
             if command == "status":
-                return {"ok": True, "result": {"pool": {"window_count": 0}}}
+                return {"ok": True, "result": {"pools": [{"board_size": 9, "window_count": 0}]}}
             self.assertEqual(options["games"], [{"game_id": 3}])
             stop.set()
             return {
                 "ok": True,
-                "result": {"accepted": [3], "duplicates": [], "rejected": [], "status": {"window_count": 2}},
+                "result": {"accepted": [3], "duplicates": [], "rejected": [],
+                           "pools": [{"board_size": 9, "window_count": 2}]},
             }
 
-        pool = await refill_from_database(Mock(request=request), store, small(), stop)
-        self.assertEqual(pool["window_count"], 2)
+        pools = await refill_from_database(Mock(request=request), store, small(), stop)
+        self.assertEqual(pools[9]["window_count"], 2)
 
     async def test_dirty_deadline_during_collection_and_timeout_in_save(self):
         clock = [0.0]

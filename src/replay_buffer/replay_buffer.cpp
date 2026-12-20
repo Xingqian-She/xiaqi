@@ -48,6 +48,15 @@ ReplayBufferStatus ReplayBuffer::status() const {
     return {games_.size(), window_count_, window_count_ >= config_.min_train_windows};
 }
 
+std::vector<RetainedGame> ReplayBuffer::retained_games() const {
+    std::vector<RetainedGame> result;
+    result.reserve(games_.size());
+    for (const auto& [id, game] : games_) {
+        result.push_back({id, static_cast<int>(game.moves().size())});
+    }
+    return result;
+}
+
 void ReplayBuffer::retain(GameId id, ReplayedGame game) {
     const auto count = static_cast<std::int64_t>(game.moves().size());
     const auto inserted = games_.emplace(id, std::move(game)).first;
@@ -73,24 +82,64 @@ void ReplayBuffer::retain(GameId id, ReplayedGame game) {
 AddGamesResult ReplayBuffer::add_games(std::span<const GameRecord> records) {
     AddGamesResult result;
     for (const auto& record : records) {
-        if (record.rules.board_size != size_) {
-            result.rejected.push_back({record.game_id, "board_size", std::nullopt,
-                "expected " + std::to_string(size_.side()) + ", got " + std::to_string(record.rules.board_size.side())});
-            continue;
-        }
-        if (accepted_ids_.contains(record.game_id)) {
-            result.duplicates.push_back(record.game_id);
-            continue;
-        }
-        try {
-            retain(record.game_id, replay_game(record));
-            result.accepted.push_back(record.game_id);
-        } catch (const RecordError& error) {
-            result.rejected.push_back({record.game_id, error.field, error.line, error.what()});
-        }
+        add_game(record, result);
     }
     result.status = status();
     return result;
+}
+
+void ReplayBuffer::add_game(const GameRecord& record, ImportReport& report) {
+    if (record.rules.board_size != size_) {
+        report.rejected.push_back({record.game_id, "board_size", std::nullopt,
+            "expected " + std::to_string(size_.side()) + ", got " + std::to_string(record.rules.board_size.side())});
+        return;
+    }
+    if (has_accepted(record.game_id)) {
+        report.duplicates.push_back(record.game_id);
+        return;
+    }
+    try {
+        retain(record.game_id, replay_game(record));
+        report.accepted.push_back(record.game_id);
+    } catch (const RecordError& error) {
+        report.rejected.push_back({record.game_id, error.field, error.line, error.what()});
+    }
+}
+
+ReplayPools::ReplayPools(std::span<const ReplayPoolSpec> specs) {
+    if (specs.empty()) throw std::invalid_argument("pools must not be empty");
+    for (const auto& [size, config] : specs) {
+        if (!pools_.try_emplace(size.side(), size, config).second) {
+            throw std::invalid_argument("duplicate pool board_size: " + std::to_string(size.side()));
+        }
+    }
+}
+
+const ReplayBuffer& ReplayPools::at(BoardSize size) const {
+    const auto it = pools_.find(size.side());
+    if (it == pools_.end()) {
+        throw std::invalid_argument("unconfigured pool board_size: " + std::to_string(size.side()));
+    }
+    return it->second;
+}
+
+void ReplayPools::add_game(const GameRecord& record, ImportReport& report) {
+    const int side = record.rules.board_size.side();
+    const auto target = pools_.find(side);
+    if (target == pools_.end()) {
+        report.rejected.push_back({record.game_id, "board_size", std::nullopt,
+                                   "unconfigured pool board_size: " + std::to_string(side)});
+        return;
+    }
+    // 最多六个池，复用每池已接收过的 ID，避免另建一份需要同步的全局索引。
+    for (const auto& [other, pool] : pools_) {
+        if (other != side && pool.has_accepted(record.game_id)) {
+            report.rejected.push_back({record.game_id, "board_size", std::nullopt,
+                "game_id already accepted for " + std::to_string(other) + ", got " + std::to_string(side)});
+            return;
+        }
+    }
+    target->second.add_game(record, report);
 }
 
 TrainingBatch ReplayBuffer::sample_batch(std::int64_t B, int K, std::mt19937_64& rng,

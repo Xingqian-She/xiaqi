@@ -80,34 +80,29 @@ Json trial_fields(const TrialReport& report, const ResignOptions& options) {
             {"natural",group(report.natural)},{"exempt",group(report.exempt)}};
 }
 
-Json import_games(ReplayBuffer& pool, const Json& games) {
+Json import_games(ReplayPools& pools, const Json& games, std::optional<BoardSize> expected) {
+    if (expected) pools.at(*expected);
     if (!games.is_array()) throw std::invalid_argument("games must be an array");
     for (const auto& game : games) field<GameId>(game, "game_id");
-    std::vector<GameId> accepted, duplicates;
-    auto rejected = Json::array();
-    std::vector<GameRecord> records;
-    auto flush = [&] {
-        auto result = pool.add_games(records);
-        accepted.insert(accepted.end(), result.accepted.begin(), result.accepted.end());
-        duplicates.insert(duplicates.end(), result.duplicates.begin(), result.duplicates.end());
-        for (const auto& r : result.rejected) {
-            Json item{{"game_id", r.game_id}, {"field", r.field}, {"reason", r.reason}};
-            if (r.line) item["line"] = *r.line;
-            rejected.push_back(std::move(item));
-        }
-        records.clear();
-    };
+    ImportReport report;
     for (const auto& game : games) {
         try {
-            records.push_back(game_from_row(game));
+            const auto record = game_from_row(game);
+            if (expected && record.rules.board_size != *expected)
+                throw FieldError("board_size", "expected " + std::to_string(expected->side()) +
+                                               ", got " + std::to_string(record.rules.board_size.side()));
+            pools.add_game(record, report);
         } catch (const FieldError& e) {
-            flush();
-            rejected.push_back({{"game_id", game.at("game_id")}, {"reason", e.what()}, {"field", e.name}});
+            report.rejected.push_back({field<GameId>(game, "game_id"), e.name, std::nullopt, e.what()});
         }
     }
-    flush();
-    return {{"accepted", accepted}, {"duplicates", duplicates}, {"rejected", std::move(rejected)},
-            {"status", pool_fields(pool.status())}};
+    auto rejected = Json::array();
+    for (const auto& r : report.rejected) {
+        Json item{{"game_id", r.game_id}, {"field", r.field}, {"reason", r.reason}};
+        if (r.line) item["line"] = *r.line;
+        rejected.push_back(std::move(item));
+    }
+    return {{"accepted", report.accepted}, {"duplicates", report.duplicates}, {"rejected", std::move(rejected)}};
 }
 
 }  // namespace xiaqi::engine

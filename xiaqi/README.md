@@ -22,7 +22,7 @@ flowchart LR
 
 ## 选择棋盘尺寸
 
-复制 [small.toml](configs/small.toml)，把副本中 `[selfplay]` 的 `board_size` 改成 **9、11、13、15、17、19** 之一，使用整数。缺省为 9。每个实验固定一种尺寸，`resume` 会核对原配置。更换尺寸请用新实验名。棋盘边长为 N 时，pass 是 N²，策略宽度为 N²+1。默认手数上限为 2N²+1，模板显式设置的 `max_moves = 6` 在六种尺寸上都生效。[动作表](../src/go_env/README.md#棋盘尺寸与动作) · [配置预检](../src/engine/settings.cpp)
+复制 [small.toml](configs/small.toml)，把副本中 `[selfplay]` 的 `board_size` 改成 **9、11、13、15、17、19** 之一，使用整数。缺省为 9。每个实验固定采棋和训练的尺寸，`resume` 会核对原配置。更换采棋尺寸请用新实验名。棋盘边长为 N 时，pass 是 N²，策略宽度为 N²+1。默认手数上限为 2N²+1，模板显式设置的 `max_moves = 6` 在六种尺寸上都生效。[动作表](../src/go_env/README.md#棋盘尺寸与动作) · [配置预检](../src/engine/settings.cpp)
 
 例如把副本存为 `small-19.toml`，只改成 `board_size = 19`，在仓库根目录运行以下命令。
 
@@ -46,6 +46,37 @@ python launch.py viewer demo-19
 
 ```sh
 docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]board_size$' --output-on-failure
+```
+
+## 多个经验池共存
+
+单池配置 `[pool]` 只接收 `selfplay.board_size` 对应的棋谱。要从同一实验库回填多个尺寸，在新实验的 [small.toml](configs/small.toml) 副本中，把整个 `[pool]` 段替换成下面三段。两种写法互斥。
+
+```toml
+[[pools]]
+board_size = 9
+target_windows = 8
+min_train_windows = 4
+
+[[pools]]
+board_size = 13
+target_windows = 3
+min_train_windows = 2
+
+[[pools]]
+board_size = 19
+target_windows = 8
+min_train_windows = 4
+```
+
+每种尺寸只能声明一次，须包含当前采棋尺寸。每池要求 `1 ≤ min_train_windows ≤ target_windows`。目标和门槛均按实走起点计，整盘保留可略超目标。此例仍采 9 路、每步只从 9 路抽 4 个窗口。只有这个池的目标须容纳 `training.batch_size`。另外两个池接收已提交的棋谱，空池或未就绪都不阻止 9 路训练。
+
+[回填](pool.py)按最新 `game_id` 逐页读取，直到所有池分别达到目标或读完。读到未声明的尺寸时，报告棋谱 ID 和 `board_size` 并停止训练。引擎的 [`status` 和 `add_games`](../src/engine/协议.md#状态查询) 都返回各池的盘数、起点数和就绪状态。需要核对逐盘明细时，向 `status` 传 `include_games=true`。
+
+在构建好的环境中运行[三池验收](pool_test.py)。测试在临时库写入三个尺寸的短谱，给 13 路追加一盘 3 手棋，核对原来的两盘各 2 手棋被整盘淘汰，9 路仍有 8 个起点，19 路仍有 2 个起点。再分别以每页 1、2、10 盘重开引擎和数据库，按池对照相同 ID 和手数。
+
+```sh
+docker compose run --rm -T dev ctest --test-dir build -R '^engine[.]xiaqi[.]pool_test$' --output-on-failure
 ```
 
 ## 采棋、训练与混合运行
@@ -122,7 +153,7 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 | [宿主启动器](../launch.py) · [共享参数](cli.py) · [配置与锁](experiment.py) | [参数、路径、退出码](../launch_test.py) · [锁和索引](experiment_test.py) |
 | [生命周期](run.py) · [时间与数量](schedule.py) · [任务边界](tasks.py) | [时钟、回填与保存](schedule_test.py) · [前台中断与故障](run_test.py) |
 | [选档和发布](checkpoints.py) · [离线维护](maintenance.py) · [事件日志](events.py) | [真实恢复与磁盘故障](run_test.py) · [协议故障](../src/engine/protocol_test.py) |
-| [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [混合闭环](collection_test.py) · [六种尺寸与换色](board_size_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
+| [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [三池回填](pool_test.py) · [混合闭环](collection_test.py) · [六种尺寸与换色](board_size_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
 | [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
 
 ## 离线评估与换色对弈

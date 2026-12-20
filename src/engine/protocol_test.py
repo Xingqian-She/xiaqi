@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import shutil
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -11,7 +12,7 @@ from pathlib import Path
 
 from xiaqi.benchmark import probe_roots
 from xiaqi.database.store_test import TWO_PASSES
-from xiaqi.engine_client import open_engine
+from xiaqi.engine_client import DEFAULT_ENGINE, open_engine, result
 from xiaqi.evaluate import summarize
 
 
@@ -25,6 +26,15 @@ def settings(minimum=4):
 
 def game(id):
     return {**TWO_PASSES, "game_id": id}
+
+
+def multi_settings():
+    cfg = settings()
+    cfg["pools"] = [
+        dict(board_size=13, target_windows=3, min_train_windows=2),
+        dict(board_size=9, **cfg.pop("pool")),
+    ]
+    return cfg
 
 
 class ProtocolTest(unittest.IsolatedAsyncioTestCase):
@@ -106,6 +116,79 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(added["duplicates"], [])
             self.assertEqual([r["field"] for r in added["rejected"]], ["board_size", "board_size"])
             await engine.request("save_and_quit")
+
+    def test_pool_settings_fail_preflight_before_model_allocation(self):
+        cfg = multi_settings()
+        extra, primary = cfg["pools"]
+        for fields, reason in [
+            (dict(pool=primary), "exactly one"),
+            (dict(pools=[]), "empty"),
+            (dict(pools=[extra]), "board_size"),
+            (dict(pools=[primary, primary]), "duplicate"),
+            (dict(pools=[primary, dict(extra, board_size=10)]), "board_size"),
+            (dict(pools=[primary, dict(extra, board_size=True)]), "board_size"),
+            (dict(pools=[primary, dict(extra, min_train_windows=4)]), "min_train_windows"),
+            (dict(pools=[primary, dict(extra, typo=1)]), "unknown option"),
+            (dict(pools=[dict(primary, target_windows=3, min_train_windows=1)]), "batch_size"),
+        ]:
+            with self.subTest(fields=fields):
+                check = subprocess.run(
+                    [os.environ.get("XIAQI_ENGINE", DEFAULT_ENGINE), "--check", json.dumps({**cfg, **fields})],
+                    capture_output=True, text=True, timeout=15,
+                )
+                self.assertNotEqual(check.returncode, 0)
+                self.assertIn(reason, check.stderr)
+
+    async def test_mixed_import_receipts_and_only_the_active_pool_can_train(self):
+        thirteen = dict(game(3), board_size=13, record_text="169 169:1\n169")
+        async with open_engine(self.root, multi_settings(), lambda *_: None) as engine:
+            initial = result(await engine.request("status", include_games=True))
+            self.assertFalse(initial["pool_allocated"])
+            self.assertEqual([p["board_size"] for p in initial["pools"]], [13, 9])
+            for args in (dict(games=[thirteen, {"game_id": True}]), dict(games=[], board_size=19)):
+                self.assertEqual((await engine.request("add_games", **args))["error"]["code"], "invalid_request")
+            self.assertEqual(result(await engine.request("status", include_games=True)), initial)
+
+            other = dict(thirteen, board_size=19, game_id=4, record_text="361\n361")
+            invalid = dict(game(5), record_text="81\n81 81:0")
+            rows = [thirteen, other, game(1), {"game_id": 6}, invalid, thirteen, game(3), game(1)]
+            reply = result(await engine.request("add_games", games=rows))
+            self.assertEqual(reply["accepted"], [3, 1])
+            self.assertEqual(reply["duplicates"], [3, 1])
+            self.assertEqual([(r["game_id"], r["field"]) for r in reply["rejected"]],
+                             [(4, "board_size"), (6, "board_size"), (5, "record_text"), (3, "board_size")])
+            self.assertEqual([p["ready"] for p in reply["pools"]], [True, False])
+            self.assertTrue(all("games" not in p for p in reply["pools"]))
+            self.assertFalse(reply["status"]["ready"])
+            self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 0)
+            for command, args in (("train", dict(steps=1)), ("selfplay", dict(games=1))):
+                self.assertEqual((await engine.request(command, board_size=13, **args))["error"]["code"],
+                                 "invalid_request")
+            checked = result(await engine.request("add_games", board_size=13, games=[game(5), dict(thirteen, game_id=4)]))
+            self.assertEqual(checked["accepted"], [4])
+            self.assertEqual(checked["rejected"][0]["field"], "board_size")
+            self.assertEqual(result(await engine.request("add_games", games=[game(5)]))["accepted"], [5])
+            self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 1)
+            result(await engine.request("unload_replay_buffer"))
+            state = result(await engine.request("status", include_games=True))
+            self.assertEqual(state["pools"], initial["pools"])
+            self.assertFalse(state["pool_allocated"])
+            result(await engine.request("save_and_quit"))
+
+    async def test_all_six_pools_can_coexist_with_nineteen_as_the_training_board(self):
+        cfg = settings()
+        cfg["selfplay"]["board_size"] = 19
+        sizes = (9, 11, 13, 15, 17, 19)
+        pool = cfg.pop("pool")
+        cfg["pools"] = [dict(pool, board_size=n) for n in sizes]
+        games = [dict(game(n), board_size=n, record_text=f"{n*n} {n*n}:1\n{n*n}") for n in sizes]
+        games.append(dict(games[-1], game_id=20))
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            added = result(await engine.request("add_games", games=games))
+            self.assertEqual(added["accepted"], [*sizes, 20])
+            self.assertEqual([p["board_size"] for p in added["pools"] if p["ready"]], [19])
+            self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 1)
+            result(await engine.request("save_and_quit"))
 
     async def test_six_sizes_evaluation_and_default_move_limits(self):
         for n in (9, 11, 13, 15, 17, 19):

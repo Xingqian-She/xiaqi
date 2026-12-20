@@ -27,7 +27,28 @@ Session::Session(fs::path root, const Settings& settings)
       trainer_(settings.model, settings.device, settings.optimizer, settings.seed, settings.origin), selfplay_seeds_(settings.selfplay_seed) {}
 
 ReplayBufferStatus Session::pool_status() const {
-    return pool_ ? pool_->status() : ReplayBufferStatus{};
+    return pools_ ? pools_->at(settings_.selfplay.rules.board_size).status() : ReplayBufferStatus{};
+}
+
+Json Session::pool_states(bool include_games) const {
+    auto states = Json::array();
+    for (const auto& [size, config] : settings_.pools) {
+        const auto* pool = pools_ ? &pools_->at(size) : nullptr;
+        auto state = pool_fields(pool ? pool->status() : ReplayBufferStatus{});
+        state["board_size"] = size.side();
+        state["target_windows"] = config.target_windows;
+        state["min_train_windows"] = config.min_train_windows;
+        if (include_games) {
+            auto games = Json::array();
+            if (pool) {
+                for (const auto& [id, count] : pool->retained_games())
+                    games.push_back({{"game_id",id},{"move_count",count}});
+            }
+            state["games"] = std::move(games);
+        }
+        states.push_back(std::move(state));
+    }
+    return states;
 }
 
 bool Session::can_train() const {
@@ -41,7 +62,8 @@ bool Session::can_train() const {
 TrainMetrics Session::update(TrainingProgress progress) {
     const auto device = trainer_.model().device();
     if (device.is_cuda()) at::accelerator::resetPeakStats(device.index());
-    auto metrics = trainer_.sample_and_train(*pool_, settings_.training, progress);
+    const auto& pool = pools_->at(settings_.selfplay.rules.board_size);
+    auto metrics = trainer_.sample_and_train(pool, settings_.training, progress);
     if (device.is_cuda()) {
         auto stats = at::accelerator::getDeviceStats(device.index());
         metrics.peak_allocated_bytes = stats.allocated_bytes[0].peak;
@@ -266,10 +288,12 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
     }
     if (name == "status") {
         constexpr std::array locations{"fresh","device","cpu","disk","weights_only","failed_update"};
+        const bool details = args.contains("include_games") && field<bool>(args, "include_games");
         return {{"task",task},{"board_size",settings_.selfplay.rules.board_size.side()},
                 {"model_step",step()},{"pool",pool_fields(pool_status())},
+                {"pools",pool_states(details)},
                 {"optimizer_location",locations.at(static_cast<size_t>(trainer_.optimizer_location()))},
-                {"model_version",version()},{"pool_allocated",pool_.has_value()},
+                {"model_version",version()},{"pool_allocated",pools_.has_value()},
                 {"min_policy_visits",settings_.training.min_policy_visits},
                 {"last_checkpoint", last_checkpoint()}, {"last_save_error", last_save_error_}};
     }
@@ -279,12 +303,24 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         return {{"local_game_ids",std::move(ids)}};
     }
     if (name == "add_games") {
-        check_board_size(args);
-        if (!pool_) pool_.emplace(settings_.selfplay.rules.board_size, settings_.pool);
-        return import_games(*pool_, args.at("games"));
+        std::optional<BoardSize> expected;
+        if (args.contains("board_size")) expected = read_board_size(args);
+        const auto& games = args.at("games");
+        Json reply;
+        if (pools_) {
+            reply = import_games(*pools_, games, expected);
+        } else {
+            // 整条请求非法时，连首次分配状态也保持不变。
+            ReplayPools initial(settings_.pools);
+            reply = import_games(initial, games, expected);
+            pools_.emplace(std::move(initial));
+        }
+        reply["status"] = pool_fields(pool_status());
+        reply["pools"] = pool_states(false);
+        return reply;
     }
     if (name == "unload_replay_buffer") {
-        pool_.reset();
+        pools_.reset();
         return pool_fields(pool_status());
     }
     if (name == "load_checkpoint") {

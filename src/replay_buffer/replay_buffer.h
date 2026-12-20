@@ -32,11 +32,21 @@ struct RejectedGame {
     std::string reason;
 };
 
-struct AddGamesResult {
+/// 一批输入的逐盘回执。各列表内保持输入顺序，拒绝项可用同一 ID 修正重送。
+struct ImportReport {
     std::vector<GameId> accepted;     ///< 本次首次通过校验的 ID，含随后被淘汰的棋局。
-    std::vector<GameId> duplicates;   ///< 本池已接收过的 ID。
+    std::vector<GameId> duplicates;   ///< 同尺寸已接收过的 ID。
     std::vector<RejectedGame> rejected;
+};
+
+struct AddGamesResult : ImportReport {
     ReplayBufferStatus status;        ///< 处理完整批输入后的留存状态。
+};
+
+struct RetainedGame {
+    GameId game_id;
+    int move_count;  ///< 可抽起点恰为 [0, move_count)，零手棋也有一条记录。
+    bool operator==(const RetainedGame&) const = default;
 };
 
 struct WindowStart {
@@ -64,7 +74,7 @@ struct TrainingBatch {
     std::vector<BoardSymmetry> symmetries;  ///< 每行的坐标变换，与 starts 一一对应。
 };
 
-/// 一个实验的内存经验池。并发读写同一池或同一随机数引擎时由调用方同步。
+/// 一个尺寸的内存经验池。并发读写同一池或同一随机数引擎时由调用方同步。
 class ReplayBuffer {
 public:
     /// 建立固定为 size 的空池。要求 1 <= min_train_windows <= target_windows，否则抛出 std::invalid_argument。
@@ -75,6 +85,18 @@ public:
     /// 可在同批或后续调用重试被拒绝的 ID。同尺寸已接收的 ID 在池生命周期内一律归为重复。
     /// 若剔除最小 game_id 后仍有 target_windows 个起点，则整盘淘汰。零手棋贡献零个起点。
     AddGamesResult add_games(std::span<const GameRecord> records);
+
+    /// 按 add_games 的规则处理一盘，向借用的 report 追加一条回执，不清空已有结果。
+    void add_game(const GameRecord& record, ImportReport& report);
+
+    /// 已成功接收的 ID 即使被整盘淘汰也返回 true，拒绝项不占用 ID。
+    bool has_accepted(GameId id) const { return accepted_ids_.contains(id); }
+
+    /// 按 game_id 升序复制留存明细。无需就绪，不触碰采样随机流。
+    std::vector<RetainedGame> retained_games() const;
+
+    /// 返回建池时已校验的容量目标和开训门槛的副本。
+    ReplayBufferConfig config() const { return config_; }
 
     /// 返回留存整盘数、实走手数之和，以及是否达到 min_train_windows。
     ReplayBufferStatus status() const;
@@ -93,6 +115,29 @@ private:
     std::map<GameId, ReplayedGame> games_;
     std::unordered_set<GameId> accepted_ids_;
     std::int64_t window_count_ = 0;
+};
+
+struct ReplayPoolSpec {
+    BoardSize board_size;
+    ReplayBufferConfig config;
+};
+
+/// 同一棋谱库的分尺寸经验池。只允许通过 add_game 写入，读写并发由调用方同步。
+class ReplayPools {
+public:
+    /// 复制配置并建立空池。空列表、重复尺寸或非法容量与门槛抛 std::invalid_argument。
+    explicit ReplayPools(std::span<const ReplayPoolSpec> specs);
+
+    /// 逐盘按棋谱尺寸导入，向 report 追加一条回执。输入只在调用期间借用。
+    /// 未配置的尺寸或同一已接收 ID 换尺寸时拒绝，不改变任何池。其余沿用单池契约。
+    void add_game(const GameRecord& record, ImportReport& report);
+
+    /// 借用指定池以查询状态或抽样。未配置抛 std::invalid_argument。
+    /// 引用在本集合存续且未移动或赋值期间有效，后续导入可能改变所见内容。
+    const ReplayBuffer& at(BoardSize size) const;
+
+private:
+    std::map<int, ReplayBuffer> pools_;
 };
 
 }  // namespace xiaqi

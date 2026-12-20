@@ -194,8 +194,8 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                            slow_moves=delivery.slow_moves, fast_moves=delivery.fast_moves,
                            backups_per_second=info["root_backups"] / elapsed, **info)
                 if updates:
-                    pool = await refill_from_database(engine, store, cfg)
-                    report("timed_pool", **pool)
+                    pools = await refill_from_database(engine, store, cfg)
+                    report("timed_pool", **pools[cfg.board_size])
                     for step in range(1, updates + 1):
                         start = monotonic()
                         trained = _result(await engine.request("train", board_size=cfg.board_size, steps=1))
@@ -212,7 +212,7 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                 async with open_engine(exp.root, settings, log.trace, writer_fd=exp.writer_fd) as engine:
                     await load(engine, exp.root, cfg, latest(exp.root, cfg), collect=False)
                     restored = await refill_from_database(engine, store, cfg)
-                    if restored != pool:
+                    if restored != pools:
                         raise RuntimeError("恢复后经验池状态不一致")
                     report("restored", **_result(await engine.request("save_and_quit")))
             measurement = dict(games=n * count, updates=updates, collection_seconds=seconds,

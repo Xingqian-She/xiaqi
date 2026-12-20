@@ -4,6 +4,30 @@
 
 每个池构造时绑定一种 `BoardSize`，先逐盘核对尺寸再去重。尺寸不符的棋谱以 `board_size` 拒绝，既不登记新 ID，也不改变池内留存。`TrainingBatch.board_size` 沿用池的尺寸，观测为 `[B,18,N,N]`，策略目标为 `[B,K+1,N²+1]`。
 
+## 多个尺寸共用棋谱库
+
+用 `ReplayPools` 管理一个实验的池。按配置建立互异的尺寸，用 `add_game` 按棋谱尺寸逐盘分发，再通过 `at(size)` 借用只读的单池接口。下面的 `records` 是来自同一数据库、可以混排的 `GameRecord` 序列。
+
+```cpp
+using namespace xiaqi;
+const std::array specs{ReplayPoolSpec{kBoard9, {8, 4}}, ReplayPoolSpec{BoardSize{13}, {3, 2}}};
+ReplayPools pools(specs);
+ImportReport report;
+for (const auto& record : records) pools.add_game(record, report);
+const auto& pool = pools.at(kBoard9);
+const auto state = pool.status();
+if (report.rejected.empty() && state.ready && state.window_count >= 4) {
+    std::mt19937_64 rng(42);
+    auto batch = pool.sample_batch(4, 2, rng);
+}
+```
+
+同一 `game_id` 只能被一个尺寸接收。已接收 ID 即使淘汰后，同尺寸重送仍算重复，换尺寸重送会被拒绝。未声明的尺寸也会被拒绝。每个池独立执行下方的整盘淘汰和抽样规则。导入和抽样时由调用方同步访问，只有抽样会消费调用方传入的随机流。
+
+`retained_games()` 按 ID 从小到大复制留存的 `(game_id, move_count)`，包含零手棋。每盘的起点为 `t = 0 … move_count - 1`。这份明细可用于检查未就绪池，已就绪池还能用固定种子全抽对照 `TrainingBatch.starts`。[多池乱序与淘汰用例](replay_buffer_test.cpp) · [引擎状态查询](../engine/协议.md#状态查询) · [多池配置与回填](../../xiaqi/README.md#多个经验池共存)
+
+## 单池导入与抽样
+
 ```cpp
 #include "replay_buffer/replay_buffer.h"
 #include <array>

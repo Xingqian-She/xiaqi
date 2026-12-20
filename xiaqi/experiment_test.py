@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from .checkpoints import Snapshot, latest, publish
-from .experiment import locked_experiment, read_config
+from .experiment import locked_experiment, parse_config, read_config
 
 
 class ExperimentTest(unittest.TestCase):
@@ -74,3 +74,21 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(read_config(root, new=True), new)
             with self.assertRaisesRegex(ValueError, "原配置"):
                 read_config(root, new=True, source=small)
+
+    def test_pool_config_selects_the_training_size_and_binds_all_targets_to_identity(self):
+        small = Path("xiaqi/configs/small.toml").read_bytes()
+        extra = b"\n[[pools]]\nboard_size = 9\ntarget_windows = 3\nmin_train_windows = 2\n"
+        with self.assertRaisesRegex(ValueError, "pools"):
+            parse_config(small + extra, "test")
+        active = small.replace(b"board_size = 9", b"board_size = 19").replace(
+            b"[pool]", b"[[pools]]\nboard_size = 19"
+        ).replace(b"min_train_windows = 4", b"min_train_windows = 6")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = read_config(root, new=True, source=active + extra)
+            self.assertEqual(config.board_size, 19)
+            self.assertEqual(config.required_windows, 6)
+            self.assertEqual(config.pools[9]["target_windows"], 3)
+            (root / "config.toml").write_bytes(active + extra.replace(b"target_windows = 3", b"target_windows = 4"))
+            with self.assertRaisesRegex(ValueError, "原实验不符"):
+                read_config(root, new=False)

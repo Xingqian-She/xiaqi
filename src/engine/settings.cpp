@@ -16,11 +16,19 @@ void option(Json& object, const char* key, T& value) {
 void checked(const Json& object, const char* section) {
     if (!object.empty()) throw std::invalid_argument(std::string("unknown option: ") + section + "." + object.begin().key());
 }
+
+ReplayBufferConfig read_pool(Json pool) {
+    ReplayBufferConfig config{take<int64_t>(pool, "target_windows"), take<int64_t>(pool, "min_train_windows")};
+    checked(pool, "pool");
+    return config;
+}
 }  // namespace
 
 Settings read_settings(const Json& config) {
-    for (auto name : {"engine", "model", "optimizer", "training", "pool", "selfplay"})
+    for (auto name : {"engine", "model", "optimizer", "training", "selfplay"})
         if (!config.at(name).is_object()) throw std::invalid_argument(std::string("expected object: ") + name);
+    if (config.contains("pool") == config.contains("pools"))
+        throw std::invalid_argument("require exactly one of pool or pools");
     if (config.size() != 6) throw std::invalid_argument("unknown settings section");
     Settings s;
     auto engine = config.at("engine");
@@ -100,14 +108,23 @@ Settings read_settings(const Json& config) {
             throw std::invalid_argument("min_policy_visits conflicts with selfplay budget_mode");
     }
     checked(t,"training");
-    auto pool = config.at("pool");
-    s.pool = {take<int64_t>(pool,"target_windows"), take<int64_t>(pool,"min_train_windows")};
-    checked(pool,"pool");
-    if (s.training.batch_size > s.pool.target_windows)
+    const auto active = s.selfplay.rules.board_size;
+    if (config.contains("pool")) {
+        s.pools.push_back({active, read_pool(config.at("pool"))});
+    } else {
+        const auto& pools = config.at("pools");
+        if (!pools.is_array()) throw std::invalid_argument("pools must be an array");
+        for (auto pool : pools) {
+            const auto size = read_board_size(pool);
+            pool.erase("board_size");
+            s.pools.push_back({size, read_pool(std::move(pool))});
+        }
+    }
+    const ReplayPools validated(s.pools);
+    if (s.training.batch_size > validated.at(active).config().target_windows)
         throw std::invalid_argument("batch_size exceeds target_windows");
     s.model.validate();
     s.optimizer.validate();
-    ReplayBuffer{s.selfplay.rules.board_size, s.pool};
     s.training.validate();
     return s;
 }

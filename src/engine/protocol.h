@@ -12,13 +12,14 @@ struct Settings {
     AdamWSettings optimizer;
     StepOptions training;
     SelfPlayOptions selfplay;
-    ReplayBufferConfig pool{};
+    std::vector<ReplayPoolSpec> pools;  ///< 按配置顺序，必含 selfplay.rules.board_size。
     torch::Device device = torch::kCPU;
     int64_t seed = 0;
     int64_t selfplay_seed = 0;  ///< 只控制新盘的随机流，独立于模型初始化与训练采样。
 };
 
-/// 校验 engine/model/optimizer/training/pool 及 selfplay，拒绝未知字段。策略门槛由采棋预算推导。
+/// 校验 engine/model/optimizer/training/selfplay 及互斥的单池 pool 或多池 pools，拒绝未知字段。
+/// 单池绑定采棋尺寸。多池尺寸不可重复，只有当前采棋尺寸的池须容纳训练 batch。策略门槛由采棋预算推导。
 /// selfplay.board_size 缺省为 9。按本盘尺寸构造默认规则后应用显式贴目和手数上限。
 /// 同步借用配置，字段非法抛 invalid_argument。
 Settings read_settings(const Json& config);
@@ -34,8 +35,8 @@ Json metric_fields(const TrainMetrics& metrics);
 Json finished_fields(const FinishedGame& game);
 /// 全轮自然完局和随机豁免子集各档的首次触发统计，turns 是实际使用的连续回合数。
 Json trial_fields(const TrialReport& report, const ResignOptions& options);
-/// 输入为已提交的行；结构错误带整型 ID 时逐盘拒绝。缺少整型 ID 时整条请求失败。
-/// 复盘、整盘淘汰与 ID 去重由借用的池负责；返回各列表及最终留存状态。
-Json import_games(ReplayBuffer& pool, const Json& games);
+/// 同步借用混排的已提交行。指定的 expected 尺寸未声明或任一行缺少整型 ID 时整条请求失败，不入池。
+/// expected 非空时只接受该尺寸。按原顺序返回 accepted、duplicates 和 rejected，成功项写入对应池。
+Json import_games(ReplayPools& pools, const Json& games, std::optional<BoardSize> expected);
 
 }  // namespace xiaqi::engine

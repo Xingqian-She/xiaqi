@@ -54,9 +54,9 @@ async def _schedule(tasks: Tasks, store: GameStore, show: int) -> None:
     pending, remaining = source.round_id, source.remaining
     sampler = random.Random(tasks.log.run_id)
     required = config.required_windows
-    pool = None
+    pools = {}
     if mode != "collect" and not budget.finished():
-        pool = await refill_from_database(tasks.engine, store, config, budget.stop)
+        pools = await refill_from_database(tasks.engine, store, config, budget.stop)
     water = store.latest_game_id()
     while not budget.finished():
         if mode != "collect":
@@ -79,9 +79,9 @@ async def _schedule(tasks: Tasks, store: GameStore, show: int) -> None:
                         break
                     if left:
                         raise RuntimeError(f"未完成本轮，仍缺 {left} 盘")
-                    pool = await import_page(tasks.engine, committed)
+                    pools = await import_page(tasks.engine, committed)
                     water = store.latest_game_id()
-                if pool["window_count"] < required:
+                if pools[config.board_size]["window_count"] < required:
                     store.skip(turn.id)
                     continue
                 pending, remaining = turn.id, config.train_steps_per_round
@@ -89,8 +89,9 @@ async def _schedule(tasks: Tasks, store: GameStore, show: int) -> None:
                 pending, remaining = turn.id, config.train_steps_per_round
             elif turn:
                 warn("切换纯训练将改变权重，未完成采棋轮保留已有棋谱，下次混合重新开轮")
-        if pool["window_count"] < required:
-            raise RuntimeError(f"开训还缺 {required - pool['window_count']} 个起点")
+        available = pools[config.board_size]["window_count"]
+        if available < required:
+            raise RuntimeError(f"{config.board_size} 路开训还缺 {required - available} 个起点")
         if budget.finished():
             break
         next_remaining = max(0, remaining - 1)

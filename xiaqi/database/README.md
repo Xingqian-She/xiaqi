@@ -6,6 +6,8 @@
 
 `GameStore.append_game(game)` 为每盘开启独立事务。输入是含 `record_text` 和元信息的映射，数据库分配 `game_id`，提交成功后返回该 ID。`GameStore.pages(page_size)` 从最新 ID 开始，以前一页的最小 ID 为游标降序读取已提交整盘。棋谱的逐手合法性由 C++ 入池时复盘核对。[字段与正文](棋谱格式.md) · [提交失败、分页与重开用例](store_test.py)
 
+各尺寸共用一张 `games` 表和同一组 ID。每页可包含多种尺寸。[回填](../pool.py)将整页交给引擎，核对逐盘回执，并在全部已配置的池分别达到容量目标或读尽时停止。某个尺寸缺少棋谱时，可能需要读完整个库。[多池配置与测试](../README.md#多个经验池共存)
+
 ```python
 from xiaqi.database import open_database
 from xiaqi.experiment import locked_experiment

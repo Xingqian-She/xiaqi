@@ -76,15 +76,20 @@ class RunConfig:
 
     @property
     def board_size(self) -> int:
-        """本实验自对弈、回填与训练共用的边长。支持范围由引擎启动时校验。"""
+        """本实验自对弈和单池训练使用的边长。回填另按每盘尺寸入池。"""
         return self.engine_settings["selfplay"]["board_size"]
 
     @property
+    def pools(self) -> dict[int, dict[str, int]]:
+        """引擎预检通过后，按边长查各池的目标与门槛。单池配置只绑定当前采棋尺寸。"""
+        if "pool" in self.engine_settings:
+            return {self.board_size: self.engine_settings["pool"]}
+        return {pool["board_size"]: pool for pool in self.engine_settings["pools"]}
+
+    @property
     def required_windows(self) -> int:
-        """同时满足经验池就绪与整批无放回抽样的最小起点数。"""
-        return max(
-            self.engine_settings["pool"]["min_train_windows"], self.engine_settings["training"]["batch_size"]
-        )
+        """当前训练池同时满足就绪与整批无放回抽样的最小起点数。"""
+        return max(self.pools[self.board_size]["min_train_windows"], self.engine_settings["training"]["batch_size"])
 
     @property
     def identity(self) -> dict[str, str]:
@@ -118,14 +123,18 @@ def atomic_write(path: Path, data: bytes) -> None:
 
 
 def parse_config(data: bytes, experiment_id: str) -> RunConfig:
-    """解析 TOML 调度字段，把 selfplay.board_size（缺省 9）计入实验身份。引擎字段由 C++ read_settings 统一校验。"""
+    """解析 TOML 调度字段，采棋边长（缺省 9）与所有池配置计入实验身份。
+
+    [pool] 与 [[pools]] 须二选一，结构错误抛 ValueError。池尺寸、容量等由 C++ read_settings 统一校验。
+    """
     document = tomllib.loads(data.decode("utf-8"))
     run = document.pop("run")
     document.pop("benchmark", None)  # 计时报告不属于引擎参数。
-    if set(document) != {"engine", "pool", "training", "model", "optimizer", "selfplay"} or not all(
-        isinstance(v, dict) for v in document.values()
+    core = {"engine", "training", "model", "optimizer", "selfplay"}
+    if set(document) not in (core | {"pool"}, core | {"pools"}) or not all(
+        isinstance(v, list if k == "pools" else dict) for k, v in document.items()
     ):
-        raise ValueError("需要 engine/model/optimizer/training/selfplay/pool 六个配置段")
+        raise ValueError("需要 engine/model/optimizer/training/selfplay 及 [pool] 或 [[pools]] 之一")
     if {"experiment_id", "config_hash"} & document["engine"].keys():
         raise ValueError("实验身份由程序管理")
     positive = ("steps", "checkpoint_interval_seconds", "page_size", "games_per_round", "train_steps_per_round")
