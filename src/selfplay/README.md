@@ -2,6 +2,8 @@
 
 一次 `SelfPlay` 任务按 `options.rules.board_size` 固定[一种尺寸](../go_env/README.md#棋盘尺寸与动作)，默认 9 路。探测起点须与任务同尺寸。单盘评估器通过 [observation_board_size](../go_observation/README.md) 读取观测尺寸，策略和原始 logits 均有 N²+1 项。完局从真实环境取得本盘尺寸、贴目和生效的手数上限。[尺寸校验与完局复盘测试](selfplay_test.cpp)
 
+引擎按[本次请求的尺寸](../engine/README.md#按请求选择采棋尺寸)选取整套参数。[`SelfPlay::options()`](selfplay.h) 返回任务实际使用的只读配置，包含本次认输覆盖项。任务结束后，下一次请求从实验配置重新取值。[参数继承](../engine/settings_test.cpp) · [切换与中断](../engine/multi_selfplay_test.py)
+
 `model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对段内动作前缀读出末位 logits 和胜负价值。适配器沿动作轴做 softmax，把整批先验和价值一次传回 CPU，复盘时另保留原始 logits。价值采用末位轮到一方的视角。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
 
 `SelfPlay` 每轮从各盘收一项请求，分别合批真实根、段起点和段内后缀。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，段长必须为正。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)

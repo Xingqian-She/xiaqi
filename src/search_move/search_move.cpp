@@ -117,13 +117,21 @@ double SelfPlaySearchOptions::move_temperature(BoardSize size, int played) const
 void SelfPlaySearchOptions::validate() const {
     if (budget_mode != SearchBudgetMode::Fixed && budget_mode != SearchBudgetMode::Mixed)
         throw std::invalid_argument("unknown self-play budget mode");
-    if (max_depth < 0 || segment_length <= 0 ||
-        (temperature_end && !(*temperature_end >= 0 && *temperature_end <= temperature)) ||
-        !(noise_fraction >= 0 && noise_fraction <= 1) ||
-        !std::isfinite(noise_concentration) || noise_concentration <= 0 ||
-        fixed_budget < 1 || fast_budget < 1 || slow_budget <= fast_budget ||
-        !(slow_probability >= 0 && slow_probability <= 1) || !std::isfinite(temperature) || temperature < 0)
-        throw std::invalid_argument("invalid self-play search options");
+    if (max_depth < 0) throw std::invalid_argument("max_depth must be nonnegative");
+    if (segment_length <= 0) throw std::invalid_argument("segment_length must be positive");
+    if (!std::isfinite(temperature) || temperature < 0)
+        throw std::invalid_argument("temperature must be finite and nonnegative");
+    if (temperature_end && !(*temperature_end >= 0 && *temperature_end <= temperature))
+        throw std::invalid_argument("temperature_end must be in [0,temperature]");
+    if (!(noise_fraction >= 0 && noise_fraction <= 1))
+        throw std::invalid_argument("root_noise_fraction must be in [0,1]");
+    if (!std::isfinite(noise_concentration) || noise_concentration <= 0)
+        throw std::invalid_argument("root_noise_concentration must be finite and positive");
+    if (fixed_budget < 1) throw std::invalid_argument("fixed_budget must be positive");
+    if (fast_budget < 1 || slow_budget <= fast_budget)
+        throw std::invalid_argument("expected 0 < fast_budget < slow_budget");
+    if (!(slow_probability >= 0 && slow_probability <= 1))
+        throw std::invalid_argument("slow_probability must be in [0,1]");
 }
 
 int SelfPlaySearchOptions::maximum_budget() const {

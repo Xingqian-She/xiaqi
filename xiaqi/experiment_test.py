@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from .checkpoints import Snapshot, latest, publish
-from .experiment import locked_experiment, parse_config, read_config
+from .experiment import locked_experiment, parse_config, read_config, selfplay_fields
 
 
 class ExperimentTest(unittest.TestCase):
@@ -74,6 +74,45 @@ class ExperimentTest(unittest.TestCase):
             self.assertEqual(read_config(root, new=True), new)
             with self.assertRaisesRegex(ValueError, "原配置"):
                 read_config(root, new=True, source=small)
+
+    def test_selfplay_fields_do_not_leak_between_sizes_and_all_overrides_bind_identity(self):
+        small = Path("xiaqi/configs/small.toml").read_bytes()
+        source = small.replace(b"[pool]", b"[[pools]]\nboard_size = 9") + b"""
+[[pools]]
+board_size = 19
+target_windows = 8
+min_train_windows = 4
+[selfplay.by_size."9"]
+parallel_games = 3
+komi = 0.5
+[selfplay.by_size."19"]
+segment_length = 1
+use_kv_cache = false
+"""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cfg = read_config(root, new=True, source=source)
+            self.assertEqual(cfg.parallel_games, 3)
+            self.assertEqual(cfg.selfplay["komi"], 0.5)
+            self.assertNotIn("by_size", cfg.selfplay)
+            self.assertNotIn("segment_length", cfg.selfplay)
+            other = selfplay_fields(cfg.engine_settings["selfplay"], 19)
+            self.assertEqual((other["board_size"], other["parallel_games"], other["segment_length"]), (19, 2, 1))
+            self.assertFalse(other["use_kv_cache"])
+            self.assertNotIn("komi", other)
+            other["segment_length"] = 99
+            self.assertEqual(read_config(root, new=False), cfg)
+            (root / "config.toml").write_bytes(source.replace(b"segment_length = 1", b"segment_length = 2"))
+            with self.assertRaisesRegex(ValueError, "原实验不符"):
+                read_config(root, new=False)
+
+    def test_auto_resignation_uses_the_default_sizes_effective_turns(self):
+        src = Path("xiaqi/configs/small.toml").read_bytes().replace(
+            b"[selfplay]", b"[selfplay]\nresign_turns = 1"
+        ) + b'\nresign_policy = "auto_v1"\n[selfplay.by_size."9"]\nresign_turns = 3\n'
+        self.assertEqual(parse_config(src, "test").selfplay["resign_turns"], 3)
+        with self.assertRaisesRegex(ValueError, "resign_turns"):
+            parse_config(src.replace(b"resign_turns = 3", b"resign_turns = 2"), "test")
 
     def test_pool_config_selects_the_training_size_and_binds_all_targets_to_identity(self):
         small = Path("xiaqi/configs/small.toml").read_bytes()

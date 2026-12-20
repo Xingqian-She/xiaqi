@@ -22,7 +22,7 @@ flowchart LR
 
 ## 选择棋盘尺寸
 
-复制 [small.toml](configs/small.toml)，把副本中 `[selfplay]` 的 `board_size` 改成 **9、11、13、15、17、19** 之一，使用整数。缺省为 9。每个实验固定采棋和训练的尺寸，`resume` 会核对原配置。更换采棋尺寸请用新实验名。棋盘边长为 N 时，pass 是 N²，策略宽度为 N²+1。默认手数上限为 2N²+1，模板显式设置的 `max_moves = 6` 在六种尺寸上都生效。[动作表](../src/go_env/README.md#棋盘尺寸与动作) · [配置预检](../src/engine/settings.cpp)
+复制 [small.toml](configs/small.toml)，把副本中 `[selfplay]` 的 `board_size` 改成 **9、11、13、15、17、19** 之一，使用整数。缺省为 9。`launch.py` 按实验默认尺寸采棋和训练，`resume` 核对原配置。命令行更换默认尺寸请用新实验名。直接调用引擎时可以[按请求切换尺寸](#按尺寸配置自对弈)。棋盘边长为 N 时，pass 是 N²，策略宽度为 N²+1。默认手数上限为 2N²+1，模板显式设置的 `max_moves = 6` 在六种尺寸上都生效。[动作表](../src/go_env/README.md#棋盘尺寸与动作) · [配置预检](../src/engine/settings.cpp)
 
 例如把副本存为 `small-19.toml`，只改成 `board_size = 19`，在仓库根目录运行以下命令。
 
@@ -69,7 +69,9 @@ target_windows = 8
 min_train_windows = 4
 ```
 
-每种尺寸只能声明一次，须包含当前采棋尺寸。每池要求 `1 ≤ min_train_windows ≤ target_windows`。目标和门槛均按实走起点计，整盘保留可略超目标。此例仍采 9 路、每步只从 9 路抽 4 个窗口。只有这个池的目标须容纳 `training.batch_size`。另外两个池接收已提交的棋谱，空池或未就绪都不阻止 9 路训练。
+每种尺寸只能声明一次，须包含默认尺寸。每池要求 `1 ≤ min_train_windows ≤ target_windows`。目标和门槛均按实走起点计，整盘保留可略超目标。此例中 `launch.py` 仍采 9 路、每步只从 9 路抽 4 个窗口。只有这个池的目标须容纳 `training.batch_size`。另外两个池接收已提交的棋谱，空池或未就绪都不阻止 9 路训练。
+
+直接调用引擎时可用 [`train.batches`](../src/engine/README.md#指定训练池) 按请求选池，分别设置每步窗口数、分块大小、展开长度和策略门槛。`launch.py` 的训练请求仍使用默认池。
 
 [回填](pool.py)按最新 `game_id` 逐页读取，直到所有池分别达到目标或读完。读到未声明的尺寸时，报告棋谱 ID 和 `board_size` 并停止训练。引擎的 [`status` 和 `add_games`](../src/engine/协议.md#状态查询) 都返回各池的盘数、起点数和就绪状态。需要核对逐盘明细时，向 `status` 传 `include_games=true`。
 
@@ -78,6 +80,48 @@ min_train_windows = 4
 ```sh
 docker compose run --rm -T dev ctest --test-dir build -R '^engine[.]xiaqi[.]pool_test$' --output-on-failure
 ```
+
+## 按尺寸配置自对弈
+
+在上面的[多池示例](#多个经验池共存)中，把 `[selfplay]` 段替换成以下内容。继续使用 `small.toml` 里的 CPU 小模型。先写公共参数，再只写各尺寸需要修改的字段。
+
+```toml
+[selfplay]
+board_size = 9
+max_moves = 2
+max_depth = 3
+segment_length = 5
+parallel_games = 2
+inference_batch_size = 2
+fixed_budget = 4
+use_kv_cache = true
+
+[selfplay.by_size."13"]
+segment_length = 2
+
+[selfplay.by_size."19"]
+segment_length = 1
+budget_mode = "mixed"
+fast_budget = 2
+slow_budget = 8
+slow_probability = 1.0
+parallel_games = 1
+inference_batch_size = 1
+```
+
+| 尺寸 | 搜索段长 | 每手预算 | 并行盘数 | 默认策略门槛 |
+|---|---:|---|---:|---:|
+| 9 路 | 5 | 固定 4 | 2 | 1 |
+| 13 路 | 2 | 固定 4 | 2 | 1 |
+| 19 路 | 1 | 混合 2 和 8，本例总选慢搜 | 1 | 8 |
+
+`segment_length` 为正整数，决定搜索每隔几手重新编码真实棋盘。`max_depth` 限制整树深度，`training.unroll` 和训练请求的 `unroll` 控制训练展开长度，三者独立。以上数值用于短局验收。
+
+**继承规则。** 引擎先按目标尺寸构造默认值，再应用公共字段和该尺寸的覆盖项。省略两层的 `max_moves` 时，9 路上限为 163 手，19 路为 723 手。显式写在公共段的 2 手上限则对所有未覆盖的尺寸生效。也可给默认尺寸添加 `[selfplay.by_size."9"]`，其他尺寸不会继承它。
+
+除选择尺寸的 `board_size` 外，棋规、预算、深度、温度、根噪声、认输、并行、缓存和性能统计等所有自对弈选项都能单独覆盖。表名用已声明池的十进制边长，表内不能再写 `board_size` 或 `by_size`。启动时逐个检查合并后的参数。混合预算要求 `0 < fast_budget < slow_budget`，设置终温时须满足 `0 ≤ temperature_end ≤ temperature`。
+
+[引擎请求示例](../src/engine/README.md#按请求选择采棋尺寸)展示如何在同一进程切换尺寸。Python 调度、复盘标记、基准测试和评估使用[默认尺寸的生效配置](experiment.py)。`auto_v1` 要求该尺寸的 `resign_turns = 3`。所有尺寸的配置都参与实验身份核对。
 
 ## 采棋、训练与混合运行
 

@@ -27,7 +27,7 @@ Session::Session(fs::path root, const Settings& settings)
       trainer_(settings.model, settings.device, settings.optimizer, settings.seed, settings.origin), selfplay_seeds_(settings.selfplay_seed) {}
 
 ReplayBufferStatus Session::pool_status() const {
-    return pools_ ? pools_->at(settings_.selfplay.rules.board_size).status() : ReplayBufferStatus{};
+    return pools_ ? pools_->at(settings_.default_size).status() : ReplayBufferStatus{};
 }
 
 Json Session::pool_states(bool include_games) const {
@@ -51,19 +51,27 @@ Json Session::pool_states(bool include_games) const {
     return states;
 }
 
-bool Session::can_train() const {
+std::vector<PoolBatch> Session::training_plan(const Json& request) const {
+    if (request.contains("batches")) {
+        if (request.contains("board_size")) throw FieldError("board_size", "cannot be combined with batches");
+        return read_batches(request.at("batches"), settings_);
+    }
+    check_default_size(request);
+    return {{settings_.default_size, settings_.training}};
+}
+
+std::vector<PoolDeficit> Session::deficits(std::span<const PoolBatch> plan) const {
     if (trainer_.optimizer_location() == OptimizerLocation::WeightsOnly) throw std::logic_error("training_state_required");
     if (trainer_.optimizer_location() == OptimizerLocation::FailedUpdate)
         throw std::logic_error("failed optimizer update requires checkpoint recovery");
-    auto s = pool_status();
-    return s.ready && s.window_count >= settings_.training.batch_size;
+    if (!pools_) return training_deficits(ReplayPools(settings_.pools), plan);
+    return training_deficits(*pools_, plan);
 }
 
-TrainMetrics Session::update(TrainingProgress progress) {
+TrainMetrics Session::update(std::span<const PoolBatch> plan, TrainingProgress progress) {
     const auto device = trainer_.model().device();
     if (device.is_cuda()) at::accelerator::resetPeakStats(device.index());
-    const auto& pool = pools_->at(settings_.selfplay.rules.board_size);
-    auto metrics = trainer_.sample_and_train(pool, settings_.training, progress);
+    auto metrics = trainer_.sample_and_train(pools_.value(), plan, progress);
     if (device.is_cuda()) {
         auto stats = at::accelerator::getDeviceStats(device.index());
         metrics.peak_allocated_bytes = stats.allocated_bytes[0].peak;
@@ -73,19 +81,22 @@ TrainMetrics Session::update(TrainingProgress progress) {
     return metrics;
 }
 
-void Session::check_board_size(const Json& request) const {
+void Session::check_default_size(const Json& request) const {
     if (!request.contains("board_size")) return;
     const auto actual = read_board_size(request);
-    const auto expected = settings_.selfplay.rules.board_size;
+    const auto expected = settings_.default_size;
     if (actual != expected)
         throw FieldError("board_size", "expected " + std::to_string(expected.side()) +
                          ", got " + std::to_string(actual.side()));
 }
 
+const SelfPlayOptions& Session::request_selfplay(const Json& request) const {
+    return settings_.selfplay_for(request.contains("board_size") ? read_board_size(request) : settings_.default_size);
+}
+
 void Session::begin_selfplay(int games, const Json& request) {
-    check_board_size(request);
+    auto options = request_selfplay(request);
     if (games < 1) throw std::invalid_argument("games must be positive");
-    auto options = settings_.selfplay;
     if (request.contains("partial_round")) options.partial_round = field<bool>(request,"partial_round");
     if (request.contains("collection_id")) {
         auto serial = field<uint64_t>(request, "collection_id");
@@ -132,14 +143,15 @@ void Session::begin_selfplay(int games, const Json& request) {
 void Session::advance_selfplay(const OnFinishedGame& on_game) { collection_->advance(on_game); }
 
 Json Session::end_selfplay() {
-    Json result{{"completed_games",0}, {"model_step",step()}, {"model_version",version()},
-                {"board_size",settings_.selfplay.rules.board_size.side()}};
+    Json result{{"completed_games",0}, {"model_step",step()}, {"model_version",version()}};
     if (!collection_) return result;
+    const auto& options = collection_->options();
+    result["board_size"] = options.rules.board_size.side();
     result["completed_games"] = collection_->completed();
     result["started_games"] = collection_->started();
     if (const auto& report = collection_->trial_report())
-        result["resignation"] = trial_fields(*report,collection_->resignation());
-    result["slow_budget"] = settings_.selfplay.search.slow_budget;
+        result["resignation"] = trial_fields(*report,options.resignation);
+    result["slow_budget"] = options.search.slow_budget;
     result["simulations"] = collection_->simulations();
     result["prepared_roots"] = collection_->prepared_roots();
     result["cache_bytes"] = collection_->cache_bytes();
@@ -248,8 +260,8 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         return checkpoint_fields(write_weights(path,trainer_.model(),step(),trainer_.origin()));
     }
     if (name == "eval_move") {
-        check_board_size(args);
-        auto env = probe_position(settings_.selfplay.rules,args.at("prefix"));
+        check_default_size(args);
+        auto env = probe_position(settings_.selfplay_for(settings_.default_size).rules,args.at("prefix"));
         // 换色对弈统一预算并使用默认段长，双方各自的采棋参数不带入比赛。
         auto move = search_and_play(env,model_root_evaluator(trainer_.model()),SearchLimits{field<int>(args,"budget")});
         Json result{{"board_size",env.board_size().side()}, {"action",move->move.action},
@@ -264,12 +276,12 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         return {{"rows",value_probe(trainer_.model(),game_from_row(args.at("game")),settings_.training.mini_batch_size)}};
     }
     if (name == "search_probe") {
-        check_board_size(args);
+        const auto& options = request_selfplay(args);
         if (collection_) throw std::logic_error("selfplay already active");
         if (!args.at("prefixes").is_array()) throw std::invalid_argument("expected an array of probe histories");
         std::vector<GoEnv> roots;
         for (const auto& history : args.at("prefixes"))
-            roots.push_back(probe_position(settings_.selfplay.rules,history));
+            roots.push_back(probe_position(options.rules,history));
         int games = static_cast<int>(roots.size());
         if (!games) throw std::invalid_argument("empty probe");
         auto seed = settings_.selfplay_seed;
@@ -277,7 +289,7 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         trainer_.stage_optimizer_cpu();
         auto& model = trainer_.model();
         if (model.device().is_cuda()) at::accelerator::resetPeakStats(model.device().index());
-        collection_ = std::make_unique<SelfPlay>(model,settings_.selfplay,games,step(),0,seeds,std::move(roots));
+        collection_ = std::make_unique<SelfPlay>(model,options,games,step(),0,seeds,std::move(roots));
         try {
             while (collection_->completed() < games) collection_->advance({});
             return end_selfplay();
@@ -289,7 +301,7 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
     if (name == "status") {
         constexpr std::array locations{"fresh","device","cpu","disk","weights_only","failed_update"};
         const bool details = args.contains("include_games") && field<bool>(args, "include_games");
-        return {{"task",task},{"board_size",settings_.selfplay.rules.board_size.side()},
+        return {{"task",task},{"board_size",settings_.default_size.side()},
                 {"model_step",step()},{"pool",pool_fields(pool_status())},
                 {"pools",pool_states(details)},
                 {"optimizer_location",locations.at(static_cast<size_t>(trainer_.optimizer_location()))},

@@ -15,9 +15,22 @@ from .database import open_database
 from .engine_client import EngineClient, Message, open_engine
 from .engine_client import result as _result
 from .events import EventLog
-from .experiment import DEFAULT_CONFIG, locked_experiment, read_config
+from .experiment import DEFAULT_CONFIG, RunConfig, locked_experiment, parse_config, read_config, selfplay_fields
 from .pool import refill_from_database
 from .replay import replay
+from .run import validate_engine
+
+
+async def benchmark_config(root: Path, source: Path) -> RunConfig:
+    """在新基准实验的写锁内预检所有尺寸，成功后才安装本次读取的 TOML 和实验身份。
+
+    已有配置或引擎拒绝配置时抛 ValueError，不建库、不写配置。
+    """
+    if (root / "config.toml").exists():
+        raise ValueError("请使用新基准实验名")
+    original = source.read_bytes()
+    await validate_engine(parse_config(original, "0" * 32))
+    return read_config(root, new=True, source=original)
 
 
 def shadow_misses(traces: list[list[int]], capacity: int, across: bool, lru: bool) -> int:
@@ -103,7 +116,7 @@ def check_cache(result: Message) -> None:
 def measured_config(original: str, measurement: Message) -> str:
     """在原配置后附上实测数据。已有报告或预算模式不符时拒绝写入。"""
     doc = tomllib.loads(original)
-    if "benchmark" in doc or doc["selfplay"].get("budget_mode", "fixed") != measurement["budget_mode"]:
+    if "benchmark" in doc or selfplay_fields(doc["selfplay"]).get("budget_mode", "fixed") != measurement["budget_mode"]:
         raise ValueError("实测预算不符或已有计时报告")
     lines = [original.rstrip(), "", "[benchmark]"]
     lines.extend(f"{key} = {json.dumps(value, allow_nan=False)}" for key, value in measurement.items())
@@ -132,12 +145,10 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
     if groups < 1 or updates < 0:
         raise ValueError("groups 须为正，updates 不能为负")
     with locked_experiment(name, new=True) as exp:
-        if (exp.root / "config.toml").exists():
-            raise ValueError("请使用新基准实验名")
-        cfg = read_config(exp.root, new=True, source=config_file)
+        cfg = await benchmark_config(exp.root, config_file)
         settings = cfg.engine_settings
-        search = settings["selfplay"]
-        n = search["parallel_games"]
+        search = cfg.selfplay
+        n = cfg.parallel_games
         with open_database(exp, create=True) as store, EventLog(exp.root / "events.jsonl") as log:
             def report(kind: str, **data: object) -> None:
                 log.write(kind, data)

@@ -127,6 +127,7 @@ struct Job {
     std::string name;
     int64_t requested = 0, completed = 0;
     TrainingProgress progress;
+    std::vector<PoolBatch> batches;
 };
 
 Json engine_error(const std::exception& e, const Session& session) {
@@ -144,10 +145,12 @@ Json engine_error(const std::exception& e, const Session& session) {
 int serve(Session& session, const ServerObserver& observer) {
     Channel channel(observer);
     std::optional<Job> job;
-    auto finish = [&](Json reply, bool include_pool = false) {
+    auto finish = [&](Json reply) {
         if (job->name == "selfplay") reply["result"] = session.end_selfplay();
-        else reply["result"] = {{"completed_steps", job->completed}, {"model_step", session.step()}};
-        if (include_pool) reply["result"]["pool"] = pool_fields(session.pool_status());
+        else {
+            reply["result"]["completed_steps"] = job->completed;
+            reply["result"]["model_step"] = session.step();
+        }
         channel.finished(job->name);
         channel.send(job->id, std::move(reply));
         job.reset();
@@ -159,7 +162,7 @@ int serve(Session& session, const ServerObserver& observer) {
             try {
                 if (job->name == "train") {
                     if (observer.before_update) observer.before_update(session.step() + 1, session.model());
-                    auto event = metric_fields(session.update(job->progress));
+                    auto event = metric_fields(session.update(job->batches, job->progress));
                     event["model_version"] = session.version();
                     ++job->completed;
                     event["event"] = "train_metrics";
@@ -185,7 +188,7 @@ int serve(Session& session, const ServerObserver& observer) {
         try {
             if (name == "train") {
                 job = Job{id,name};
-                session.check_board_size(request);
+                job->batches = session.training_plan(request);
                 job->requested = field<int64_t>(request, "steps");
                 if (job->requested < 1) throw std::invalid_argument("steps must be positive");
                 if (request.contains("progress")) {
@@ -195,7 +198,19 @@ int serve(Session& session, const ServerObserver& observer) {
                     if (job->requested != 1 || id < 0 || round < 0 || left < 0 || (round > 0) != (left > 0))
                         throw std::invalid_argument("invalid training progress");
                 }
-                if (!session.can_train()) finish({{"ok", true}}, true);
+                auto deficits = session.deficits(job->batches);
+                if (!deficits.empty()) {
+                    Json reply{{"ok", true}};
+                    if (request.contains("batches")) {
+                        auto& missing = reply["result"]["deficits"];
+                        for (const auto& [size, available, required] : deficits)
+                            missing.push_back({{"board_size", size.side()}, {"window_count", available},
+                                               {"required_windows", required}, {"missing_windows", required - available}});
+                    } else {
+                        reply["result"]["pool"] = pool_fields(session.pool_status());
+                    }
+                    finish(std::move(reply));
+                }
                 continue;
             }
             if (name == "selfplay") {

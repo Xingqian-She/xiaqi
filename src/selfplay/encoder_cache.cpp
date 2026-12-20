@@ -6,8 +6,8 @@
 
 namespace xiaqi {
 void EncoderCacheOptions::validate() const {
-    if (bytes < 0 || forward_reserve_bytes < 0)
-        throw std::invalid_argument("invalid encoder cache budget");
+    if (bytes < 0) throw std::invalid_argument("encoder_cache_bytes must be nonnegative");
+    if (forward_reserve_bytes < 0) throw std::invalid_argument("forward_reserve_bytes must be nonnegative");
 }
 EncoderInput::EncoderInput(const torch::Tensor& obs) {
     observation_board_size(obs);

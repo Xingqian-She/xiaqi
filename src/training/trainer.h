@@ -1,19 +1,9 @@
 #pragma once
 
 #include "training/adamw_state.h"
-#include "training/loss.h"
+#include "training/step.h"
 
 namespace xiaqi {
-
-struct StepOptions {
-    int64_t batch_size = 4096;
-    int unroll = 5;
-    int64_t mini_batch_size = 32;
-    int64_t min_policy_visits = 1;  ///< 固定预算用 1，混合预算由调用方传入慢搜预算。
-
-    /// 要求正批量、正分块且整除，展开深度非负，策略门槛为正。无效时抛 invalid_argument。
-    void validate() const;
-};
 
 enum class OptimizerLocation { Fresh, Device, Cpu, Disk, WeightsOnly, FailedUpdate };
 
@@ -22,11 +12,6 @@ public:
     CheckpointSaveError(const std::string& reason, std::optional<CheckpointInfo> previous);
     std::optional<CheckpointInfo> last_checkpoint;
 };
-
-/// 对已有 CPU 批次执行完整反向。清除旧梯度，返回全批损失和计数，保留裁剪前参数梯度。
-/// mini_batch_size 须为正且整除 B。整批两头均无标签时抛 invalid_argument。
-/// 校验或反向异常时清空本次梯度，参数尚未更新。
-TrainMetrics backward_batch(PolicyValueModel& model, const TrainingBatch& batch, int64_t mini_batch_size);
 
 /// 持有一个在线模型与对应训练状态。所有调用串行，在完整更新或推理批次之间切换资源。
 class Trainer {
@@ -48,9 +33,15 @@ public:
     /// 整批无放回采一次，显式开启八对称。仅训练成功后提交采样状态和本步所属进度。
     /// 池门槛、参数错误沿用 sample_batch 契约。无效分块在抽样前抛 invalid_argument。
     TrainMetrics sample_and_train(const ReplayBuffer& pool, StepOptions options = {}, TrainingProgress progress = {});
-    /// 输入为已有 CPU TrainingBatch。成功时一次全局裁剪、一次 AdamW、步数加一，返回一条指标。
+    /// 同步借用多池和非空计划。按 training_deficits 校验，缺数据抛 logic_error，非法计划抛 invalid_argument。
+    /// 各池按序无放回抽样并逐行八对称，整步成功才一起提交采样器、progress 和新版本。失败规则同 train_step。
+    TrainMetrics sample_and_train(const ReplayPools& pools, std::span<const PoolBatch> plan,
+                                  TrainingProgress progress = {});
+    /// 输入和借用约束同 backward_batches。不消耗采样器。成功时一次全局裁剪、一次 AdamW、步数和版本各推进一次。
     /// 仅推理状态抛 logic_error("training_state_required")。更新前的异常清除临时梯度。
     /// 设备在 AdamW 改写参数期间报错时，须加载完整恢复点后继续。
+    TrainMetrics train_step(std::span<const BatchView> batches);
+    /// 等价于只传一个 BatchView 的 train_step。同步借用 CPU 批次。
     TrainMetrics train_step(const TrainingBatch& batch, int64_t mini_batch_size);
 
     /// 成功暂存后释放活优化器和梯度，模型留在原设备。重复调用或无历史时直接成功。
@@ -65,6 +56,11 @@ public:
     CheckpointInfo load_checkpoint(const std::filesystem::path& path, LoadMode mode = LoadMode::Resume,
                                    const std::string& expected_snapshot = {});
 private:
+    struct BatchSource {
+        const ReplayBuffer& pool;
+        StepOptions options;
+    };
+    TrainMetrics train_from(std::span<const BatchSource> sources, TrainingProgress progress);
     void require_usable_model() const;
     void require_training() const;
     void ensure_optimizer();

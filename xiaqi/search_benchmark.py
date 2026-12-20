@@ -7,11 +7,11 @@ from pathlib import Path
 from statistics import median
 from time import monotonic
 
-from .benchmark import probe_roots
+from .benchmark import benchmark_config, probe_roots
 from .checkpoints import Snapshot, publish
 from .engine_client import open_engine, result
 from .events import EventLog
-from .experiment import DEFAULT_CONFIG, locked_experiment, read_config
+from .experiment import DEFAULT_CONFIG, locked_experiment
 
 
 async def benchmark(name: str, source: Path, prefixes: Path | None, repeats: int) -> None:
@@ -23,10 +23,8 @@ async def benchmark(name: str, source: Path, prefixes: Path | None, repeats: int
     if repeats < 1:
         raise ValueError("至少需要一次测量")
     with locked_experiment(name, new=True) as exp:
-        if (exp.root / "config.toml").exists():
-            raise ValueError("请使用新基准实验名")
-        cfg = read_config(exp.root, new=True, source=source)
-        n = cfg.engine_settings["selfplay"]["parallel_games"]
+        cfg = await benchmark_config(exp.root, source)
+        n = cfg.parallel_games
         roots = json.loads(prefixes.read_bytes()) if prefixes else [[] for _ in range(n)]
         if not isinstance(roots, list) or len(roots) != n or not all(isinstance(p, list) for p in roots):
             raise ValueError("前缀数量须等于并发盘数")

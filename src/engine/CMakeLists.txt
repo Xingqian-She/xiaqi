@@ -10,9 +10,14 @@ add_executable(xiaqi_engine main.cpp)
 target_link_libraries(xiaqi_engine PRIVATE engine_runtime)
 
 if(BUILD_TESTING)
+    add_executable(engine_settings_test settings_test.cpp)
+    target_link_libraries(engine_settings_test PRIVATE engine_runtime Catch2::Catch2WithMain)
+    catch_discover_tests(engine_settings_test TEST_PREFIX "engine." PROPERTIES LABELS engine)
+
     add_executable(engine_test_driver test_driver.cpp)
     target_link_libraries(engine_test_driver PRIVATE engine_runtime)
-    foreach(suite IN ITEMS launch_test xiaqi.schedule_test src.engine.protocol_test xiaqi.experiment_test
+    foreach(suite IN ITEMS launch_test xiaqi.schedule_test src.engine.protocol_test src.engine.joint_train_test
+                           src.engine.multi_selfplay_test xiaqi.experiment_test
                            xiaqi.database.store_test xiaqi.pool_test xiaqi.run_test xiaqi.resignation_test)
         add_test(NAME engine.${suite} COMMAND "${Python3_EXECUTABLE}" -m unittest ${suite})
         set_tests_properties(engine.${suite} PROPERTIES LABELS engine WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"

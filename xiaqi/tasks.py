@@ -133,13 +133,13 @@ class Tasks:
 
     def _collection_health(self, turn: Round, stats: Message, delivery: GameDelivery) -> None:
         """逐请求统计缓存和吞吐。仅比较满并发的完整轮次，避免把补采尾盘当成性能下降。"""
-        options = self.saves.config.engine_settings["selfplay"]
+        options = self.saves.config.selfplay
         cache = stats["encoder_cache"]
         if not delivery.committed:
             return
         hits = cache["hits"] / max(1, cache["requests"])
         rate = sum(g["move_count"] for g in delivery.committed) / max(delivery.seconds, 1e-6)
-        full = len(delivery.committed) == turn.target >= options.get("parallel_games", 32)
+        full = len(delivery.committed) == turn.target >= self.saves.config.parallel_games
         problems = []
         if options.get("encoder_cache_bytes", 1):
             if cache["limit_bytes"] == 0:

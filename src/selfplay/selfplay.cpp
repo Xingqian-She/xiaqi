@@ -54,7 +54,8 @@ void SelfPlayOptions::validate() const {
     search.validate();
     resignation.validate();
     encoder_cache.validate();
-    if (parallel_games < 1 || inference_batch_size < 1) throw std::invalid_argument("invalid self-play batch size");
+    if (parallel_games < 1) throw std::invalid_argument("parallel_games must be positive");
+    if (inference_batch_size < 1) throw std::invalid_argument("inference_batch_size must be positive");
     GoEnv{rules};
 }
 

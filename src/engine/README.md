@@ -2,9 +2,42 @@
 
 Python 启动 `xiaqi_engine EXPERIMENT_DIR SETTINGS_JSON`，在同一进程内使用在线模型完成自对弈和训练。引擎持有训练器、独立的训练与采棋随机数发生器，以及按需创建的经验池。Python 管理实验目录、PostgreSQL 和事件日志。[可运行的实验示例](../../xiaqi/README.md)
 
-`selfplay.board_size` 固定采棋、单池训练和单手搜索的尺寸，缺省 9 路，允许[六种奇数边长](../go_env/README.md#棋盘尺寸与动作)。[单尺寸跨进程测试](../../xiaqi/board_size_test.py)核对采集、续训和新权重再采集。
+`selfplay.board_size` 指定采棋、训练和单手评估的默认尺寸，缺省 9 路，允许[六种奇数边长](../go_env/README.md#棋盘尺寸与动作)。[单尺寸跨进程测试](../../xiaqi/board_size_test.py)核对采集、续训和新权重再采集。
 
-通过 [`[[pools]]` 配置](../../xiaqi/README.md#多个经验池共存)声明多个尺寸后，`add_games` 可以在同一页交错导入不同尺寸的已提交棋谱。引擎用 [`ReplayPools`](../replay_buffer/README.md#多个尺寸共用棋谱库) 逐盘分发，`status` 返回各池状态。运行 `train` 时只检查和使用采棋尺寸对应的池。[回执与尺寸校验](protocol_test.py) · [多池重启测试](../../xiaqi/pool_test.py)
+通过 [`[[pools]]` 配置](../../xiaqi/README.md#多个经验池共存)声明多个尺寸后，`add_games` 可以在同一页交错导入不同尺寸的已提交棋谱。引擎用 [`ReplayPools`](../replay_buffer/README.md#多个尺寸共用棋谱库) 逐盘分发，`status` 返回各池状态。[回执与尺寸校验](protocol_test.py) · [多池重启测试](../../xiaqi/pool_test.py)
+
+## 按请求选择采棋尺寸
+
+使用[按尺寸配置自对弈](../../xiaqi/README.md#按尺寸配置自对弈)的 TOML 示例，依次发送下面的 JSONL。等每个请求结束后再发下一条。同一进程、同一权重依次采 9 路、探测并采 19 路、再采默认 9 路。
+
+```jsonl
+{"request_id":"s1","command":"selfplay","board_size":9,"games":2}
+{"request_id":"p1","command":"search_probe","board_size":19,"prefixes":[[]]}
+{"request_id":"s2","command":"selfplay","board_size":19,"games":2}
+{"request_id":"s3","command":"selfplay","games":2}
+```
+
+[Settings::selfplay_for](protocol.h) 只允许已配置池的尺寸，采棋和探测都可在首次导入前运行。每次任务从[预检通过的配置](settings.cpp)取得自己的规则和搜索参数。`game_finished.game.board_size` 和最终回执的 `board_size` 指本次采棋尺寸。`status` 的顶层尺寸仍为默认值。完局交付、提交和 `add_games` 导入分别进行。
+
+[真实引擎测试](multi_selfplay_test.py)覆盖段长切换、中断、六种棋规默认值和两池联合更新。按上例的前两批棋谱各取 4 个起点，9 路展开 2 手，19 路展开 0 手，核对 10 个策略标签和 14 个胜负标签。
+
+```sh
+docker compose run --rm -T dev ctest --test-dir build -R '^engine[.]src[.]engine[.]multi_selfplay_test$' --output-on-failure
+```
+
+## 指定训练池
+
+用 [`train.batches`](协议.md#训练与指标) 从已配置的池中任选一个或多个。下面的请求需要 9 路和 19 路各有至少 4 个起点且都已就绪。9 路展开 5 手，19 路展开 2 手，分 6 块完成[一次更新](../training/README.md#多个尺寸完成一次更新)。
+
+```jsonl
+{"request_id":"t1","command":"train","steps":1,"batches":[{"board_size":9,"batch_size":4,"mini_batch_size":2,"unroll":5},{"board_size":19,"batch_size":4,"mini_batch_size":1,"unroll":2}]}
+```
+
+省略 `batches` 时只训练默认池。各池的策略门槛按本池预算推导，可逐项指定 `min_policy_visits`。显式选池只影响本次请求。可在已构建的环境中运行以下测试，用真实 CPU 引擎核对选池、门槛、缺口和进度。[请求解码](settings.cpp) · [会话](session.cpp) · [测试数据与回执](joint_train_test.py)
+
+```sh
+docker compose run --rm -T dev ctest --test-dir build -R '^engine[.]src[.]engine[.]joint_train_test$' --output-on-failure
+```
 
 [`value_probe`](value_probe.cpp) 按输入棋谱的尺寸复盘，用深度 0 的训练窗口逐手评估价值。[`eval_move`](session.cpp) 使用单盘确定性搜索，终局时返回实际胜负和净目数。[命令契约](协议.md#采集与导入) · [离线评估与比赛](../../xiaqi/README.md#离线评估与换色对弈)
 

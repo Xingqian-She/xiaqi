@@ -39,7 +39,7 @@ async def evaluation_engine(name: str) -> AsyncIterator[tuple[EngineClient, Snap
         snap = latest(exp.root, cfg)
         async with open_engine(exp.root, cfg.engine_settings, lambda *_: None, writer_fd=exp.writer_fd) as engine:
             await load(engine, exp.root, cfg, snap, collect=True)
-            yield engine, snap, cfg.engine_settings["selfplay"]
+            yield engine, snap, cfg.selfplay
             result(await engine.request("save_and_quit"))
 
 

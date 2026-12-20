@@ -73,7 +73,7 @@ public:
     /// 只统计已完局，未请求试算时为空；借用至本任务析构。
     const std::optional<TrialReport>& trial_report() const { return report_; }
     /// 本次采集实际使用的配置，借用至任务析构。
-    const ResignOptions& resignation() const { return options_.resignation; }
+    const SelfPlayOptions& options() const { return options_; }
     /// 已开始数减去完成数即当前在途数。
     int started() const { return started_; }
     int completed() const { return completed_; }

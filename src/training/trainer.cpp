@@ -2,19 +2,6 @@
 #include <torch/cuda.h>
 
 namespace xiaqi {
-namespace {
-
-void check_chunk(int64_t B, int64_t m) {
-    if (B <= 0 || m <= 0 || B % m != 0) throw std::invalid_argument("mini_batch_size must divide positive B");
-}
-
-}  // namespace
-
-void StepOptions::validate() const {
-    check_chunk(batch_size, mini_batch_size);
-    if (unroll < 0 || min_policy_visits < 1)
-        throw std::invalid_argument("invalid unroll or min_policy_visits");
-}
 
 CheckpointSaveError::CheckpointSaveError(const std::string& reason, std::optional<CheckpointInfo> previous)
     : std::runtime_error(reason), last_checkpoint(std::move(previous)) {}
@@ -54,38 +41,39 @@ void Trainer::require_training() const {
     require_usable_model();
 }
 
-TrainMetrics backward_batch(PolicyValueModel& model, const TrainingBatch& batch, int64_t mini_batch_size) {
-    model.zero_grad(true);
-    try {
-        auto counts = count_labels(batch);
-        const auto B = batch.actions.size(0);
-        check_chunk(B, mini_batch_size);
-        if (counts.total == std::array<int64_t, HeadCount>{}) throw std::invalid_argument("batch has no supervision");
-        auto sums = torch::zeros({HeadCount, batch.actions.size(1) + 1}, torch::kFloat64);
-        model.train();
-        for (int64_t first = 0; first < B; first += mini_batch_size) {
-            auto rows = [&](const torch::Tensor& t) { return t.narrow(0, first, mini_batch_size).to(model.device()); };
-            auto predictions = model.forward(rows(batch.root_observation), rows(batch.actions), rows(batch.action_lengths));
-            auto block = loss_for_rows(predictions, batch, first, mini_batch_size, counts);
-            if (block.loss.defined()) block.loss.backward();
-            sums += block.sums;
-        }
-        return summarize_losses(counts, sums);
-    } catch (...) {
-        model.zero_grad(true);
-        throw;
-    }
-}
-
 TrainMetrics Trainer::sample_and_train(const ReplayBuffer& pool, StepOptions o, TrainingProgress progress) {
     require_training();
     o.validate();
+    return train_from(std::array{BatchSource{pool, o}}, progress);
+}
+
+TrainMetrics Trainer::sample_and_train(const ReplayPools& pools, std::span<const PoolBatch> plan,
+                                       TrainingProgress progress) {
+    require_training();
+    const auto deficits = training_deficits(pools, plan);
+    if (!deficits.empty())
+        throw std::logic_error("not enough training windows for board_size " +
+                               std::to_string(deficits.front().board_size.side()));
+    std::vector<BatchSource> sources;
+    for (const auto& [size, options] : plan) sources.push_back({pools.at(size), options});
+    return train_from(sources, progress);
+}
+
+TrainMetrics Trainer::train_from(std::span<const BatchSource> sources, TrainingProgress progress) {
     auto rng = sampler_;
-    auto batch = pool.sample_batch(o.batch_size, o.unroll, rng, {.augment_symmetries = true,
-                                                                 .min_policy_visits = o.min_policy_visits});
-    auto metrics = train_step(batch, o.mini_batch_size);
+    std::vector<TrainingBatch> batches;
+    std::vector<BatchView> views;
+    batches.reserve(sources.size());  // 追加后已有的 BatchView 仍引用原批次。
+    for (const auto& [pool, o] : sources) {
+        batches.push_back(pool.sample_batch(o.batch_size, o.unroll, rng,
+                                           {.augment_symmetries = true, .min_policy_visits = o.min_policy_visits}));
+        views.push_back({batches.back(), o.mini_batch_size});
+    }
+    auto metrics = train_step(views);
     sampler_ = rng;
     origin_.progress = progress;
+    for (size_t i = 0; i < sources.size(); ++i)
+        metrics.batches[i].min_policy_visits = sources[i].options.min_policy_visits;
     return metrics;
 }
 
@@ -100,9 +88,13 @@ void Trainer::ensure_optimizer() {
 }
 
 TrainMetrics Trainer::train_step(const TrainingBatch& batch, int64_t mini_batch_size) {
+    return train_step(std::array{BatchView{batch, mini_batch_size}});
+}
+
+TrainMetrics Trainer::train_step(std::span<const BatchView> batches) {
     require_training();
     auto version = snapshot_token();
-    auto metrics = backward_batch(*model_, batch, mini_batch_size);
+    auto metrics = backward_batches(*model_, batches);
     try {
         if (!std::isfinite(metrics.total_loss)) throw std::runtime_error("non-finite training loss");
         metrics.gradient_norm = clip_global_norm(model_->parameters());

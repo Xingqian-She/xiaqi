@@ -22,7 +22,105 @@ ReplayBufferConfig read_pool(Json pool) {
     checked(pool, "pool");
     return config;
 }
+
+// 两层复用同一套字段和类型检查。跨字段约束要等两层叠加后再校验。
+void apply_selfplay(Json p, SelfPlayOptions& options) {
+    if (!p.is_object()) throw std::invalid_argument("expected selfplay object");
+    auto& search = options.search;
+    if (p.contains("budget_mode")) {
+        const auto mode = take<std::string>(p, "budget_mode");
+        if (mode == "mixed") search.budget_mode = SearchBudgetMode::Mixed;
+        else if (mode == "fixed") search.budget_mode = SearchBudgetMode::Fixed;
+        else throw std::invalid_argument("unknown budget_mode: " + mode);
+    }
+    option(p, "max_depth", search.max_depth);
+    option(p, "segment_length", search.segment_length);
+    option(p, "root_noise_fraction", search.noise_fraction);
+    option(p, "root_noise_concentration", search.noise_concentration);
+    option(p, "temperature", search.temperature);
+    option(p, "fixed_budget", search.fixed_budget);
+    option(p, "fast_budget", search.fast_budget);
+    option(p, "slow_budget", search.slow_budget);
+    option(p, "slow_probability", search.slow_probability);
+    option(p, "parallel_games", options.parallel_games);
+    option(p, "inference_batch_size", options.inference_batch_size);
+    option(p, "profile_search", options.profile);
+    auto& cache = options.encoder_cache;
+    option(p, "encoder_cache_bytes", cache.bytes);
+    option(p, "forward_reserve_bytes", cache.forward_reserve_bytes);
+    option(p, "cache_across_moves", cache.across_moves);
+    option(p, "cache_lru", cache.lru);
+    option(p, "trace_encoder", cache.trace);
+    auto& resign = options.resignation;
+    option(p, "resign_enabled", resign.enabled);
+    option(p, "resign_threshold", resign.threshold);
+    option(p, "resign_turns", resign.turns);
+    option(p, "resign_disable_probability", resign.disable_probability);
+    option(p, "use_kv_cache", options.use_kv_cache);
+    option(p, "max_moves", options.rules.max_moves);
+    option(p, "komi", options.rules.komi);
+    if (p.contains("temperature_end")) search.temperature_end = take<double>(p, "temperature_end");
+    checked(p, "selfplay");
+}
+
+void read_selfplay(Json common, Settings& settings) {
+    common.erase("board_size");
+    Json overrides = Json::object();
+    if (common.contains("by_size")) {
+        overrides = std::move(common.at("by_size"));
+        common.erase("by_size");
+        if (!overrides.is_object()) throw std::invalid_argument("expected selfplay.by_size table");
+    }
+    for (const auto& pool : settings.pools) {
+        const auto size = pool.board_size;
+        const auto key = std::to_string(size.side());
+        SelfPlayOptions options;
+        options.rules = GoRules{size};
+        try {
+            apply_selfplay(common, options);
+            if (overrides.contains(key)) {
+                apply_selfplay(std::move(overrides.at(key)), options);
+                overrides.erase(key);
+            }
+            options.validate();
+        } catch (const std::invalid_argument& e) {
+            throw std::invalid_argument("selfplay (board_size=" + key + "): " + e.what());
+        }
+        settings.selfplay_by_size.emplace(size.side(), std::move(options));
+    }
+    if (!overrides.empty())
+        throw FieldError("selfplay.by_size." + overrides.begin().key(), "expected a configured pool board_size");
+}
+
+void read_batch_sizes(Json& object, StepOptions& options) {
+    options.batch_size = take<int64_t>(object, "batch_size");
+    options.mini_batch_size = take<int64_t>(object, "mini_batch_size");
+}
 }  // namespace
+
+const SelfPlayOptions& Settings::selfplay_for(BoardSize size) const {
+    const auto it = selfplay_by_size.find(size.side());
+    if (it == selfplay_by_size.end())
+        throw FieldError("board_size", "unconfigured pool board_size: " + std::to_string(size.side()));
+    return it->second;
+}
+
+std::vector<PoolBatch> read_batches(const Json& batches, const Settings& settings) {
+    if (!batches.is_array()) throw std::invalid_argument("batches must be an array");
+    std::vector<PoolBatch> plan;
+    for (auto item : batches) {
+        const auto size = read_board_size(item);
+        item.erase("board_size");
+        auto options = settings.training;
+        options.min_policy_visits = settings.selfplay_for(size).search.policy_visit_threshold();
+        read_batch_sizes(item, options);
+        option(item, "unroll", options.unroll);
+        option(item, "min_policy_visits", options.min_policy_visits);
+        checked(item, "batches");
+        plan.push_back({size, options});
+    }
+    return plan;
+}
 
 Settings read_settings(const Json& config) {
     for (auto name : {"engine", "model", "optimizer", "training", "selfplay"})
@@ -59,58 +157,12 @@ Settings read_settings(const Json& config) {
     option(a, "amsgrad", s.optimizer.amsgrad);
     checked(a,"optimizer");
     auto t = config.at("training");
-    s.training.batch_size = take<int64_t>(t, "batch_size");
-    s.training.mini_batch_size = take<int64_t>(t, "mini_batch_size");
+    read_batch_sizes(t, s.training);
     s.training.unroll = take<int>(t, "unroll");
-    {
-        auto p = config.at("selfplay");
-        if (!p.is_object()) throw std::invalid_argument("expected selfplay object");
-        auto& search = s.selfplay.search;
-        std::string mode = "fixed";
-        option(p,"budget_mode",mode);
-        if (mode == "mixed") search.budget_mode = SearchBudgetMode::Mixed;
-        else if (mode != "fixed") throw std::invalid_argument("unknown budget_mode: "+mode);
-        option(p,"max_depth",search.max_depth);
-        option(p,"segment_length",search.segment_length);
-        option(p,"root_noise_fraction",search.noise_fraction);
-        option(p,"root_noise_concentration",search.noise_concentration);
-        option(p,"temperature",search.temperature);
-        option(p,"fixed_budget",search.fixed_budget);
-        option(p,"fast_budget",search.fast_budget);
-        option(p,"slow_budget",search.slow_budget);
-        option(p,"slow_probability",search.slow_probability);
-        option(p,"parallel_games",s.selfplay.parallel_games);
-        option(p,"inference_batch_size",s.selfplay.inference_batch_size);
-        option(p,"profile_search",s.selfplay.profile);
-        auto& cache = s.selfplay.encoder_cache;
-        option(p,"encoder_cache_bytes",cache.bytes);
-        option(p,"forward_reserve_bytes",cache.forward_reserve_bytes);
-        option(p,"cache_across_moves",cache.across_moves);
-        option(p,"cache_lru",cache.lru);
-        option(p,"trace_encoder",cache.trace);
-        auto& resign = s.selfplay.resignation;
-        option(p,"resign_enabled",resign.enabled);
-        option(p,"resign_threshold",resign.threshold);
-        option(p,"resign_turns",resign.turns);
-        option(p,"resign_disable_probability",resign.disable_probability);
-        option(p,"use_kv_cache",s.selfplay.use_kv_cache);
-        if (p.contains("board_size")) {
-            s.selfplay.rules = GoRules{read_board_size(p)};
-            p.erase("board_size");
-        }
-        option(p,"max_moves",s.selfplay.rules.max_moves);
-        option(p,"komi",s.selfplay.rules.komi);
-        if (p.contains("temperature_end")) search.temperature_end = take<double>(p,"temperature_end");
-        checked(p,"selfplay");
-        s.selfplay.validate();
-        s.training.min_policy_visits = search.policy_visit_threshold();
-        if (t.contains("min_policy_visits") && take<int64_t>(t,"min_policy_visits") != s.training.min_policy_visits)
-            throw std::invalid_argument("min_policy_visits conflicts with selfplay budget_mode");
-    }
-    checked(t,"training");
-    const auto active = s.selfplay.rules.board_size;
+    const auto& selfplay = config.at("selfplay");
+    if (selfplay.contains("board_size")) s.default_size = read_board_size(selfplay);
     if (config.contains("pool")) {
-        s.pools.push_back({active, read_pool(config.at("pool"))});
+        s.pools.push_back({s.default_size, read_pool(config.at("pool"))});
     } else {
         const auto& pools = config.at("pools");
         if (!pools.is_array()) throw std::invalid_argument("pools must be an array");
@@ -120,12 +172,16 @@ Settings read_settings(const Json& config) {
             s.pools.push_back({size, read_pool(std::move(pool))});
         }
     }
-    const ReplayPools validated(s.pools);
-    if (s.training.batch_size > validated.at(active).config().target_windows)
-        throw std::invalid_argument("batch_size exceeds target_windows");
+    const ReplayPools pools(s.pools);
+    read_selfplay(selfplay, s);
+    s.training.min_policy_visits = s.selfplay_for(s.default_size).search.policy_visit_threshold();
+    if (t.contains("min_policy_visits") && take<int64_t>(t, "min_policy_visits") != s.training.min_policy_visits)
+        throw std::invalid_argument("min_policy_visits conflicts with default selfplay budget_mode");
+    checked(t, "training");
+    // 复用运行时的计划校验。启动时各池为空，只关心默认计划是否合法。
+    training_deficits(pools, std::array{PoolBatch{s.default_size, s.training}});
     s.model.validate();
     s.optimizer.validate();
-    s.training.validate();
     return s;
 }
 

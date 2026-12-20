@@ -132,7 +132,7 @@ async def _run_engine(
         initial = await saves.save()
         log.write("initial", initial)
     writer = TrainingWriter(root, selected.model_step if selected else None)
-    publisher = RoundPublisher(root, log.run_id, config.engine_settings["selfplay"])
+    publisher = RoundPublisher(root, log.run_id, config.selfplay)
     tasks = Tasks(saves, budget, summary, log, writer, publisher)
     failure = None
     try:

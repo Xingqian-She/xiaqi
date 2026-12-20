@@ -92,9 +92,8 @@ GameResult score_area(const Board& board, GoRules rules, EndReason reason) {
 }  // namespace
 
 GoEnv::GoEnv(GoRules rules) : rules_(rules) {
-    if (!std::isfinite(rules.komi) || rules.max_moves <= 0) {
-        throw std::invalid_argument("GoRules requires finite komi and a positive move limit");
-    }
+    if (!std::isfinite(rules.komi)) throw std::invalid_argument("komi must be finite");
+    if (rules.max_moves <= 0) throw std::invalid_argument("max_moves must be positive");
     history_.emplace_back(board_size().points());
 }
 

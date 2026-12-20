@@ -5,6 +5,17 @@ namespace {
 
 Json loss_fields(LossMean value) { return {{"count", value.count}, {"mean", value.mean}}; }
 
+Json head_fields(const std::array<HeadMetrics, HeadCount>& metrics) {
+    Json heads = Json::object();
+    for (size_t i = 0; i < metrics.size(); ++i) {
+        auto depths = Json::array();
+        for (auto value : metrics[i].by_depth) depths.push_back(loss_fields(value));
+        heads[kLossNames[i]] = {{"weight", kLossWeights[i]}, {"full", loss_fields(metrics[i].full)},
+                                {"by_depth", std::move(depths)}};
+    }
+    return heads;
+}
+
 Json review_fields(const GameReview& review) {
     Json turns = Json::array(), hits = Json::array();
     for (const auto& turn : review.turns) {
@@ -36,16 +47,17 @@ Json pool_fields(ReplayBufferStatus s) {
 }
 
 Json metric_fields(const TrainMetrics& metrics) {
-    Json heads = Json::object();
-    const auto& names = kLossNames;
-    for (size_t i = 0; i < names.size(); ++i) {
-        const auto& h = metrics.heads[i];
-        auto depths = Json::array();
-        for (auto value : h.by_depth) depths.push_back(loss_fields(value));
-        heads[names[i]] = {{"weight", kLossWeights[i]}, {"full", loss_fields(h.full)}, {"by_depth", std::move(depths)}};
+    auto batches = Json::array();
+    for (const auto& batch : metrics.batches) {
+        Json item{{"board_size", batch.board_size.side()}, {"batch_size", batch.batch_size},
+                  {"mini_batch_size", batch.mini_batch_size}, {"unroll", batch.heads[Policy].by_depth.size() - 1},
+                  {"total_loss", batch.total_loss}, {"heads", head_fields(batch.heads)}};
+        if (batch.min_policy_visits) item["min_policy_visits"] = *batch.min_policy_visits;
+        batches.push_back(std::move(item));
     }
     Json result{{"model_step", metrics.model_step}, {"learning_rate", metrics.learning_rate}, {"total_loss", metrics.total_loss},
-                {"heads", std::move(heads)}, {"gradient_norm", metrics.gradient_norm}, {"clipped", metrics.clipped}};
+                {"heads", head_fields(metrics.heads)}, {"batches", std::move(batches)},
+                {"gradient_norm", metrics.gradient_norm}, {"clipped", metrics.clipped}};
     if (metrics.peak_allocated_bytes) {
         result["peak_allocated_bytes"] = *metrics.peak_allocated_bytes;
         result["peak_reserved_bytes"] = *metrics.peak_reserved_bytes;

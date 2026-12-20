@@ -74,10 +74,21 @@ class CollectionTest(ExperimentCase):
 
     def test_benchmarks_and_paired_evaluation_use_immutable_independent_experiments(self):
         config = Path("xiaqi/configs/small.toml")
+        # 两个实验最终手数上限都是 6。左方还覆盖默认尺寸的预算、并发盘数和缓存追踪。
+        left = Path(self.config({"max_moves = 6": """max_moves = 10
+[selfplay.by_size."9"]
+max_moves = 6
+parallel_games = 1
+budget_mode = "mixed"
+fast_budget = 2
+slow_budget = 4
+trace_encoder = true"""}))
         self.create()
         self.seed(TWO_PASSES)
         with patch.dict(os.environ, XIAQI_RUNS_DIR=str(self.runs)):
-            asyncio.run(benchmark_games("left", config, groups=1, updates=0))
+            asyncio.run(benchmark_games("left", left, groups=1, updates=0))
+            measured = tomllib.loads((self.runs / "left/measured.toml").read_text())["benchmark"]
+            self.assertEqual((measured["budget_mode"], measured["games"]), ("mixed", 1))
             asyncio.run(benchmark_roots("right", config, prefixes=None, repeats=1))
             before = (self.runs / "left/checkpoints/latest.json").read_bytes()
             report = asyncio.run(evaluate("left", "go", games=1))
@@ -87,8 +98,8 @@ class CollectionTest(ExperimentCase):
             self.assertEqual(paired["games"][0]["moves"], paired["games"][1]["moves"])
             self.assertEqual((paired["win_half"], paired["mean_margin"]), (.5, 0.))
             self.assertEqual((self.runs / "left/checkpoints/latest.json").read_bytes(), before)
-            for name in ("left", "right"):
-                self.assertEqual((self.runs / name / "config.toml").read_bytes(), config.read_bytes())
+            for name, source in (("left", left), ("right", config)):
+                self.assertEqual((self.runs / name / "config.toml").read_bytes(), source.read_bytes())
             with self.assertRaises(ValueError):
                 asyncio.run(benchmark_roots("left", config, prefixes=None, repeats=1))
 
@@ -114,6 +125,38 @@ class CollectionTest(ExperimentCase):
             self.run_cli("new", "go", "--config", cfg, "--init-only", ok=False)
             self.assertFalse((self.root/"postgresql").exists())
             self.assertFalse((self.root/"config.toml").exists())
+
+    def test_inactive_size_fails_preflight_and_default_size_drives_archive(self):
+        cfg = self.config({"[pool]": """[selfplay.by_size."9"]
+max_moves = 2
+budget_mode = "mixed"
+fast_budget = 2
+slow_budget = 8
+slow_probability = 1.0
+[selfplay.by_size."19"]
+segment_length = 0
+[[pools]]
+board_size = 19
+target_windows = 8
+min_train_windows = 4
+[[pools]]
+board_size = 9"""})
+        report = self.run_cli("new", "go", "--config", cfg, "--init-only", ok=False)
+        self.assertIn("board_size=19", report)
+        self.assertIn("segment_length", report)
+        with patch.dict(os.environ, XIAQI_RUNS_DIR=str(self.runs)):
+            with self.assertRaisesRegex(ValueError, "引擎配置无效"):
+                asyncio.run(benchmark_games("go", Path(cfg), groups=1, updates=0))
+            with self.assertRaisesRegex(ValueError, "引擎配置无效"):
+                asyncio.run(benchmark_roots("go", Path(cfg), prefixes=None, repeats=1))
+        self.assertFalse((self.root / "postgresql").exists())
+        self.assertFalse((self.root / "config.toml").exists())
+        path = Path(cfg)
+        path.write_text(path.read_text().replace("segment_length = 0", "segment_length = 1"))
+        self.run_cli("new", "go", "--config", cfg, "--mode", "collect", "--games", "2")
+        self.assertEqual([(g["board_size"], g["max_moves"]) for g in self.rows()], [(9, 2), (9, 2)])
+        item, = Archive(self.root).rounds()
+        self.assertEqual((item["budget_mode"], item["slow_budget"]), ("mixed", 8))
 
     def test_invalid_board_size_fails_before_install(self):
         for bad in ("7", "10", "21", "9.0", "true"):

@@ -13,6 +13,16 @@ void check_tensor(const torch::Tensor& tensor, at::IntArrayRef shape, at::Scalar
 
 }  // namespace
 
+void LabelCounts::add(const LabelCounts& batch) {
+    for (int h = 0; h < HeadCount; ++h) {
+        total[h] += batch.total[h];
+        auto& depths = by_depth[h];
+        const auto& extra = batch.by_depth[h];
+        if (depths.size() < extra.size()) depths.resize(extra.size());
+        for (size_t i = 0; i < extra.size(); ++i) depths[i] += extra[i];
+    }
+}
+
 LabelCounts count_labels(const TrainingBatch& b) {
     if (!b.actions.defined() || b.actions.dim() != 2 || b.actions.size(0) <= 0)
         throw std::invalid_argument("expected a nonempty batch of actions");

@@ -4,8 +4,10 @@
 namespace xiaqi {
 
 void ResignOptions::validate() const {
-    if (!(threshold >= -1 && threshold <= 1) || turns < 1 || !(disable_probability >= 0 && disable_probability <= 1))
-        throw std::invalid_argument("invalid resignation options");
+    if (!(threshold >= -1 && threshold <= 1)) throw std::invalid_argument("resign_threshold must be in [-1,1]");
+    if (turns < 1) throw std::invalid_argument("resign_turns must be positive");
+    if (!(disable_probability >= 0 && disable_probability <= 1))
+        throw std::invalid_argument("resign_disable_probability must be in [0,1]");
 }
 
 Resignation::Resignation(ResignOptions options, std::mt19937_64& rng, std::optional<bool> eligible)

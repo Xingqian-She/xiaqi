@@ -139,7 +139,7 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(check.returncode, 0)
                 self.assertIn(reason, check.stderr)
 
-    async def test_mixed_import_receipts_and_only_the_active_pool_can_train(self):
+    async def test_mixed_import_receipts_and_default_train_uses_only_the_active_pool(self):
         thirteen = dict(game(3), board_size=13, record_text="169 169:1\n169")
         async with open_engine(self.root, multi_settings(), lambda *_: None) as engine:
             initial = result(await engine.request("status", include_games=True))
@@ -161,9 +161,12 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all("games" not in p for p in reply["pools"]))
             self.assertFalse(reply["status"]["ready"])
             self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 0)
-            for command, args in (("train", dict(steps=1)), ("selfplay", dict(games=1))):
-                self.assertEqual((await engine.request(command, board_size=13, **args))["error"]["code"],
-                                 "invalid_request")
+            collected = result(await engine.request("selfplay", board_size=13, games=1))
+            self.assertEqual((collected["board_size"], collected["completed_games"]), (13, 1))
+            # 本次采棋可以选 13 路，默认训练仍绑定 9 路，显式选池须用 batches。
+            invalid = await engine.request("train", board_size=13, steps=1)
+            self.assertEqual(invalid["error"]["code"], "invalid_request")
+            self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 0)
             checked = result(await engine.request("add_games", board_size=13, games=[game(5), dict(thirteen, game_id=4)]))
             self.assertEqual(checked["accepted"], [4])
             self.assertEqual(checked["rejected"][0]["field"], "board_size")
@@ -188,6 +191,15 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(added["accepted"], [*sizes, 20])
             self.assertEqual([p["board_size"] for p in added["pools"] if p["ready"]], [19])
             self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 1)
+            result(await engine.request("add_games", games=[dict(g, game_id=g["game_id"] + 20) for g in games[:5]]))
+            batches = [dict(board_size=n, batch_size=2, mini_batch_size=1, unroll=k)
+                       for k, n in enumerate(reversed(sizes))]
+            events = []
+            reply = result(await engine.request("train", steps=1, batches=batches, on_event=events.append))
+            self.assertEqual(reply, dict(completed_steps=1, model_step=2))
+            self.assertEqual(len(events), 1)
+            self.assertEqual([b["board_size"] for b in events[0]["batches"]], list(reversed(sizes)))
+            self.assertEqual([len(b["heads"]["policy"]["by_depth"]) for b in events[0]["batches"]], list(range(1, 7)))
             result(await engine.request("save_and_quit"))
 
     async def test_six_sizes_evaluation_and_default_move_limits(self):
@@ -400,8 +412,18 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((self.root/result["path"]).is_file())
 
     async def test_input_errors_busy_and_controls_during_backward(self):
+        await self._check_controls(settings(), [game(1), game(2)], {})
+
+    async def test_controls_queued_in_first_pool_wait_for_the_whole_joint_step(self):
+        rows = [game(1), game(2), dict(game(3), board_size=13, record_text="169 169:1\n169")]
+        batches = [dict(board_size=9, batch_size=4, mini_batch_size=2),
+                   dict(board_size=13, batch_size=2, mini_batch_size=1, unroll=0)]
+        await self._check_controls(multi_settings(), rows, dict(batches=batches))
+
+    async def _check_controls(self, config: dict, rows: list[dict], train_args: dict) -> None:
+        """在首个分块反向中排队保存与退出，检查完整步的指标、进度和回执顺序。"""
         proc = await asyncio.create_subprocess_exec(
-            os.environ["XIAQI_TEST_DRIVER"], str(self.root), json.dumps(settings()),
+            os.environ["XIAQI_TEST_DRIVER"], str(self.root), json.dumps(config),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             env={**os.environ, "XIAQI_TEST_PAUSE_STEP": "1"})
 
@@ -415,11 +437,11 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             proc.stdin.write(b"not-json\n{}\n")
             for _ in range(2):
                 self.assertIsNone((await read())["request_id"])
-            send("a", "add_games", games=[game(1), game(2)])
+            send("a", "add_games", games=rows)
             self.assertTrue((await read())["ok"])
             send("a", "status")
             self.assertIsNone((await read())["request_id"])
-            send("t", "train", steps=3)
+            send("t", "train", steps=3, **train_args)
             self.assertEqual(await asyncio.wait_for(proc.stderr.readline(), 20), b"backward_started 1\n")
             send("b", "unload_replay_buffer")
             self.assertEqual((await read())["error"]["code"], "busy")
@@ -428,6 +450,10 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             send("q", "save_and_quit")
             metric, status, saved, train, quit = [await read() for _ in range(5)]
             self.assertEqual((metric["event"], metric["request_id"], metric["model_step"]), ("train_metrics", "t", 1))
+            if "batches" in train_args:
+                self.assertEqual([b["board_size"] for b in metric["batches"]], [9, 13])
+                self.assertEqual(metric["heads"]["value"]["full"]["count"], 12)
+            self.assertEqual(metric["model_version"], saved["result"]["model_version"])
             self.assertEqual((status["result"]["task"], status["result"]["model_step"]), ("train", 1))
             self.assertTrue(saved["result"]["path"].startswith("checkpoints/state-000001-"))
             self.assertEqual(train["error"]["code"], "interrupted")

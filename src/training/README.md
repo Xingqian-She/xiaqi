@@ -1,6 +1,29 @@
 # 一次完整训练更新
 
-`Trainer::sample_and_train` 从池中无放回采一次、为每行开启八对称，并调用 `train_step`。`Trainer::train_step(batch, mini_batch_size)` 接受已持有的同一份 CPU 批次，适合固定数据的更新与续训对照。成功返回一条 `TrainMetrics`。[训练器契约](trainer.h) · [更新顺序](trainer.cpp) · [批次字段和采样](../replay_buffer/replay_buffer.h)
+`Trainer::sample_and_train` 从所选的每个池无放回采一次、为每行开启八对称，按计划顺序累积梯度。所有尺寸共享一次全局裁剪和一次 AdamW 更新，成功返回一条 `TrainMetrics`。[训练器契约](trainer.h) · [采样和更新](trainer.cpp) · [联合反向](step.cpp) · [引擎请求](../engine/协议.md#训练与指标)
+
+## 多个尺寸完成一次更新
+
+下面的 `pools` 已按尺寸[导入棋谱](../replay_buffer/README.md#多个尺寸共用棋谱库)，两个池均已就绪且各有至少 4 个起点。传入一个 `PoolBatch` 就能只训练其中一个尺寸。
+
+```cpp
+using namespace xiaqi;
+const std::array plan{
+    PoolBatch{kBoard9, {.batch_size=4, .unroll=5, .mini_batch_size=2, .min_policy_visits=600}},
+    PoolBatch{BoardSize{19}, {.batch_size=4, .unroll=2, .mini_batch_size=1, .min_policy_visits=300}},
+};
+auto metrics = trainer.sample_and_train(pools, plan);
+```
+
+每个尺寸保留自己的 `[B,18,N,N]` 观测、`[B,K]` 动作和 `[B,K+1,N²+1]` 策略目标。例中先做 2 次 9 路反向，再做 4 次 19 路反向，期间使用同一版参数。展开长度 K 只影响训练窗口，设为 0 时只监督 ROOT。[展开和终局掩码](../training_window/README.md) · [搜索重编码](../../docs/搜索与训练.md)
+
+**每个头分别按全步有效标签数平均。** 如果 8 个窗口都足够长且每个位置都有监督，9 路为每个头提供 24 个标签，19 路提供 12 个。每块分别累加策略损失和胜负损失，各除以 36 再相加。遇到短局或策略访问数不足时，根据掩码重算两个分母。只改分块大小不改变训练权重。
+
+`metrics.batches` 按计划顺序给出每池自己的均值和计数。`metrics.heads` 逐深度累加各池的损失总和及有效数，长度为 `max(K)+1`。上例中两头的逐深度有效数均为 `[8,8,8,4,4,4]`，深度 3 至 5 只有 9 路有贡献。
+
+调用 [training_deficits](step.h) 可以提前查询各池缺口。计划非法会抛出 `invalid_argument`，缺起点时 `sample_and_train` 抛出 `logic_error`。已有固定 CPU 批次时，按序传入 `BatchView{batch, mini_batch_size}`，用 `backward_batches` 保留裁剪前梯度，或用 `Trainer::train_step` 执行一次完整更新。[手算损失、独立梯度对照与失败重试](joint_step_test.cpp)
+
+## 单池调用
 
 ```cpp
 #include "training/trainer.h"
@@ -20,20 +43,22 @@ xiaqi::TrainMetrics first_update() {
 
 `count_labels` 根据 `batch.board_size` 校验根观测 `[B,18,N,N]` 和策略目标 `[B,K+1,N²+1]`，`loss_for_rows` 校验分块 logits 的宽度。尺寸不匹配时本步失败，不推进参数或模型步数。[六种宽度的损失对照](loss_test.cpp) · [错误批次与重试](trainer_test.cpp)
 
-`StepOptions::validate()` 同时服务引擎配置和训练入口。分块大小必须整除批量。固定批次可以只有一个头有监督，两项掩码全空时抛出 `invalid_argument`。真实采样每行至少有 ROOT 的胜负标签。[入口与失败行为](trainer.h)
+[StepOptions::validate()](step.h) 同时服务引擎配置和训练入口。分块大小必须整除本池批量。全步可以只有一个头有监督，两项掩码全空时抛出 `invalid_argument`。真实采样每行至少有 ROOT 的胜负标签。[入口与失败行为](trainer.h)
 
 损失计算、整批统计及传给 Python 的 `weight` 共用 [kLossWeights](loss.h)。[TensorBoard 写入器](../../xiaqi/metrics/README.md) 复用 `full` 和 `by_depth`。当某个深度缺少有效标签时，保留计数 0、跳过均值，避免误读为损失降到了 0。[事件编码](../engine/protocol.cpp) · [权重和空项回读](../../xiaqi/metrics/writer_test.py)
 
-一整批共享一次梯度清除、全局裁剪和 AdamW 更新。策略 Q/K 矩阵参与衰减，`policy.gain_raw` 为零衰减标量。两头均无标签的批次会在更新前被拒绝。整批只缺少一个头的监督时，该头的所有专属参数保留未定义梯度，参数值、步数及两阶矩一起暂停。训练器在完整步之间管理设备上的优化器、具名 CPU 暂存或磁盘恢复点。`stage_optimizer_cpu()` 后可借用同一模型推理，下次训练自动接回。[参数分组与迁移](adamw_state.cpp) · [整批和分块对照](trainer_test.cpp) · [衰减和裁剪手算](adamw_state_test.cpp) · [检查点与加载模式](../checkpoint/README.md)
+策略 Q/K 矩阵参与衰减，`policy.gain_raw` 为零衰减标量。训练器在完整步之间管理设备上的优化器、具名 CPU 暂存或磁盘恢复点。`stage_optimizer_cpu()` 后可借用同一模型推理，下次训练自动接回。[参数分组与迁移](adamw_state.cpp) · [整批和分块对照](trainer_test.cpp) · [衰减和裁剪手算](adamw_state_test.cpp) · [检查点与加载模式](../checkpoint/README.md)
 
 用 CTest 标签 `training` 检查 CPU 更新与故障恢复。标签 `training_cuda` 需要真实 GPU，运行同批续训比较并核对模型、梯度和 AdamW 矩所在设备。[CPU 恢复用例](trainer_checkpoint_test.cpp) · [CUDA 用例](training_cuda_test.cpp)
 
 ## 采样和更新提交
 
-`Trainer` 构造参数 `seed` 初始化独立采样器。每步借用有序的 [ReplayBuffer](../replay_buffer/README.md)，在随机状态的副本上无放回抽窗口和八对称。成功更新后一起提交状态、`TrainingProgress` 和新权重身份。固定批次 `train_step` 不消耗采样器。AdamW 之前失败清梯度，AdamW 改写或更新后的参数及动量有限性检查失败进入 `FailedUpdate`，禁止借用模型和保存，须从完整文件恢复。[连续五步与逐步重启对照](trainer_checkpoint_test.cpp) · [过拟合和日志故障](../engine/protocol_test.py)
+`Trainer` 构造参数 `seed` 初始化独立采样器。每步只复制一次采样状态，按计划顺序从每个 [ReplayBuffer](../replay_buffer/README.md) 先抽起点再抽八对称。全部成功后一起提交采样状态、`TrainingProgress` 和新权重身份。固定批次 `train_step` 不消耗采样器。
+
+若后一个池在反向前失败，前面累积的梯度一起清除。保持池内容和顺序不变，重试能抽到相同起点和八对称。AdamW 改写或更新后的参数及动量有限性检查失败时进入 `FailedUpdate`，禁止借用模型和保存，须从完整文件恢复。[多池重试和续训](joint_step_test.cpp) · [连续五步与逐步重启对照](trainer_checkpoint_test.cpp)
 
 ## Linear Warmup 与策略门槛
 
 首训每个达标轮更新 6 次，预热取前 5 个达标轮，共 **30 次优化器更新**。每步 4096 个窗口分 128 个 mini-batch，预热共采样 122,880 个窗口。准备采棋、池未就绪和梯度累积期间均保留原步数。令 `t = model_step + 1`，AdamW 在更新前使用 `base_lr × min(t / warmup_steps, 1)`。第 1、15、30 步分别约为 `6.667e-6`、`1e-4`、`2e-4`，此后保持 `2e-4`。配置缺省或显式设为 0 时始终用组内原学习率。指标中的 `learning_rate` 记录本步实际使用的首组学习率。[学习率函数](../checkpoint/checkpoint.h) · [更新及恢复测试](trainer_checkpoint_test.cpp)
 
-混合 100/600 预算下，经验池仍以所有落子前的起点计数。仅访问数之和达到 600 的位置监督策略头。整批有标签时，每个有策略标签的分块使用整批策略计数作分母。某分块没有标签时直接跳过该项。整批均无标签时策略 Q、K 和增益梯度保持 undefined，参数、衰减、AdamW 参数步和两阶矩全部暂停，价值头和共享参数继续更新。下一次策略标签出现时，参数从自身的 AdamW 步数接续，学习率按当前全局更新取值。[无策略标签的分块与整批](trainer_test.cpp) · [从真实棋谱逐项核对标签](../../xiaqi/collection_test.py)
+引擎用[各尺寸的搜索预算](../../xiaqi/README.md#按尺寸配置自对弈)推导本池的默认策略门槛。固定预算取 1，混合预算取该尺寸的慢搜次数。训练请求可逐池指定 `min_policy_visits`，只影响这次请求。C++ 直接构造的 `StepOptions` 默认门槛为 1。某个池没有策略标签时，其他池的策略监督仍然有效。全步无策略标签时，策略 Q、K 和增益梯度保持未定义，参数、衰减、AdamW 参数步和两阶矩全部暂停，胜负头和共享参数继续更新。下一次策略标签出现时，参数从自身的 AdamW 步数接续，学习率按当前全局更新取值。[无策略标签的分块与整批](trainer_test.cpp) · [从真实棋谱逐项核对标签](../../xiaqi/collection_test.py)
