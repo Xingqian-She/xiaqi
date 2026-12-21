@@ -55,7 +55,7 @@ void SelfPlayOptions::validate() const {
     resignation.validate();
     encoder_cache.validate();
     if (parallel_games < 1) throw std::invalid_argument("parallel_games must be positive");
-    if (inference_batch_size < 1) throw std::invalid_argument("inference_batch_size must be positive");
+    batching.validate();
     GoEnv{rules};
 }
 
@@ -65,6 +65,7 @@ SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, 
       inference_(model,options.rules.board_size.side(),std::min(options.parallel_games,games),options.search.maximum_budget(),
                  options.search.segment_length,options.use_kv_cache,options.profile),
       cache_(inference_,model.device(),std::min(options.parallel_games,games),options.encoder_cache),
+      batches_(cache_,options.batching,options.profile),
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
       backup_depths_(SearchLimits{options.search.maximum_budget(),options.search.max_depth}.depth_bins()) {
     options_.validate();
@@ -162,15 +163,23 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     }
 }
 
-void SelfPlay::roots(std::span<const int> slots, const OnFinishedGame& on_game) {
-    std::vector<Anchor> anchors;
-    for (int s : slots) {
-        auto& g = *games_[s];
-        auto anchor = std::make_shared<EncoderInput>(root_observation(g.env));
-        g.anchors.emplace(0,anchor);
-        anchors.push_back(std::move(anchor));
+void SelfPlay::submit(int slot) {
+    auto& g = *games_[slot];
+    if (!g.tree) {
+        g.anchors.emplace(0,std::make_shared<EncoderInput>(root_observation(g.env)));
+        batches_.submit(slot,InferenceKind::RealRoot,g.anchors.at(0));
+    } else if (g.leaf.observation.defined()) {
+        g.anchors.emplace(g.nodes.child,std::make_shared<EncoderInput>(g.leaf.observation));
+        batches_.submit(slot,InferenceKind::SegmentRoot,g.anchors.at(g.nodes.child));
+    } else {
+        const auto offset = g.leaf.anchor_depth;
+        const auto kind = offset ? InferenceKind::SegmentPrefix : InferenceKind::RealPrefix;
+        batches_.submit(slot,kind,g.anchors.at(g.nodes.ancestors.at(offset)));
     }
-    auto roots = inference_.prepare_encoded(slots,cache_.resolve(slots,anchors,true,true));
+}
+
+void SelfPlay::roots(std::span<const int> slots, const torch::Tensor& memory, const OnFinishedGame& on_game) {
+    auto roots = inference_.prepare_encoded(slots,memory);
     torch::Tensor logits;
     bool capture = std::ranges::any_of(slots,[&](int s) { return bool(games_[s]->review); });
     auto rows = predictions(roots.predictions, options_.rules.board_size, capture ? &logits : nullptr);
@@ -190,22 +199,17 @@ void SelfPlay::roots(std::span<const int> slots, const OnFinishedGame& on_game) 
     }
 }
 
-void SelfPlay::leaves(std::span<const int> slots, const OnFinishedGame& on_game) {
+void SelfPlay::leaves(std::span<const int> slots, const torch::Tensor& memory, const OnFinishedGame& on_game) {
     std::vector<BranchInput> inputs;
-    std::vector<Anchor> anchors;
-    const bool real_anchor = games_[slots.front()]->leaf.anchor_depth == 0;
+    // 等编码结束再借用动作和父节点，队列里不保留跨轮的 span。
     for (int s : slots) {
         auto& g = *games_[s];
         const auto offset = g.leaf.anchor_depth;
         auto actions = std::span<const ActionId>(*g.pending).subspan(offset);
         auto parents = std::span<const int64_t>(g.nodes.ancestors).subspan(offset);
         inputs.push_back({g.root,actions,parents,g.nodes.child});
-        if (g.leaf.observation.defined())
-            g.anchors.emplace(g.nodes.child,std::make_shared<EncoderInput>(g.leaf.observation));
-        anchors.push_back(g.anchors.at(actions.empty() ? g.nodes.child : parents.front()));
     }
-    auto rows = predictions(inference_.evaluate_segment(inputs,cache_.resolve(slots,anchors,real_anchor,false)),
-                            options_.rules.board_size);
+    auto rows = predictions(inference_.evaluate_segment(inputs,memory),options_.rules.board_size);
     for (size_t b = 0; b < slots.size(); ++b) {
         auto& g = *games_[slots[b]];
         g.tree->complete_leaf(g.pending,rows[b],g.leaf.legal);
@@ -215,9 +219,9 @@ void SelfPlay::leaves(std::span<const int> slots, const OnFinishedGame& on_game)
 
 void SelfPlay::advance(const OnFinishedGame& on_game) {
     c10::InferenceMode guard;
-    enum Kind { RealRoot, RealPrefix, SegmentRoot, SegmentPrefix, Kinds };
-    std::array<std::vector<int>,Kinds> batches;
     for (int s = 0; s < static_cast<int>(games_.size()); ++s) {
+        // 槽位在回填前不得换根、选新叶或补位。树和请求均由原 Game 持有。
+        if (batches_.pending(s)) continue;
         auto& g = games_[s];
         if (!g && started_ < requested_) {
             GoEnv start = probe_roots_.empty() ? GoEnv(options_.rules) : probe_roots_.at(started_);
@@ -228,23 +232,11 @@ void SelfPlay::advance(const OnFinishedGame& on_game) {
                 g->review = std::make_unique<Game::Review>();
             ++started_;
         }
-        if (!g) continue;
-        Kind kind = RealRoot;
-        if (g->tree) {
-            kind = RealPrefix;
-            if (g->leaf.anchor_depth)
-                kind = g->leaf.observation.defined() ? SegmentRoot : SegmentPrefix;
-        }
-        batches[kind].push_back(s);
+        if (g) submit(s);
     }
-    for (size_t kind = 0; kind < batches.size(); ++kind) {
-        auto pending = std::span<const int>(batches[kind]);
-        while (!pending.empty()) {
-            auto batch = pending.first(std::min<size_t>(pending.size(),options_.inference_batch_size));
-            if (kind == RealRoot) roots(batch,on_game);
-            else leaves(batch,on_game);
-            pending = pending.subspan(batch.size());
-        }
-    }
+    batches_.dispatch([&](InferenceKind kind, std::span<const int> slots, const torch::Tensor& memory) {
+        if (kind == InferenceKind::RealRoot) roots(slots,memory,on_game);
+        else leaves(slots,memory,on_game);
+    });
 }
 }  // namespace xiaqi

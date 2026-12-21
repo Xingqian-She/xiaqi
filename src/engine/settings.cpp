@@ -43,7 +43,11 @@ void apply_selfplay(Json p, SelfPlayOptions& options) {
     option(p, "slow_budget", search.slow_budget);
     option(p, "slow_probability", search.slow_probability);
     option(p, "parallel_games", options.parallel_games);
-    option(p, "inference_batch_size", options.inference_batch_size);
+    auto& batch = options.batching;
+    option(p, "encoder_batch_size", batch.encoder_batch_size);
+    option(p, "decoder_batch_size", batch.decoder_batch_size);
+    option(p, "encoder_batch_threshold", batch.encoder_batch_threshold);
+    option(p, "encoder_max_wait_rounds", batch.encoder_max_wait_rounds);
     option(p, "profile_search", options.profile);
     auto& cache = options.encoder_cache;
     option(p, "encoder_cache_bytes", cache.bytes);

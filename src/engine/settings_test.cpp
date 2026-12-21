@@ -16,11 +16,12 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
             {"board_size":9, "target_windows":8, "min_train_windows":4}
         ],
         "selfplay": {
-            "board_size":19, "parallel_games":6, "inference_batch_size":3, "fixed_budget":12,
+            "board_size":19, "parallel_games":6, "fixed_budget":12,
+            "encoder_batch_size":5, "decoder_batch_size":3, "encoder_batch_threshold":4, "encoder_max_wait_rounds":6,
             "temperature":1, "temperature_end":0.5, "resign_turns":4, "max_depth":7, "segment_length":3,
             "by_size": {
                 "19": {
-                    "komi":6.5, "max_moves":500, "parallel_games":2, "inference_batch_size":1,
+                    "komi":6.5, "max_moves":500, "parallel_games":2, "encoder_batch_size":2, "decoder_batch_size":1,
                     "budget_mode":"mixed", "fast_budget":2, "slow_budget":8, "slow_probability":0.75,
                     "max_depth":3, "segment_length":1, "temperature":0.25, "temperature_end":0,
                     "root_noise_fraction":0.5, "root_noise_concentration":5,
@@ -28,7 +29,7 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
                     "encoder_cache_bytes":8192, "forward_reserve_bytes":1024, "cache_across_moves":true,
                     "cache_lru":true, "trace_encoder":true, "profile_search":true, "use_kv_cache":false
                 },
-                "13": {"fixed_budget":14, "resign_turns":2}
+                "13": {"fixed_budget":14, "resign_turns":2, "encoder_batch_threshold":1, "encoder_max_wait_rounds":0}
             }
         }
     })"));
@@ -37,7 +38,11 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
     CHECK(large.rules.komi == 6.5);
     CHECK(large.rules.max_moves == 500);
     CHECK(large.parallel_games == 2);
-    CHECK(large.inference_batch_size == 1);
+    CHECK(large.batching.encoder_batch_size == 2);
+    CHECK(large.batching.decoder_batch_size == 1);
+    CHECK(large.batching.encoder_batch_threshold == 4);
+    CHECK(large.batching.encoder_trigger() == 2);
+    CHECK(large.batching.encoder_max_wait_rounds == 6);
     CHECK(large.search.budget_mode == SearchBudgetMode::Mixed);
     CHECK(large.search.fast_budget == 2);
     CHECK(large.search.slow_budget == 8);
@@ -62,6 +67,8 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
     CHECK_FALSE(large.use_kv_cache);
 
     const auto& middle = settings.selfplay_for(BoardSize{13});
+    CHECK(middle.batching.encoder_trigger() == 1);
+    CHECK(middle.batching.encoder_max_wait_rounds == 0);
     CHECK(middle.search.fixed_budget == 14);
     CHECK(middle.resignation.turns == 2);
     CHECK(middle.search.temperature_end == 0.5);
@@ -69,7 +76,10 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
     const auto& small = settings.selfplay_for(kBoard9);
     CHECK(small.rules.max_moves == 163);
     CHECK(small.parallel_games == 6);
-    CHECK(small.inference_batch_size == 3);
+    CHECK(small.batching.encoder_batch_size == 5);
+    CHECK(small.batching.decoder_batch_size == 3);
+    CHECK(small.batching.encoder_trigger() == 4);
+    CHECK(small.batching.encoder_max_wait_rounds == 6);
     CHECK(small.search.fixed_budget == 12);
     CHECK(small.search.max_depth == 7);
     CHECK(small.search.budget_mode == SearchBudgetMode::Fixed);

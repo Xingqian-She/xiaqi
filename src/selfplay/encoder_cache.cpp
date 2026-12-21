@@ -29,61 +29,65 @@ EncoderCache::EncoderCache(SearchInference& inference, torch::Device device, int
     quota_ = stats_.limit / games;
 }
 
-torch::Tensor EncoderCache::resolve(std::span<const int> slots, std::span<const Anchor> anchors,
-                                    bool real_anchor, bool new_move) {
-    if (slots.empty() || slots.size() != anchors.size() || (new_move && !real_anchor))
-        throw std::invalid_argument("invalid encoder batch");
-    std::vector<size_t> misses;
-    std::vector<torch::Tensor> observations, rows(slots.size());
+torch::Tensor EncoderCache::lookup(int slot, const Anchor& input, EncoderUse use) {
+    if (slot < 0 || size_t(slot) >= games_.size() || !input)
+        throw std::invalid_argument("invalid encoder cache slot or input");
+    auto& game = games_[slot];
+    if (game.pending) throw std::logic_error("encoder request already pending");
+    const bool new_move = use == EncoderUse::NewMove;
+    if (options_.trace) {
+        if (new_move) game.trace.push_back(-1);
+        auto [it, inserted] = game.ids.try_emplace(input->key_,int(game.ids.size()));
+        game.trace.push_back(it->second);
+    }
+    ++stats_.requests;
+    if (use == EncoderUse::Segment) ++stats_.boundary_requests;
+    auto hit = std::ranges::find_if(game.entries,[&](const Entry& e) {
+        return e.input == input || e.input->key_ == input->key_;
+    });
+    if (hit == game.entries.end()) {
+        game.pending = input;
+        game.pin_pending = new_move;
+        return {};
+    }
+    ++stats_.hits;
+    if (use == EncoderUse::Segment) ++stats_.boundary_hits;
+    hit->pinned |= new_move;
+    if (options_.lru) game.entries.splice(game.entries.end(),game.entries,hit);
+    return hit->memory;
+}
+
+void EncoderCache::store(Game& game, const torch::Tensor& row) {
+    auto input = std::exchange(game.pending,{});
+    const auto bytes = int64_t(row.nbytes());
+    const auto capacity = size_t(quota_ / bytes);
+    if (!capacity) return;
+    auto& entries = game.entries;
+    if (entries.size() == capacity) {
+        auto victim = std::ranges::find(entries,false,&Entry::pinned);
+        if (victim == entries.end()) return;
+        entries.erase(victim);
+        ++stats_.evictions;
+        stats_.live -= bytes;
+    }
+    entries.push_back({std::move(input),row.clone(),game.pin_pending});
+    stats_.live += bytes;
+    stats_.peak = std::max(stats_.peak,stats_.live);
+}
+
+torch::Tensor EncoderCache::encode_pending(std::span<const int> slots) {
+    if (slots.empty()) throw std::invalid_argument("empty encoder batch");
     std::vector<bool> seen(games_.size());
-    for (size_t i = 0; i < slots.size(); ++i) {
-        if (slots[i] < 0 || size_t(slots[i]) >= games_.size() || seen[slots[i]] || !anchors[i])
-            throw std::invalid_argument("invalid or repeated encoder cache slot");
-        seen[slots[i]] = true;
-        auto& game = games_[slots[i]];
-        if (options_.trace) {
-            if (new_move) game.trace.push_back(-1);
-            auto [it, inserted] = game.ids.try_emplace(anchors[i]->key_,int(game.ids.size()));
-            game.trace.push_back(it->second);
-        }
-        ++stats_.requests;
-        if (!real_anchor) ++stats_.boundary_requests;
-        auto hit = std::ranges::find_if(game.entries,[&](const Entry& e) {
-            return e.input == anchors[i] || e.input->key_ == anchors[i]->key_;
-        });
-        if (hit == game.entries.end()) {
-            misses.push_back(i);
-            observations.push_back(anchors[i]->observation_);
-        } else {
-            ++stats_.hits;
-            if (!real_anchor) ++stats_.boundary_hits;
-            rows[i] = hit->memory;
-            hit->pinned |= new_move;
-            if (options_.lru) game.entries.splice(game.entries.end(),game.entries,hit);
-        }
+    std::vector<torch::Tensor> observations;
+    for (int slot : slots) {
+        if (slot < 0 || size_t(slot) >= games_.size() || seen[slot] || !games_[slot].pending)
+            throw std::invalid_argument("invalid, repeated or missing encoder request");
+        seen[slot] = true;
+        observations.push_back(games_[slot].pending->observation_);
     }
-    if (!misses.empty()) {
-        auto encoded = inference_.encode(torch::stack(observations));
-        for (size_t j = 0; j < misses.size(); ++j) {
-            size_t i = misses[j];
-            auto& entries = games_[slots[i]].entries;
-            rows[i] = encoded[j];
-            const auto bytes = int64_t(rows[i].nbytes());
-            const auto capacity = size_t(quota_ / bytes);
-            if (!capacity) continue;
-            if (entries.size() == capacity) {
-                auto victim = std::ranges::find(entries,false,&Entry::pinned);
-                if (victim == entries.end()) continue;
-                entries.erase(victim);
-                ++stats_.evictions;
-                stats_.live -= bytes;
-            }
-            entries.push_back({anchors[i],rows[i].clone(),new_move});
-            stats_.live += bytes;
-            stats_.peak = std::max(stats_.peak,stats_.live);
-        }
-    }
-    return torch::stack(rows);
+    auto encoded = inference_.encode(torch::stack(observations));
+    for (size_t i = 0; i < slots.size(); ++i) store(games_[slots[i]],encoded[i]);
+    return encoded;
 }
 
 void EncoderCache::clear(Game& game) {
@@ -92,12 +96,14 @@ void EncoderCache::clear(Game& game) {
 }
 void EncoderCache::end_move(int slot) {
     auto& game = games_.at(slot);
+    if (game.pending) throw std::logic_error("cannot end move during encoding");
     if (options_.across_moves) {
         for (auto& e : game.entries) e.pinned = false;
     } else clear(game);
 }
 std::vector<int> EncoderCache::end_game(int slot) {
     auto& game = games_.at(slot);
+    if (game.pending) throw std::logic_error("cannot end game during encoding");
     clear(game);
     game.ids.clear();
     return std::exchange(game.trace,{});

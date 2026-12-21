@@ -20,11 +20,11 @@ def two_sizes() -> dict:
     cfg["pools"] = [dict(pool, board_size=n) for n in (19, 9)]
     cfg["selfplay"].update(
         max_moves=2, max_depth=1, budget_mode="mixed", fast_budget=2, slow_budget=8,
-        slow_probability=1.0, segment_length=5, komi=7, inference_batch_size=2,
+        slow_probability=1.0, segment_length=5, komi=7, encoder_batch_size=2, decoder_batch_size=2,
         by_size={
             "9": dict(budget_mode="fixed", slow_budget=6),
             "19": dict(segment_length=1, komi=6.5, root_noise_fraction=0.25,
-                       inference_batch_size=1, encoder_cache_bytes=0, use_kv_cache=False),
+                       encoder_batch_size=1, decoder_batch_size=1, encoder_cache_bytes=0, use_kv_cache=False),
         },
     )
     return cfg
@@ -46,6 +46,10 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
             ({"temperature": 0.3}, "temperature_end"), ({"slow_budget": 2}, "fast_budget"),
             ({"resign_turns": 0}, "resign_turns"), ({"parallel_games": 0}, "parallel_games"),
             ({"max_moves": -1}, "max_moves"), ({"encoder_cache_bytes": -1}, "encoder_cache_bytes"),
+            ({"encoder_batch_size": 0}, "encoder_batch_size"), ({"decoder_batch_size": -1}, "decoder_batch_size"),
+            ({"encoder_batch_threshold": 0}, "encoder_batch_threshold"),
+            ({"encoder_max_wait_rounds": -1}, "encoder_max_wait_rounds"),
+            ({"inference_batch_size": 2}, "inference_batch_size"),
             ([], "object"),
         ]:
             with self.subTest(fields=fields):
@@ -92,6 +96,10 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(events)
                 self.assertEqual((report["board_size"], report["root_backups"]), (n, 2 * budget))
                 forwards = report["forwards"]
+                batching = report["batching"]
+                self.assertEqual(batching["encoder_trigger"], 1 if n == 19 else 2)
+                self.assertEqual(batching["triggers"]["initial"], 1)
+                self.assertEqual(batching["pending"], 0)
                 self.assertEqual(forwards["decoder_prefix"]["samples"] > 0, n == 9)
                 self.assertEqual(report["encoder_cache"]["limit_bytes"] > 0, n == 9)
                 if n == 19:
@@ -111,6 +119,31 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
             events = []
             result(await engine.request("selfplay", games=1, on_event=events.append))
             self.assertEqual(events[0]["local_game_id"], "g1")
+            result(await engine.request("save_and_quit"))
+
+    async def test_physical_batch_sizes_and_waits_account_for_every_encoded_row(self):
+        cfg = settings()
+        cfg["selfplay"].update(max_moves=2, max_depth=1, budget_mode="mixed", fast_budget=1,
+                               slow_budget=32, slow_probability=0.5, profile_search=True)
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            report = result(await engine.request("selfplay", games=4, collection_id=1))
+            batches = report["batching"]
+            self.assertEqual((batches["encoder_batch_size"], batches["decoder_batch_size"]), (32, 32))
+            self.assertEqual((batches["encoder_trigger"], batches["encoder_max_wait_rounds"]), (4, 8))
+            self.assertEqual(batches["pending"], 0)
+            self.assertEqual(batches["triggers"]["initial"], 1)
+            self.assertGreater(batches["triggers"]["max_wait"], 0)
+            self.assertGreater(batches["triggers"]["no_ready"], 0)
+            self.assertEqual(max(map(int, batches["wait_rounds"])), 8)
+            self.assertGreater(batches["wait_ms"], 0)
+            cache = report["encoder_cache"]
+            samples = report["forwards"]["encoder"]["samples"]
+            self.assertEqual(sum(batches["wait_rounds"].values()), samples)
+            self.assertEqual(samples, cache["requests"] - cache["hits"])
+            for forward in report["forwards"].values():
+                sizes = forward["batch_sizes"]
+                self.assertEqual(sum(sizes.values()), forward["batches"])
+                self.assertEqual(sum(int(k) * v for k, v in sizes.items()), forward["samples"])
             result(await engine.request("save_and_quit"))
 
     async def test_interrupt_reports_actual_size_and_does_not_leak_request_options(self):

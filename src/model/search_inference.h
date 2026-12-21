@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/model.h"
+#include <map>
 #include <span>
 
 namespace xiaqi {
@@ -27,6 +28,7 @@ struct InferenceRoots {
 
 struct ForwardCounts {
     int64_t batches = 0, samples = 0;
+    std::map<int64_t,int64_t> batch_sizes;  ///< 实际行数 -> 物理前向次数，只记录出现过的批量。
     double milliseconds = 0;  ///< 仅 profile 模式测量；CUDA 上使用当前流事件。
 };
 struct InferenceStats {

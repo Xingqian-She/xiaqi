@@ -17,6 +17,7 @@ template<class F>
 auto forward_call(ForwardCounts& counts, int64_t rows, torch::Device device, bool profile, F&& run) {
     ++counts.batches;
     counts.samples += rows;
+    ++counts.batch_sizes[rows];
     if (!profile) return run();
     if (device.is_cuda()) {
         auto stream = at::accelerator::getCurrentStream(device.index());

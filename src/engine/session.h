@@ -27,7 +27,8 @@ public:
     /// 自动模式同时提供 resign_threshold（试算档位或 null 关闭）及请求内 resign_allowed。非法参数抛异常。
     void begin_selfplay(int games, const Json& request = Json::object());
     void advance_selfplay(const OnFinishedGame& on_game);
-    /// 先析构所有棋局和缓存，再返回实际 board_size、本次工作量与适用的 CUDA 显存统计。
+    /// 释放所有棋局、缓存和排队请求，返回实际尺寸、工作量、物理批量、等待与触发统计及适用的 CUDA 显存统计。
+    /// 中止时 batching.pending 为丢弃的未编码行数，完局不受影响。
     Json end_selfplay();
     /// 同步执行短命令并返回 result 对象。search_probe 与采棋共用尺寸及配置选择，eval_move 只接受默认尺寸。
     /// add_games 按盘入池，status 可用 include_games 查询留存明细，顶层尺寸和池始终指默认配置。

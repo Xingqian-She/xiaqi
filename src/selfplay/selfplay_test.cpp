@@ -202,8 +202,8 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
         auto& model = trainer.model();
         SearchInference arena(model,9,1,4,3,true);
         EncoderCache memo(arena,model.device(),1,{.across_moves=true});
-        std::array<Anchor,1> anchors{std::make_shared<EncoderInput>(obs[0])};
-        auto memory = memo.resolve(slot,anchors,true,true);
+        REQUIRE_FALSE(memo.lookup(0,std::make_shared<EncoderInput>(obs[0]),EncoderUse::NewMove).defined());
+        auto memory = memo.encode_pending(slot);
         CHECK(memo.stats().hits == 0);
         CHECK(torch::allclose(memory,model.encode(obs)));
         if (old_memory.defined()) CHECK_FALSE(torch::allclose(memory,old_memory));
@@ -362,33 +362,34 @@ TEST_CASE("encoder cache compares full inputs, isolates games and keeps live sto
     auto obs = root_observation(game);
     auto anchor = std::make_shared<EncoderInput>(obs);
     auto equal = std::make_shared<EncoderInput>(obs.clone());
-    auto read = [&](int slot, Anchor input, bool real, bool start=false) {
-        return cache.resolve(std::array{slot},std::array<Anchor,1>{std::move(input)},real,start);
+    auto read = [](EncoderCache& cache, int slot, const Anchor& input, EncoderUse use) {
+        auto hit = cache.lookup(slot,input,use);
+        return hit.defined() ? hit : cache.encode_pending(std::array{slot})[0];
     };
-    auto first = read(0,anchor,true,true);
-    CHECK(torch::equal(read(0,equal,true),first));
-    read(1,equal,true,true);
+    auto first = read(cache,0,anchor,EncoderUse::NewMove);
+    CHECK(torch::equal(read(cache,0,equal,EncoderUse::RealPrefix),first));
+    read(cache,1,equal,EncoderUse::NewMove);
     CHECK(cache.stats().hits == 1);
     REQUIRE(game.play(0));
     auto second = std::make_shared<EncoderInput>(root_observation(game));
-    read(0,second,false);
+    read(cache,0,second,EncoderUse::Segment);
     auto changed_history = root_observation(game);
     changed_history[2][0][1] = 1;
     auto third = std::make_shared<EncoderInput>(changed_history);
-    read(0,third,false);
+    read(cache,0,third,EncoderUse::Segment);
     CHECK(cache.stats().evictions == 1);
     REQUIRE(game.play(40));
-    read(1,std::make_shared<EncoderInput>(root_observation(game)),false);
+    read(cache,1,std::make_shared<EncoderInput>(root_observation(game)),EncoderUse::Segment);
     CHECK(cache.stats().peak == 4*bytes);
     CHECK(cache.stats().boundary_hits == 0);
     cache.end_move(0);
-    read(0,third,true,true);
+    read(cache,0,third,EncoderUse::NewMove);
     CHECK(cache.stats().hits == 2);
     REQUIRE_FALSE(cache.end_game(0).empty());
-    read(0,third,true,true);
+    read(cache,0,third,EncoderUse::NewMove);
     CHECK(cache.stats().hits == 2);
     EncoderCache tiny(inference,model.device(),2,{.bytes=bytes});
-    auto uncached = tiny.resolve(std::array{0},std::array<Anchor,1>{equal},true,true);
+    auto uncached = read(tiny,0,equal,EncoderUse::NewMove);
     CHECK(torch::equal(uncached,first));
     CHECK(tiny.stats().peak == 0);
     // 大额预算按实际访问分配，缓存命中与手末释放仍遵守原有时序。
@@ -396,8 +397,8 @@ TEST_CASE("encoder cache compares full inputs, isolates games and keeps live sto
     EncoderCache expanded(inference,model.device(),2,{.bytes=budget});
     CHECK(expanded.stats().limit == budget);
     CHECK(expanded.stats().live == 0);
-    CHECK(torch::equal(expanded.resolve(std::array{0},std::array<Anchor,1>{anchor},true,true),first));
-    CHECK(torch::equal(expanded.resolve(std::array{0},std::array<Anchor,1>{equal},true,false),first));
+    CHECK(torch::equal(read(expanded,0,anchor,EncoderUse::NewMove),first));
+    CHECK(torch::equal(read(expanded,0,equal,EncoderUse::RealPrefix),first));
     CHECK(expanded.stats().hits == 1);
     CHECK(expanded.stats().peak == bytes);
     expanded.end_move(0);

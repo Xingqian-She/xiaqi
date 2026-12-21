@@ -9,6 +9,12 @@ namespace xiaqi::engine {
 namespace fs = std::filesystem;
 namespace {
 
+Json histogram(const std::map<int64_t,int64_t>& counts) {
+    Json result = Json::object();
+    for (const auto& [key,count] : counts) result[std::to_string(key)] = count;
+    return result;
+}
+
 GoEnv probe_position(GoRules rules, const Json& history) {
     GoEnv env(rules);
     if (!history.is_array()) throw std::invalid_argument("expected an action array");
@@ -160,10 +166,20 @@ Json Session::end_selfplay() {
         {"boundary_requests",c.boundary_requests},{"boundary_hits",c.boundary_hits},{"evictions",c.evictions}};
     const auto& stats = collection_->inference_stats();
     auto forward = [](const ForwardCounts& c) -> Json {
-        return {{"batches",c.batches},{"samples",c.samples},{"milliseconds",c.milliseconds}};
+        return {{"batches",c.batches},{"samples",c.samples},{"batch_sizes",histogram(c.batch_sizes)},
+                {"milliseconds",c.milliseconds}};
     };
     result["forwards"] = {{"encoder",forward(stats.encoder)},{"prepare",forward(stats.preparation)},
         {"decoder_root",forward(stats.root_decoder)},{"decoder_prefix",forward(stats.prefix_decoder)}};
+    const auto& b = collection_->batching_stats();
+    const auto& limits = options.batching;
+    result["batching"] = {
+        {"encoder_batch_size",limits.encoder_batch_size},{"decoder_batch_size",limits.decoder_batch_size},
+        {"encoder_batch_threshold",limits.encoder_batch_threshold},{"encoder_trigger",limits.encoder_trigger()},
+        {"encoder_max_wait_rounds",limits.encoder_max_wait_rounds},{"rounds",b.rounds},
+        {"pending",collection_->queued_encodings()},{"wait_rounds",histogram(b.wait_rounds)},{"wait_ms",b.wait_ms},
+        {"triggers",{{"initial",b.initial},{"threshold",b.threshold},{"max_wait",b.max_wait},{"no_ready",b.no_ready}}}
+    };
     const auto& rules = collection_->rule_timing();
     result["rules_ms"] = rules.copy_ms + rules.play_ms + rules.legal_ms + rules.observation_ms;
     result["rule_timing_ms"] = {{"copy",rules.copy_ms},{"play",rules.play_ms},{"legal",rules.legal_ms},{"observation",rules.observation_ms}};

@@ -33,26 +33,37 @@ struct EncoderCacheStats {
     int64_t boundary_requests = 0, boundary_hits = 0, evictions = 0;
 };
 
+/// 新手需要保护真实根；手内后缀复用真实根或某个搜索段的起点。
+enum class EncoderUse { NewMove, RealPrefix, Segment };
+
 /// 一份固定权重任务独占的逐盘缓存。每盘独立分额，所有调用在同一执行线程。
 class EncoderCache {
 public:
     EncoderCache(SearchInference& inference, torch::Device device, int games, EncoderCacheOptions options);
-    /// 每盘至多一行，slots 与 anchors 同序，尺寸须匹配本任务。返回独立合批 H0[B,N²+1,D]。
-    /// real_anchor 表示这些行以真实根为段起点，new_move 标记新手并保护其根。
-    /// 存储不足时旁路，异常后由调用方结束任务。
-    torch::Tensor resolve(std::span<const int> slots, std::span<const Anchor> anchors, bool real_anchor, bool new_move);
-    /// 结束本手，解除真实根保护，按配置释放手内条目。
+    int slots() const { return static_cast<int>(games_.size()); }  ///< 本任务固定的盘槽数。
+    /// 每次请求调用一次，更新计数、可选轨迹及命中顺序。命中返回只读设备 FP32 H₀[N²+1,D]。
+    /// 未命中返回未定义张量，持有同尺寸 input 至 encode_pending 或任务析构。每槽至多一项在途。
+    /// 无效槽号或空输入抛 invalid_argument，已有在途请求抛 logic_error。
+    torch::Tensor lookup(int slot, const Anchor& input, EncoderUse use);
+    /// 同步编码非空、互异且均未命中的槽，按 slots 顺序返回设备 FP32 H₀[B,N²+1,D]。
+    /// 清除相应在途请求，按各盘规则写入缓存，容量不足时旁路。无效批抛 invalid_argument。
+    /// 推理或写回失败后调用方须结束任务。槽位在完成编码前不可换手或复用。
+    torch::Tensor encode_pending(std::span<const int> slots);
+    /// 结束本手，解除真实根保护，按配置释放手内条目。仍有在途请求抛 logic_error。
     void end_move(int slot);
-    /// 完局后释放该盘的全部条目和键，返回可选影子轨迹。-1 分手，其后非负数为盘内输入 ID。
+    /// 完局后释放条目和键，返回可选影子轨迹。-1 分手，其后非负数为盘内输入 ID。仍有在途请求抛 logic_error。
     std::vector<int> end_game(int slot);
     const EncoderCacheStats& stats() const { return stats_; }
 private:
     struct Entry { Anchor input; torch::Tensor memory; bool pinned; };
     struct Game {
         std::list<Entry> entries;
+        Anchor pending;
+        bool pin_pending = false;
         std::unordered_map<std::string,int> ids;
         std::vector<int> trace;
     };
+    void store(Game& game, const torch::Tensor& row);
     void clear(Game& game);
     SearchInference& inference_;
     EncoderCacheOptions options_;

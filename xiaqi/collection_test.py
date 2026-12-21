@@ -304,6 +304,36 @@ board_size = 9"""})
         self.assertGreater(seeds[0]["collection_id"], max(r["collection_id"] for r in log if r["kind"]=="collection_seed"))
         self.assertEqual(len(self.rows()), 4)
 
+    def test_stop_with_queued_replacement_resumes_only_uncommitted_openings(self):
+        # 种子 42 的第一批先慢后快。快盘结束后，补位盘的真实根排队，原慢盘仍在搜索。
+        cfg = self.config({"games_per_task = 2": "games_per_task = 4", "max_moves = 6": "max_moves = 2",
+                           "max_depth = 3": "max_depth = 1",
+                           "fixed_budget = 4": 'budget_mode = "mixed"\nfast_budget = 1\nslow_budget = 32\nslow_probability = 0.5'})
+        self.run_cli("new", "go", "--config", cfg, "--init-only")
+        env = {**self.env, "XIAQI_ENGINE": os.environ["XIAQI_TEST_DRIVER"], "XIAQI_TEST_PAUSE_GAMES": "1"}
+        args = ("resume", "go", "--mode", "mixed", "--steps", "1")
+        with foreground([*self.cli, *args], env) as (proc, fd, wait):
+            wait("inference_started 1")
+            os.write(fd, b"\x03")
+            self.assertEqual(proc.wait(timeout=35), 0)
+        log = self.last_run()
+        first, = [r for r in log if r["kind"] == "collection"]
+        self.assertEqual((first["started_games"], first["committed"], first["batching"]["pending"]), (3, 1, 1))
+        cache = first["encoder_cache"]
+        self.assertEqual(cache["requests"] - cache["hits"], first["forwards"]["encoder"]["samples"] + 1)
+        committed, = [r for r in log if r["kind"] == "committed"]
+        self.assertEqual(committed["opening"], 1)
+        self.assertEqual(len(self.rows()), 1)
+        self.run_cli(*args)
+        log = self.last_run()
+        resumed, = [r for r in log if r["kind"] == "collection"]
+        self.assertEqual((resumed["committed"], resumed["batching"]["pending"]), (3, 0))
+        added = [r for r in log if r["kind"] == "committed"]
+        self.assertEqual({r["round_id"] for r in added}, {committed["round_id"]})
+        self.assertEqual(sorted(r["opening"] for r in added), [0, 2, 3])
+        self.assertEqual(len(self.rows()), 4)
+        self.assertEqual((self.snapshot.plan_steps, self.snapshot.model_step), (1, 1))
+
     def test_timed_parallel_cut_resumes_only_missing_openings_and_remaining_updates(self):
         cfg = self.config({"games_per_task = 2":"games_per_task = 4", "max_moves = 6":"max_moves = 2"})
         self.run_cli("new","go","--config",cfg,"--init-only")

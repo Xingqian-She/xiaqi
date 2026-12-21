@@ -38,7 +38,7 @@ Decoder 以独立的 ROOT 向量开始。有效落点 `a` 读取 `H_0[b,1+a]`，
 
 ## 分支推理与槽位
 
-`SearchInference` 在一次 `selfplay` 中绑定同一模型和棋盘边长 N。真实根通过 `encode(observations)` 和 `prepare_encoded(slots, memory)` 合批编码与准备，每盘返回带任务、槽号和代次的句柄。叶批传入各行自己的动作、从 ROOT 到父节点的编号，以及待扩展节点的编号。`evaluate_segment` 按输入行序返回末位 FP32 策略 logits `[B,1,N²+1]` 和胜负价值 `[B,1]`，序列维均保留为 1。关闭 `use_kv_cache` 时通过同一个接口运行完整前缀作为参照。[公开契约](search_inference.h) · [槽位实现](search_inference.cpp) · [合批调用方](../selfplay/README.md)
+`SearchInference` 在一次 `selfplay` 中绑定同一模型和棋盘边长 N。真实根通过 `encode(observations)` 和 `prepare_encoded(slots, memory)` 合批编码与准备，每盘返回带任务、槽号和代次的句柄。叶批传入各行自己的动作、从 ROOT 到父节点的编号，以及待扩展节点的编号。`evaluate_segment` 按输入行序返回末位 FP32 策略 logits `[B,1,N²+1]` 和胜负价值 `[B,1]`，序列维均保留为 1。关闭 `use_kv_cache` 时通过同一个接口运行完整前缀作为参照。[公开契约](search_inference.h) · [槽位实现](search_inference.cpp) · [合批调用方](../selfplay/README.md#跨盘合批) · [物理批量统计](../engine/协议.md#合批统计)
 
 | 预分配区 | 物理布局 | 9 路、32/4 模型 32 盘、预算上限 600 |
 | --- | --- | --- |

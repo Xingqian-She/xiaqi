@@ -1,6 +1,6 @@
 #pragma once
 
-#include "selfplay/encoder_cache.h"
+#include "selfplay/batching.h"
 #include "selfplay/resignation.h"
 #include "search_move/search_move.h"
 
@@ -11,7 +11,7 @@ struct SelfPlayOptions {
     GoRules rules{kBoard9};  ///< 一次任务共用一套规则。更换尺寸时整体构造 GoRules 以取得对应的默认手数上限。
     int parallel_games = 32;
     bool use_kv_cache = true;
-    int inference_batch_size = 32;
+    BatchingOptions batching;
     bool profile = false;
     EncoderCacheOptions encoder_cache;
     ResignOptions resignation;
@@ -67,7 +67,8 @@ public:
     /// 各搜一手即完成，只计量、无完局交付。
     SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t model_step,
              uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots = {});
-    /// 每盘推进至多一个推理请求，按段起点/后缀合批，同步交付完局。已交付的完局仍有效。
+    /// 一轮给每个可运行的盘一次根或叶推理机会。首批开局全部编码后才解码。
+    /// 等待编码的盘保留原请求，其他盘继续推进，同步交付完局。已交付的完局仍有效。
     /// 回调和模型异常向外传播，此时调用方结束本任务。返回后可查询、保存或销毁任务。
     void advance(const OnFinishedGame& on_game);
     /// 只统计已完局，未请求试算时为空；借用至本任务析构。
@@ -82,6 +83,9 @@ public:
     int64_t cache_bytes() const { return inference_.cache_bytes(); }
     /// 含真实根 H0 在内的驻留字节和复用次数。
     EncoderCacheStats encoder_stats() const;
+    /// 本任务调度累计值，借用至任务析构。queued_encodings 为轮末未算的未命中数，中止时直接舍弃。
+    const BatchingStats& batching_stats() const { return batches_.stats(); }
+    size_t queued_encodings() const { return batches_.queued(); }
     const InferenceStats& inference_stats() const { return inference_.stats(); }
     const std::vector<int64_t>& backup_depths() const { return backup_depths_; }
     const RuleTiming& rule_timing() const { return rule_timing_; }
@@ -110,8 +114,9 @@ private:
         int fast = 0, slow = 0;
     };
     void select_or_play(int slot, const OnFinishedGame& on_game);
-    void roots(std::span<const int> slots, const OnFinishedGame& on_game);
-    void leaves(std::span<const int> slots, const OnFinishedGame& on_game);
+    void submit(int slot);
+    void roots(std::span<const int> slots, const torch::Tensor& memory, const OnFinishedGame& on_game);
+    void leaves(std::span<const int> slots, const torch::Tensor& memory, const OnFinishedGame& on_game);
     SelfPlayOptions options_;
     int requested_, started_ = 0, completed_ = 0;
     int64_t step_, simulations_ = 0;
@@ -119,6 +124,7 @@ private:
     std::mt19937_64& seeds_;
     SearchInference inference_;
     EncoderCache cache_;
+    InferenceBatches batches_;
     std::vector<std::optional<Game>> games_;
     std::vector<GoEnv> probe_roots_;
     std::vector<int64_t> backup_depths_;

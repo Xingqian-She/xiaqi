@@ -6,13 +6,15 @@
 
 `model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对段内动作前缀读出末位 logits 和胜负价值。适配器沿动作轴做 softmax，把整批先验和价值一次传回 CPU，复盘时另保留原始 logits。价值采用末位轮到一方的视角。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
 
-`SelfPlay` 每轮从各盘收一项请求，分别合批真实根、段起点和段内后缀。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，段长必须为正。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)
+`SelfPlay::advance` 每轮给每盘可运行的棋一次推理机会。需要编码的棋局可以[跨轮等待](#跨盘合批)，其余棋局继续搜索。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，段长必须为正。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)
 
 ```cpp
 std::mt19937_64 seeds(42);
 xiaqi::SelfPlayOptions options;
 options.rules = {.board_size = xiaqi::BoardSize{13}, .max_moves = 6};
 options.parallel_games = 2;
+options.batching.encoder_batch_size = 2;
+options.batching.decoder_batch_size = 1;
 options.search.fixed_budget = 8;
 options.search.max_depth = 0;
 options.search.segment_length = 5;
@@ -25,6 +27,19 @@ while (task.completed() < 3) {
 ```
 
 调用方在任务存活期间独占模型及种子源。每盘使用独立 RNG，每手通过 `draw_search_limits` 抽预算，两条推理路径均复用 `finish_search_move`。任务内换根或新局接替时复用同一物理槽，任务结束时整池析构。完成一盘即向同步回调交付棋谱，数据库分配的 `game_id` 在 Python 确认 COMMIT 后才可用于回填。[引擎任务与回执](../engine/README.md) · [逐盘交付](../../xiaqi/collection.py)
+
+## 跨盘合批
+
+[SelfPlay](selfplay.h) 持有每盘的真实局面、搜索树和当前叶。[InferenceBatches](batching.h) 只在一次固定权重、固定尺寸的任务内调度。一次 `advance` 是一轮，可能包含多次模型前向。执行线程在轮与轮之间处理停止请求。
+
+1. **开局。** 先按实际开局数逐盘编码。比如有 5 个不同起点，Encoder 上限为 2，先算 2、2、1 行。全部就绪后，若 Decoder 上限为 3，再算 3、2 行。空盘也各占一行。
+2. **收集。** 每个未排队的槽提交至多一项请求。棋规终局直接回传。对真实换根、补位新局、搜索换段或后缀，先用 [EncoderCache::lookup](encoder_cache.h) 查该盘一次。命中行当轮就绪，未命中行按到达顺序排队，等待期间不重复记轨迹。
+3. **编码。** 每轮收齐后检查队列。达到实际门槛、最早请求等满规定轮数、没有其他盘能继续，满足任一项就用 `encode_pending` 按上限分批算完当前队列。补位参与普通排队。新请求不重置旧请求的等待轮数。
+4. **解码。** 按真实根、真实根后缀、段起点和段内后缀分组，各按 Decoder 上限切批。已就绪的同类请求当轮算完，不补齐。按槽把结果交回原棋局。
+
+轮数统计主动让出的推进机会。比如有 1 项等待，另 7 盘一直能命中缓存，默认最多让它们先推进 8 轮。每盘停在自己的待回填叶，只有回传后才能选下一个叶。该盘换手或换局前必须完成编码，解码时才借用动作与祖先，并由[分支推理](../model/README.md#分支推理与槽位)核验根句柄。中止时整个任务一起释放，已交付完局保留。
+
+[调度实现](batching.cpp) · [非空开局、等待与逐盘对照](batching_test.cpp) · [配置与示例](../../xiaqi/README.md#自对弈推理合批) · [回执统计](../engine/协议.md#合批统计)
 
 ## Encoder 缓存与认输
 

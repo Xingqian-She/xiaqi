@@ -94,7 +94,10 @@ max_moves = 2
 max_depth = 3
 segment_length = 5
 parallel_games = 2
-inference_batch_size = 2
+encoder_batch_size = 2
+decoder_batch_size = 2
+encoder_batch_threshold = 4
+encoder_max_wait_rounds = 8
 fixed_budget = 4
 use_kv_cache = true
 
@@ -108,7 +111,8 @@ fast_budget = 2
 slow_budget = 8
 slow_probability = 1.0
 parallel_games = 1
-inference_batch_size = 1
+encoder_batch_size = 1
+decoder_batch_size = 1
 ```
 
 | 尺寸 | 搜索段长 | 每手预算 | 并行盘数 | 默认策略门槛 |
@@ -124,6 +128,21 @@ inference_batch_size = 1
 除选择尺寸的 `board_size` 外，棋规、预算、深度、温度、根噪声、认输、并行、缓存和性能统计等所有自对弈选项都能单独覆盖。表名用已声明池的十进制边长，表内不能再写 `board_size` 或 `by_size`。启动时逐个检查合并后的参数。混合预算要求 `0 < fast_budget < slow_budget`，设置终温时须满足 `0 ≤ temperature_end ≤ temperature`。
 
 [引擎请求示例](../src/engine/README.md#按请求选择采棋尺寸)展示如何在同一进程切换尺寸。[Python 调度](experiment.py)和复盘读取当前采棋尺寸的生效配置，基准测试和评估仍用默认尺寸。所有尺寸的配置都参与实验身份核对。
+
+## 自对弈推理合批
+
+在 `[selfplay]` 里设置下表中的参数，也可以在 `[selfplay.by_size."19"]` 等表中单独覆盖。一次采棋请求下多少盘由 `run.games_per_task` 决定，`parallel_games` 控制同时进行的盘数。推理批量只约束一次前向的行数，搜索预算和训练批量各自独立。
+
+| 字段 | 默认值 | 用途 |
+| --- | ---: | --- |
+| `encoder_batch_size` | 32 | 每次最多编码多少个未命中的局面 |
+| `decoder_batch_size` | 32 | 每次最多解码多少项已就绪的同类请求 |
+| `encoder_batch_threshold` | 4 | 编码队列达到多少项就发出，实际取该值和编码上限的较小值 |
+| `encoder_max_wait_rounds` | 8 | 为凑批最多让其他盘先推进几轮，0 表示当轮处理 |
+
+前三项为正整数，最后一项为非负整数。上例中公共编码上限为 2，19 路覆盖为 1，因此 9 路和 13 路满 2 项就发，19 路有 1 项就发。无其他盘可推进时立即处理，单盘也能运行。要与零等待对照，可把门槛设为 1、等待设为 0。
+
+[各盘怎样推进](../src/selfplay/README.md#跨盘合批) · [查看实际批量与等待](../src/engine/协议.md#合批统计) · [小模型实测](../docs/实验记录.md#小模型跨盘合批)
 
 ## 编写循环计划
 
@@ -220,7 +239,7 @@ docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]plan$' -
 | `events.jsonl`、`tensorboard/` | 运行诊断与曲线，可缺失 |
 | `viewer/`、`resignation.jsonl` | 最近五批展示、未完成批次的诊断片段和长期试算，独立于棋谱 |
 
-[首训配置](configs/first_train.toml) 使用空间/深度 RoPE **24/14**，配置字段以模板为准。`[run]` 中 `steps=100` 只作为缺省任务量，`page_size=64` 控制回填。`checkpoint_interval_seconds=7200` 按实际耗时触发，采棋时允许在推理批之间保存，整步执行中顺延到步末。没有新更新就不重复写大文件，已过期时首次完成更新即可保存。成功发布才重置周期。退出补存未发布更新。`archive_interval_steps=100` 每百步另导出权重，0 关闭周期归档。第 0 步单独导出。配置摘要绑定引擎参数、整批盘数和有序计划。实验目录只支持匹配的数据库与检查点格式，不自动迁移已有实验。
+[首训配置](configs/first_train.toml) 使用空间/深度 RoPE **24/14**，配置字段以模板为准。`[run]` 中 `steps=100` 只作为缺省任务量，`page_size=64` 控制回填。`checkpoint_interval_seconds=7200` 按实际耗时触发，采棋时允许在推理调度轮之间保存，整步执行中顺延到步末。没有新更新就不重复写大文件，已过期时首次完成更新即可保存。成功发布才重置周期。退出补存未发布更新。`archive_interval_steps=100` 每百步另导出权重，0 关闭周期归档。第 0 步单独导出。配置摘要绑定引擎参数、整批盘数和有序计划。实验目录只支持匹配的数据库与检查点格式，不自动迁移已有实验。
 
 完整文件含模型、AdamW、学习率、步数、训练采样器、权重身份、训练所见棋谱水位和计划内累计步数。[二进制格式](../src/checkpoint/README.md) 在同目录创建唯一候选，刷盘并回读校验。调度器核对候选的步数、权重版本、棋谱水位与计划内累计步数，原子替换索引并重读，最后回收原索引指向的文件。默认不扫描编号，不回退，也不依赖权重目录。正式规模约 3.40 GB 一份完整文件、1.13 GB 一份权重。保存期间需同时容纳新旧两份，另留归档、库与日志空间。开始下一步前检查余量，归档不足优先留给完整保存。
 
