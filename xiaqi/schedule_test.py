@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-from .checkpoints import Saves, Snapshot
+from .checkpoints import ModelState, Saves, Snapshot
 from .experiment import parse_config
 from .pool import refill_from_database
 from .schedule import Budget, Limits, RunSummary, duration_seconds
@@ -75,20 +75,20 @@ class ScheduleTest(unittest.IsolatedAsyncioTestCase):
             done.set()
             return {"ok": True, "result": {}}
 
-        async def save(**kwargs):
+        async def save(expected):
             await asyncio.sleep(0)
             clock[0] += 6
             self.assertTrue(budget.finished())
-            saves.current.model_version = "b"
+            saves.current.state = expected
 
         saves = Mock(engine=Mock(request=request), save=AsyncMock(side_effect=save))
-        saves.current.model_version = "a"
-        tasks = Tasks(saves, budget, RunSummary(step=5), Mock(), Mock(), Mock())
-        tasks.version = "b"
+        saves.current.state = ModelState(4, "a", 12, 3)
+        model = ModelState(5, "b", 14, 4)
+        tasks = Tasks(saves, budget, RunSummary(model=model), Mock(), Mock(), Mock(), {})
         reply = await asyncio.wait_for(tasks._business("selfplay", Mock()), 2)
         self.assertEqual(reply["error"]["code"], "interrupted")
         await tasks.periodic()
-        saves.save.assert_awaited_once_with(quit=False, expected_step=5, expected_version="b", progress=None)
+        saves.save.assert_awaited_once_with(model)
         self.assertEqual(budget.saving_in(True), 10)
 
     async def test_untrusted_step_and_failed_publication_do_not_advance_pointer(self):
@@ -110,10 +110,10 @@ class ScheduleTest(unittest.IsolatedAsyncioTestCase):
             engine = Mock(request=AsyncMock(return_value={"ok": True, "result": data}))
             saves = Saves(root, cfg, engine, None, True)
             with self.assertRaisesRegex(RuntimeError, "拒绝发布"):
-                await saves.save(expected_step=1)
+                await saves.save(ModelState(1, "a" * 32, 1, 0))
             self.assertFalse((root / "checkpoints/latest.json").exists())
             with self.assertRaisesRegex(RuntimeError, "水位"):
-                await Saves(root, cfg, engine, None, True).save(expected_step=2, progress={"game_id": 2})
+                await Saves(root, cfg, engine, None, True).save(ModelState(2, "a" * 32, 2, 0))
             self.assertFalse((root / "checkpoints/latest.json").exists())
             engine.request.reset_mock()
             saves = Saves(root, cfg, engine, None, True)
@@ -121,7 +121,7 @@ class ScheduleTest(unittest.IsolatedAsyncioTestCase):
                 patch("xiaqi.checkpoints.asyncio.sleep", new_callable=AsyncMock),
                 patch("xiaqi.checkpoints.publish", side_effect=[OSError("busy"), None]) as publish,
             ):
-                await saves.save(quit=True, expected_step=2)
+                await saves.save(Snapshot(**data).state, quit=True)
                 self.assertEqual(publish.call_count, 2)
             engine.request.assert_awaited_once_with("save_and_quit")
             self.assertEqual(saves.current, Snapshot(**data))

@@ -99,8 +99,8 @@ use_kv_cache = false
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             cfg = read_config(root, new=True, source=source)
-            self.assertEqual(cfg.parallel_games, 3)
-            self.assertEqual(cfg.parallel_games_for(19), 2)
+            self.assertEqual(cfg.selfplay["parallel_games"], 3)
+            self.assertEqual(cfg.selfplay_for(19)["parallel_games"], 2)
             self.assertEqual(cfg.selfplay["komi"], 0.5)
             self.assertNotIn("by_size", cfg.selfplay)
             self.assertNotIn("segment_length", cfg.selfplay)

@@ -2,6 +2,7 @@
 
 import asyncio
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -13,8 +14,71 @@ from src.engine.protocol_test import settings
 from ..database.store_test import TWO_PASSES
 from ..engine_client import open_engine
 from ..run_test import ExperimentCase
-from .archive import Archive, display_count, RoundSnapshot
+from .archive import Archive, display_count, RoundPublisher, RoundSnapshot
 from .server import create_app
+
+
+class PublisherTest(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_thread_finishes_before_next_submission_and_unlock(self):
+        started, release = threading.Event(), threading.Event()
+        warned = asyncio.Event()
+        calls = []
+
+        def publish(snapshot, target):
+            calls.append(snapshot.meta["round"])
+            if len(calls) == 1:
+                started.set()
+                release.wait(5)
+                calls.append("finished")
+
+        async def submit(number):
+            result = dict(model_version="v", completed_games=1, board_size=9, slow_budget=4)
+            await publisher.submit(number, 0, result, [], [], None, target=1, mixed=False, budget_mode="fixed")
+
+        with tempfile.TemporaryDirectory() as folder:
+            publisher = RoundPublisher(Path(folder), "test")
+            with (patch.object(publisher, "_publish_part", publish),
+                  patch("xiaqi.viewer.archive.PUBLISH_WARNING_SECONDS", .01),
+                  patch("xiaqi.viewer.archive.warn", side_effect=lambda _: warned.set())):
+                await submit(1)
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                next_batch = asyncio.create_task(submit(2))
+                try:
+                    await asyncio.wait_for(warned.wait(), timeout=2)
+                    self.assertFalse(next_batch.done())
+                    self.assertEqual(calls, [1])
+                finally:
+                    release.set()
+                    await next_batch
+                    await publisher.drain()
+                self.assertEqual(calls, [1, "finished", 2])
+                self.assertIsNone(publisher.pending)
+                self.assertEqual(publisher.status, "降级")
+
+    async def test_cancelled_drain_waits_for_the_actual_writer(self):
+        entered, release, finished = threading.Event(), threading.Event(), threading.Event()
+
+        def write():
+            entered.set()
+            release.wait(5)
+            finished.set()
+
+        with tempfile.TemporaryDirectory() as folder:
+            publisher = RoundPublisher(Path(folder), "test")
+            publisher.pending = asyncio.create_task(asyncio.to_thread(write))
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            drain = asyncio.create_task(publisher.drain())
+            await asyncio.sleep(0)
+            drain.cancel()
+            await asyncio.sleep(0)
+            try:
+                self.assertFalse(drain.done())
+            finally:
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await drain
+            self.assertTrue(finished.is_set())
+            self.assertIsNone(publisher.pending)
 
 
 class ReviewTest(unittest.TestCase):

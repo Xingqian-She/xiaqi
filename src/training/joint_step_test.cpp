@@ -82,7 +82,7 @@ TEST_CASE("two board sizes use full-step denominators and clip and update only o
     CHECK(split.sampler() == rng);
     CHECK(whole.sampler() == std::mt19937_64{});
     same_metrics(x,y);
-    same_progress(whole,split);
+    same_model_and_optimizer(whole,split);
     for (const auto& [name,m] : split.optimizer_snapshot().moments) CHECK(m.step == 1);
 }
 
@@ -131,7 +131,7 @@ TEST_CASE("short and long unrolls align at ROOT even when the longest batch come
         }
     }
     same_metrics(whole.train_step(full),split.train_step(chunks));
-    same_progress(whole,split);
+    same_model_and_optimizer(whole,split);
 }
 
 TEST_CASE("one selected pool matches the original sampler and joint sampling resumes at the next draw") {
@@ -140,7 +140,7 @@ TEST_CASE("one selected pool matches the original sampler and joint sampling res
     auto one = std::span(plan).last(1);
     same_metrics(a.sample_and_train(pools.at(nineteen), plan[1].options), b.sample_and_train(pools, one));
     CHECK(a.sampler() == b.sampler());
-    same_progress(a,b);
+    same_model_and_optimizer(a,b);
     const TrainingProgress progress{6,1};
     a.sample_and_train(pools,plan,progress);
     test_checkpoint::Directory directory;
@@ -149,8 +149,29 @@ TEST_CASE("one selected pool matches the original sampler and joint sampling res
     CHECK(b.origin() == a.origin());
     CHECK(b.sampler() == a.sampler());
     same_metrics(a.sample_and_train(pools,plan), b.sample_and_train(pools,plan));
+    CHECK(a.origin().progress == progress);
+    CHECK(b.origin().progress == progress);
     CHECK(b.sampler() == a.sampler());
-    same_progress(a,b);
+    same_model_and_optimizer(a,b);
+}
+
+TEST_CASE("fixed batches retain progress and invalid progress cannot consume a draw") {
+    auto pools = joint_pools();
+    auto trainer = fresh();
+    const TrainingProgress progress{6,1};
+    trainer.sample_and_train(pools,plan,progress);
+    auto rng = trainer.sampler();
+    auto batch = pools.at(thirteen).sample_batch(4,2,rng);
+    trainer.train_step(batch,2);
+    CHECK(trainer.origin().progress == progress);
+    const auto before = trainer.origin();
+    const auto draws = trainer.sampler();
+    for (TrainingProgress bad : {TrainingProgress{5,1}, {6,0}, {6,3}}) {
+        CHECK_THROWS_AS(trainer.sample_and_train(pools.at(thirteen),plan[0].options,bad), std::invalid_argument);
+        CHECK(trainer.sampler() == draws);
+        CHECK(trainer.origin() == before);
+        CHECK(trainer.model_step() == 2);
+    }
 }
 
 TEST_CASE("a policy label in either pool supervises the head and a fully masked step pauses its history") {
@@ -213,7 +234,7 @@ TEST_CASE("invalid or undersupplied plans leave the sampler and progress untouch
 TEST_CASE("failure before backward on the second pool discards the first gradient and both draws") {
     auto pools = joint_pools();
     auto trainer = fresh(), baseline = fresh();
-    for (auto* t : {&trainer,&baseline}) t->sample_and_train(pools,plan,{6,1});
+    for (auto* t : {&trainer,&baseline}) t->sample_and_train(pools,plan,TrainingProgress{6,1});
     auto retry = plan;
     retry[0].options = {4,2,4,601};
     retry[1].options.mini_batch_size = 4;  // 首块必含策略标签，不依赖抽样行序。
@@ -234,11 +255,11 @@ TEST_CASE("failure before backward on the second pool discards the first gradien
     CHECK(trainer.origin() == origin);
     CHECK(trainer.sampler() == rng);
     for (auto& p : trainer.model().parameters()) CHECK_FALSE(p.grad().defined());
-    same_progress(trainer,baseline);
+    same_model_and_optimizer(trainer,baseline);
     same_metrics(trainer.sample_and_train(pools,retry,next), baseline.sample_and_train(pools,retry,next));
     CHECK(trainer.origin().progress == next);
     CHECK(trainer.sampler() == baseline.sampler());
-    same_progress(trainer,baseline);
+    same_model_and_optimizer(trainer,baseline);
 }
 
 }  // namespace

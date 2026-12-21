@@ -7,12 +7,15 @@ import psycopg
 
 from .database import GameStore, Round
 from .engine_client import Message
+from .experiment import game_rules
+from .resignation import Decision
 
 
 class GameDelivery:
     """单一提交工作者按完局顺序核对本次请求的棋盘尺寸、权重步数和版本。
 
-    提供批次时，构造时核对其步数、版本和尺寸，不符抛 ValueError。逐盘独立提交，
+    使用已分配批次和已保留的请求号。options 来自 status.settings.by_size，decision 为开局前的整轮决策。
+    构造时核对步数、版本和尺寸，不符抛 ValueError。逐盘核对规则和自动认输名单后独立提交，
     错误完局不写入，记录错误后继续排空本请求。finish 汇总报告异常。
     """
 
@@ -21,19 +24,22 @@ class GameDelivery:
         store: GameStore,
         step: int,
         log: Callable[[str, Message], None],
-        turn: Round | None = None,
-        serial: int | None = None,
+        turn: Round,
+        serial: int,
         *,
-        board_size: int,
+        options: Message,
         version: str,
+        decision: Decision | None = None,
     ) -> None:
-        if turn and (step, version) != (turn.step, turn.version):
+        if (step, version) != (turn.step, turn.version):
             raise ValueError("采集批次与当前权重不符")
-        if turn and board_size != turn.board_size:
+        if options["board_size"] != turn.board_size:
             raise ValueError("采集批次的 board_size 不符")
+        self.rules = game_rules(options)
+        self.decision = decision
         self.store = store
         self.turn, self.serial = turn, serial
-        self.step, self.version, self.board_size = step, version, board_size
+        self.step, self.version, self.board_size = step, version, turn.board_size
         self.log = log
         self.started = monotonic()
         self.seconds = 0.
@@ -67,13 +73,16 @@ class GameDelivery:
             self.ids.add(local_id)
             game = event["game"]
             self._check_identity(game, event.get("model_version"))
-            if self.turn:
-                index = event["opening_index"]
-                if type(index) is not int or not 0 <= index < len(self.turn.missing):
-                    raise ValueError("开局序号错误")
-                opening = self.turn.missing[index]
-                game = {**game, "round_id": self.turn.id, "opening": opening, "collection_id": self.serial}
-                identity.update(round_id=self.turn.id, opening=opening, collection_id=self.serial)
+            index = event["opening_index"]
+            if type(index) is not int or not 0 <= index < len(self.turn.missing):
+                raise ValueError("开局序号错误")
+            opening = self.turn.missing[index]
+            identity.update(round_id=self.turn.id, opening=opening, collection_id=self.serial)
+            if game_rules(game) != self.rules:
+                raise ValueError(f"棋谱规则不符，预期 {self.rules}，收到 {game_rules(game)}")
+            if self.decision:
+                self.decision.check_ending(opening, game["end_reason"])
+            game = {**game, "round_id": self.turn.id, "opening": opening, "collection_id": self.serial}
             self.fast_moves += event["fast_moves"]
             self.slow_moves += event["slow_moves"]
             game_id = self.store.append_game(game)
@@ -95,9 +104,7 @@ class GameDelivery:
         else:
             self.committed.append({**game, "game_id": game_id})
             if "review" in event:
-                review = event["review"]
-                if self.turn:
-                    review = {**review, "index": opening}
+                review = {**event["review"], "index": opening}
                 self.reviews.append((self.committed[-1], review))
             self.log(
                 "committed",

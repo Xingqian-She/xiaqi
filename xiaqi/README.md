@@ -75,7 +75,7 @@ min_train_windows = 4
 
 `[training]` 的默认批量用于未指定 `batches` 的引擎请求及单尺寸基准，默认池须能容纳它。[计划](#编写循环计划)的每个训练阶段显式选择一个或多个池，各池容量须能满足所有选中它的阶段。
 
-[回填](pool.py)按最新 `game_id` 逐页读取，直到所有池分别达到目标或读完。读到未声明的尺寸时，报告棋谱 ID 和 `board_size` 并停止训练。引擎的 [`status` 和 `add_games`](../src/engine/协议.md#状态查询) 都返回各池的盘数、起点数和就绪状态。需要核对逐盘明细时，向 `status` 传 `include_games=true`。
+[回填](pool.py)按最新 `game_id` 逐页读取，直到所有池分别达到目标或读完。受管实验在写库前核对有效规则，回填时逐盘复核。读到未声明尺寸、贴目、手数上限或劫规则不符的棋谱时，报告棋谱 ID 和字段并停止训练。引擎的 [`status` 和 `add_games`](../src/engine/协议.md#状态查询) 都返回各池的盘数、起点数和就绪状态。需要核对逐盘明细时，向 `status` 传 `include_games=true`。
 
 在构建好的环境中运行[三池验收](pool_test.py)。测试在临时库写入三个尺寸的短谱，给 13 路追加一盘 3 手棋，核对原来的两盘各 2 手棋被整盘淘汰，9 路仍有 8 个起点，19 路仍有 2 个起点。再分别以每页 1、2、10 盘重开引擎和数据库，按池对照相同 ID 和手数。
 
@@ -127,7 +127,7 @@ decoder_batch_size = 1
 
 除选择尺寸的 `board_size` 外，棋规、预算、深度、温度、根噪声、认输、并行、缓存和性能统计等所有自对弈选项都能单独覆盖。表名用已声明池的十进制边长，表内不能再写 `board_size` 或 `by_size`。启动时逐个检查合并后的参数。混合预算要求 `0 < fast_budget < slow_budget`，设置终温时须满足 `0 ≤ temperature_end ≤ temperature`。
 
-[引擎请求示例](../src/engine/README.md#按请求选择采棋尺寸)展示如何在同一进程切换尺寸。[Python 调度](experiment.py)和复盘读取当前采棋尺寸的生效配置，基准测试和评估仍用默认尺寸。所有尺寸的配置都参与实验身份核对。
+[引擎请求示例](../src/engine/README.md#按请求选择采棋尺寸)展示如何在同一进程切换尺寸。[TOML 读取](experiment.py)仅合并显式字段。调度、复盘和基准从引擎的 [status.settings](../src/engine/协议.md#状态查询) 读取各尺寸实际规则、预算模式和并发盘数。基准和换色对弈使用默认尺寸，离线估值可跨尺寸。所有尺寸的配置都参与实验身份核对。
 
 ## 自对弈推理合批
 
@@ -223,7 +223,7 @@ docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]plan$' -
 
 `[run]` 可选 `resign_policy="auto_v1"`，缺省 `"fixed"` 沿用原 selfplay 段。自动模式要求所有声明尺寸的 `resign_turns=3`。每批首次请求前，[GameStore](database/store.py) 查询最近 16 个同尺寸、同目标盘数且有完整试算的批次，排除来源步数更高的批次。关闭时看全部自然完局，开启后只看随机豁免组。历史日志和未核对完整的批次不参与。已有固定策略的未完成批次原样补齐。
 
-[decide](resignation.py) 对四档分别累计胜、和、负。触发方后胜或后和都算误判。至少 4 批，每次触发平均少搜至少 5 手，统计时从 `saved_moves` 减去已完成搜索的触发手。按 2% 误判目标，用[精确二项单侧上限](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm)筛选。四档共用 5% 显著性水平，单档比较下尾概率是否不超过 0.0125，零误判至少需 217 次触发。此筛选不保证下一批误判率。
+[decide](resignation.py) 对四档分别累计胜、和、负。开局前持久化整批决策。补采时根据未提交开局映射请求内名单，[完局交付](collection.py) 在写库前用整批开局号拒绝名单外的认输。触发方后胜或后和都算误判。至少 4 批，每次触发平均少搜至少 5 手，统计时从 `saved_moves` 减去已完成搜索的触发手。按 2% 误判目标，用[精确二项单侧上限](https://www.itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm)筛选。四档共用 5% 显著性水平，单档比较下尾概率是否不超过 0.0125，零误判至少需 217 次触发。此筛选不保证下一批误判率。
 
 开启或放宽需同一档在相邻两个窗口都合格，当前档不合格立即收紧或关闭。合格档优先节省总手数多者，并列优先更严格者。用独立随机源无放回选定最多五分之一开局可认输，其余强制完局。每批允许名单在数据库持久化，补采仅将仍缺少的开局映射到本次序号。详见[统计与中断测试](resignation_test.py)。
 
@@ -235,7 +235,7 @@ docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]plan$' -
 | --- | --- |
 | `config.toml`、`experiment.json`、`postgresql/`、`.writer.lock` | 原配置、实验身份与配置摘要、棋谱和采集批次、写锁。保留原位 |
 | `checkpoints/latest.json` 及其指向的 `state-步数-随机标识.pt` | 唯一默认续训入口及完整训练状态。必须一起保留 |
-| `weights/step-000000.pt`、`weights/step-*.pt` | 第 0 步和周期 FP32 权重，仅推理、评估或收藏。建议保留第 0 步，停机后可移动。重名时带版本后缀 |
+| `weights/step-000000.pt`、`weights/step-*.pt` | 第 0 步和周期 FP32 权重，仅推理、评估或收藏。建议保留第 0 步，停机后可移动。发布需要同目录硬链接支持。手动与自动导出均校验并复用同一版本，同一实验、同一步数的其他版本已占用主名时加版本后缀。归档损坏或身份冲突时拒绝覆盖 |
 | `events.jsonl`、`tensorboard/` | 运行诊断与曲线，可缺失 |
 | `viewer/`、`resignation.jsonl` | 最近五批展示、未完成批次的诊断片段和长期试算，独立于棋谱 |
 
@@ -268,6 +268,8 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 
 ## 读取实验日志
 
+[ModelState](checkpoints.py) 同时记录已确认的 `model_step`、`model_version`、`plan_steps` 和 `game_id`。最后一项是训练前可见的全库水位，含未参与这一步的尺寸，后续采棋不推进它。完整更新的回执通过校验后才整体更换在线状态。保存时四项须与候选一致，恢复以已发布的 `latest.json` 为准。
+
 `events.jsonl` 逐行记录 UTC 时间和 `run_id`。用 `request_id` 关联 `send`、`receive` 和回执。`loaded` 表示加载来源，`collection_seed` 关联计划位置、尺寸、批次与请求序号，`committed` 关联本地棋局和 `game_id`，`commit_error` 与 `collection` 核对异常。`train_metrics.batches` 逐池列出实际窗口数、展开、策略门槛、各头有效数与损失。`plan_update` 记录阶段、步号、`advance` 和 `plan_steps`，额外更新的 `advance` 为假。`finish` 或 `failure` 记录结果。逐手诊断和棋谱正文另存。遇残行跳过，恢复进度以索引和数据库为准。长期运行注意数据库、日志、权重和曲线的磁盘增长。
 
 ## 接口与测试
@@ -281,6 +283,8 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 | [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [三池回填](pool_test.py) · [混合闭环](collection_test.py) · [六种尺寸与换色](board_size_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
 | [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
 
+[整盘基准](benchmark.py) 按默认尺寸的并发盘数建独立批次，每次请求都在数据库保留新序号，后续 `resume` 从下一个序号开始。带 `measured.toml` 的整盘基准若有未登记请求号的棋谱，拒绝继续采集或混合运行，保留原库和快照。基准按引擎配置计时，不运行调度器的自动认输校准。更新使用默认训练批量，记录全库水位，计划步数保持 0。需要训练但整组无可抽起点时停止补采并报错。`--updates 0` 只采集，保存第 0 步。只测根的 [search_benchmark](search_benchmark.py) 不建棋谱库。
+
 ## 离线评估与换色对弈
 
 先用独立实验采集并冻结留出棋谱。测试集按整盘划分，使用不同的采棋种子。以下命令在容器的 `/workspace` 运行，`model-a` 和 `model-b` 表示有完整最新快照的训练实验，`test-games` 是另一次采集的实验。评测期间各实验须空闲。
@@ -289,6 +293,10 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 python -m xiaqi.evaluate model-a test-games --games 32
 python -m xiaqi.match model-a model-b test-games --pairs 8 --plies 6 --budget 64
 ```
+
+评测先核对实验 ID、实际规则和所选留出棋谱。报告包含配置摘要、模型快照与版本、初始化和采棋种子、所用棋谱 ID。采棋种子相同会告警。程序在各模型的现存实验库按尺寸和实走手数筛选，再通过独立复盘比较整盘动作，忽略访问数，跳过零手局。命中会拒绝常规报告，即使该盘未必实际抽样过。查重可能扫描全库，无法证明历史数据、对称变换或相同局面相互独立。
+
+`--diagnostic` 显式放行整盘重叠，报告 `mode=diagnostic`，并给出留出 ID 到实验库示例 ID 的 `overlap`。仅估值时还可用此模式分析同尺寸规则差异，冲突尺寸见 `rule_conflicts`。常规评测标为 `mode=holdout`，仍需自行冻结独立留出集。换色对弈始终要求双方与选中开局使用同一套规则。
 
 [价值评估](evaluate.py) 加载最新快照的模型段，逐盘调用 [`value_probe`](../src/engine/value_probe.cpp)。观测和动作按该盘的 `board_size` 解释，允许评估其他尺寸的完整棋谱。每个实走前的局面权重相同，长局贡献更多。`value_brier` 是 `((v − target) / 2)²` 的平均值，和棋折算为半胜。零手认输不产生评估局面。留出集没有可评估局面时报错。
 

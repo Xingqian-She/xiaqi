@@ -118,6 +118,8 @@ class GameStore:
 
     def record_trials(self, turn: Round, decision: Decision, report: dict, games: list[DeliveredGame]) -> None:
         """提交核对成功后串行合并一次请求。旧片段缺失时整批不再参与校准，不能重复累计。"""
+        for game in games:
+            decision.check_ending(game["opening"], game["end_reason"])
         previous = self._connection.execute(
             "SELECT reported,report FROM resign_rounds WHERE round_id=%s", (turn.id,)
         ).fetchone()
@@ -125,8 +127,6 @@ class GameStore:
             return
         allowed = set(decision.allowed)
         resigned = [g for g in games if g["end_reason"] == "resignation"]
-        if any(g["opening"] not in allowed for g in resigned):
-            raise RuntimeError("发生名单外认输")
         decision.validate(report, len(games), sum(g["opening"] in allowed for g in games), len(resigned))
         merged = merge_trials(previous["report"], report)
         self._connection.execute(
@@ -184,6 +184,12 @@ class GameStore:
         return self._connection.execute(
             "INSERT INTO collections(round_id) VALUES(%s) RETURNING collection_id", (round_id,)
         ).fetchone()["collection_id"]
+
+    def check_benchmark_collections(self) -> None:
+        """续采整盘基准前核对历史请求号。未登记的棋谱无法确定随机流位置，抛 RuntimeError，不补写序号。"""
+        row = self._connection.execute("SELECT game_id FROM games WHERE collection_id IS NULL LIMIT 1").fetchone()
+        if row:
+            raise RuntimeError(f"基准棋谱 {row['game_id']} 缺少 collection_id，续采可能重用随机流，请另建实验")
 
     def validate_progress(self, game_id: int, step: int) -> int:
         """核对完整检查点训练所见的棋谱水位。缺行时报错，返回来源步数高于恢复步的棋谱数。"""

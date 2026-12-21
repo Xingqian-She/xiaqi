@@ -48,6 +48,54 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
     def engine(self, minimum=4):
         return open_engine(self.root, settings(minimum), lambda d, m: self.messages.append((d, m)))
 
+    async def test_effective_rules_and_training_admission_follow_each_pool(self):
+        cfg = multi_settings()
+        cfg["engine"].update(experiment_id="managed", config_hash="configuration", selfplay_seed=72)
+        cfg["selfplay"].pop("max_moves")
+        cfg["selfplay"]["by_size"] = {"13": {"komi": 0, "max_moves": 10, "parallel_games": 3}}
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            settings = result(await engine.request("status"))["settings"]
+            nine, other = (settings["by_size"][n] for n in ("9", "13"))
+            self.assertEqual((settings["seed"], settings["selfplay_seed"]), (42, 72))
+            self.assertEqual((nine["komi"], nine["max_moves"], nine["parallel_games"]), (7, 163, 2))
+            self.assertEqual((other["komi"], other["max_moves"], other["parallel_games"]), (0, 10, 3))
+            valid = dict(game(1), board_size=13, record_text="169\n169", max_moves=10, komi=0, black_result=0)
+            bad = [dict(valid, game_id=2, max_moves=11), dict(valid, game_id=3, komi=7, black_result=-1),
+                   dict(valid, game_id=4, ko_rule="situational")]
+            added = result(await engine.request("add_games", games=[*bad, valid]))
+            self.assertEqual(added["accepted"], [1])
+            self.assertEqual([(r["game_id"], r["field"]) for r in added["rejected"]],
+                             [(2, "max_moves"), (3, "komi"), (4, "ko_rule")])
+            self.assertEqual(result(await engine.request("value_probe", game=bad[1]))["rows"][0]["target"], -1)
+            result(await engine.request("save_and_quit"))
+
+    async def test_export_reuses_verified_version_and_protects_both_names(self):
+        async with self.engine() as engine:
+            primary = result(await engine.request("export_weights"))
+            self.assertEqual(result(await engine.request("export_weights")), primary)
+            main = self.root / primary["path"]
+            original = main.read_bytes()
+            result(await engine.request("save_and_quit"))
+        async with self.engine() as engine:
+            other = result(await engine.request("export_weights"))
+            self.assertTrue(other["path"].endswith("-" + other["model_version"] + ".pt"))
+            self.assertEqual(result(await engine.request("export_weights")), other)
+            suffix = self.root / other["path"]
+            for bad in (original, b"damaged"):
+                suffix.write_bytes(bad)
+                self.assertFalse((await engine.request("export_weights"))["ok"])
+                self.assertEqual(suffix.read_bytes(), bad)
+            suffix.unlink()
+            suffix.symlink_to(main)
+            self.assertFalse((await engine.request("export_weights"))["ok"])
+            self.assertTrue(suffix.is_symlink())
+            self.assertEqual(main.read_bytes(), original)
+            main.write_bytes(b"broken primary")
+            suffix.unlink()
+            self.assertFalse((await engine.request("export_weights"))["ok"])
+            self.assertFalse(suffix.exists())
+            result(await engine.request("save_and_quit"))
+
     async def test_resign_request_effective_policy_exempt_rng_and_invalid_indices(self):
         config = settings()
         config["selfplay"]["root_noise_fraction"] = .25

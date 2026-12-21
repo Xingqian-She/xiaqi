@@ -16,6 +16,7 @@ from ..replay import replay
 from ..resignation import merge_trials
 
 KEEP_ROUNDS = 5
+PUBLISH_WARNING_SECONDS = 35
 ROUND_ID = re.compile(r"[0-9a-f]{32}-[1-9][0-9]*")
 
 
@@ -148,7 +149,7 @@ class Archive:
 
 
 class RoundPublisher:
-    """实验内单写入者。只在提交核对成功后入队，至多一批在后台复盘，不占用训练引擎。"""
+    """同一事件循环串行调用。至多一批在后台复盘，释放实验写锁前必须等待 drain。"""
 
     def __init__(self, root: Path, run_id: str) -> None:
         self.archive = Archive(root)
@@ -191,13 +192,24 @@ class RoundPublisher:
         path.unlink(missing_ok=True)
 
     async def drain(self) -> None:
-        """等待发布完成。展示错误写 stderr，不改变提交、训练和退出回执。"""
-        if self.pending:
-            try:
-                await asyncio.wait_for(self.pending,timeout=35)
-                if self.status != "降级":
-                    self.status = "已排空"
-            except Exception as exc:
+        """等待实际写入线程结束。超时仅告警，展示失败不改变业务回执，调用方取消时先排空再传播。"""
+        task = self.pending
+        if task is None:
+            return
+        try:
+            # 取消 to_thread 的等待者不能停止线程。告警后仍须等它交还目录写权。
+            _, running = await asyncio.wait([task], timeout=PUBLISH_WARNING_SECONDS)
+            if running:
                 self.status = "降级"
-                warn(f"复盘发布失败，采棋和训练继续。{exc}")
+                warn("复盘发布耗时过长，等待本批写入完成")
+            await asyncio.shield(task)
+            if self.status != "降级":
+                self.status = "已排空"
+        except asyncio.CancelledError:
+            await asyncio.gather(task, return_exceptions=True)
+            raise
+        except Exception as exc:
+            self.status = "降级"
+            warn(f"复盘发布失败，采棋和训练继续。{exc}")
+        finally:
             self.pending = None

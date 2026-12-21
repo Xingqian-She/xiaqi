@@ -7,6 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import monotonic
 
+from .checkpoints import ModelState
 from .experiment import RunConfig
 
 
@@ -98,11 +99,10 @@ class RunSummary:
     """独立于日志的本次计数。仅成功业务回执及真实提交可推进计数。"""
 
     initial: int = 0
-    step: int = 0
+    model: ModelState = ModelState(0, "", 0, 0)  # 引擎启动前还没有在线版本。
     started_games: int = 0
     finished_games: int = 0
     committed: int = 0
-    plan_steps: int = 0
     games_by_size: dict[int, int] = field(default_factory=dict)
     windows_by_size: dict[int, int] = field(default_factory=dict)
     pending: str = "待核对计划位置"
@@ -119,7 +119,7 @@ class RunSummary:
             f"已开局 {self.started_games}，完局 {self.finished_games}，已提交 {self.committed}，"
             f"舍弃未完局 {self.started_games - self.finished_games}\n"
             f"本次提交 {counts(self.games_by_size, '盘')}，抽取 {counts(self.windows_by_size, '个窗口')}\n"
-            f"新增训练 {self.step - self.initial} 步，全局步 {self.initial} → {self.step}，"
-            f"计划内累计 {self.plan_steps} 步\n混合计划接续位置　{self.pending}\n"
+            f"新增训练 {self.model.model_step - self.initial} 步，全局步 {self.initial} → {self.model.model_step}，"
+            f"计划内累计 {self.model.plan_steps} 步\n混合计划接续位置　{self.pending}\n"
             f"最近恢复点 {self.recovery}，{self.observations}"
         )

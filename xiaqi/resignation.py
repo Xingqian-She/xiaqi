@@ -8,8 +8,23 @@ from dataclasses import asdict, dataclass
 from .engine_client import Message
 
 WINDOW = 16
+AUTO_TURNS = 3
 THRESHOLDS = (-0.90, -0.95, -0.98, -0.99)
 COUNTS = ("wins", "draws", "losses", "turn_sum", "saved_moves")
+
+
+def check_trial_turns(size: int, turns: int) -> None:
+    """校准窗口仅比较同一回合数的试算，显式配置或生效值与 auto_v1 不符时抛 ValueError。"""
+    if turns != AUTO_TURNS:
+        raise ValueError(f"auto_v1 需要 board_size={size} 的 resign_turns={AUTO_TURNS}")
+
+
+def check_trial_settings(settings: Message) -> None:
+    """检查引擎生效的全部档位和各池连续回合数。与 auto_v1 校准条件不符时抛 ValueError。"""
+    if tuple(settings["trial_thresholds"]) != THRESHOLDS:
+        raise ValueError("auto_v1 与引擎认输试算档位不一致")
+    for size, options in settings["by_size"].items():
+        check_trial_turns(int(size), options["resign_turns"])
 
 
 def safe_error_rate(errors: int, hits: int) -> bool:
@@ -56,7 +71,7 @@ def _candidates(history: list[Message]) -> list[Message]:
         for report in history:
             sample = report["exempt" if report["enabled"] else "natural"]
             row = sample["rows"][i]
-            if row["threshold"] != threshold or report["turns"] != 3:
+            if row["threshold"] != threshold or report["turns"] != AUTO_TURNS:
                 raise ValueError("不兼容的试算窗口")
             mistakes = row["wins"] + row["draws"]
             errors += mistakes
@@ -78,6 +93,11 @@ class Decision:
     candidates: list[Message]
     rounds: int
 
+    def check_ending(self, opening: int, reason: str) -> None:
+        """用整轮开局号核对真实认输。名单外认输抛 RuntimeError，禁止提交或计入试算。"""
+        if reason == "resignation" and opening not in self.allowed:
+            raise RuntimeError(f"发生名单外认输，整批开局号 {opening}")
+
     def request(self, missing: list[int], target: int) -> Message:
         """检查整轮额度并映射到本次有缺口的请求，禁止重抽。"""
         if (self.threshold is not None and self.threshold not in THRESHOLDS
@@ -93,7 +113,7 @@ class Decision:
         """与已确认提交的盘数、名单和真实终局核对，错误报告不得进入校准窗口。"""
         active = self.threshold is not None
         if (report["enabled"] != active or (active and report["threshold"] != self.threshold)
-                or report["turns"] != 3 or report["natural"]["games"] != games - resigned
+                or report["turns"] != AUTO_TURNS or report["natural"]["games"] != games - resigned
                 or report["exempt"]["games"] != (games - allowed if active else 0)):
             raise ValueError("试算报告与实际认输策略或盘数不一致")
         for group in (report["natural"], report["exempt"]):

@@ -26,6 +26,21 @@ void prefer_pass(PolicyValueModel& model) {
     p["value.second.weight"].fill_(.01);
 }
 
+TEST_CASE("full FP32 softmax can leave no legal mass for search at extreme logit gaps") {
+    auto logits = torch::tensor({120.f,0.f,-2.f});
+    auto full = logits.softmax(-1);
+    SearchPrediction row(kBoard9,0.f);
+    std::copy_n(full.const_data_ptr<float>(),3,row.priors.begin());
+    const SearchTree tree(kBoard9,std::array{1,2},row,{.budget=1,.max_depth=1});
+    REQUIRE(full[1].item<float>() == 0);
+    REQUIRE(full[2].item<float>() == 0);
+    CHECK(tree.root_edges()[0].prior == .5);
+    CHECK(tree.root_edges()[1].prior == .5);
+    const double conditional = 1. / (1. + std::exp(-2.));
+    CHECK(std::abs(conditional - .880797078) < 1e-9);
+    CHECK(conditional - tree.root_edges()[0].prior > .38);
+}
+
 TEST_CASE("selfplay rejects mismatched probe roots and malformed observations") {
     PolicyValueModel model(test_model::small());
     std::mt19937_64 seeds(5);

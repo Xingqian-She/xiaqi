@@ -57,7 +57,7 @@ inline void check_recovery_paths(torch::Device device) {
     CHECK(result.learning_rate == options.learning_rate(3));
     for (auto* other : {&staged,&disk,&resumed}) {
         same_metrics(result,other->train_step(mixed,2));
-        same_progress(baseline,*other);
+        same_model_and_optimizer(baseline,*other);
         CHECK(other->optimizer_location() == OptimizerLocation::Device);
         for (auto& p : other->model().parameters()) {
             REQUIRE(p.device().type() == device.type());

@@ -7,33 +7,39 @@ from statistics import fmean
 
 from .engine_client import Message, result
 from .evaluate import evaluation_engine, holdout_games
-from .replay import replay
 
 
-async def match(left: str, right: str, holdout: str, pairs: int, plies: int, budget: int) -> Message:
+async def match(left: str, right: str, holdout: str, pairs: int, plies: int, budget: int,
+                *, diagnostic: bool = False) -> Message:
     """从留出棋谱提取互异开局，每个开局各执黑白一次。返回左方视角的胜负、净分和实走动作。
 
-    两个实验同时装载，双方规则须一致且与开局棋谱同尺寸。每局返回 board_size。
+    两个实验同时装载，双方规则须与开局棋谱一致。diagnostic 仅放行整盘重叠。每局返回 board_size。
     棋谱不足、开局已终局、预算非正或身份不一致会报错。
     """
     if len({left, right, holdout}) != 3 or min(pairs, plies, budget) < 1:
         raise ValueError("需要三个独立实验，配对数、开局手数和预算均须为正")
     openings = {}
-    for game in replay(holdout_games(holdout, 4 * pairs)):
-        if len(game["moves"]) > plies:
-            moves = tuple(m["id"] for m in game["moves"][:plies])
+    sample = await holdout_games(holdout, 4 * pairs)
+    for game in sample.records:
+        actions = sample.actions[game["game_id"]]
+        if len(actions) > plies:
+            moves = actions[:plies]
             openings.setdefault((game["board_size"], moves), game["game_id"])
             if len(openings) == pairs:
                 break
     if len(openings) < pairs:
         raise ValueError("留出实验互异开局不足")
+    sample = sample.select(list(openings.values()))
     games = []
-    async with evaluation_engine(left) as (a, sa, ca), evaluation_engine(right) as (b, sb, cb):
+    async with (evaluation_engine(left, sample, diagnostic=diagnostic) as (a, ca),
+                evaluation_engine(right, sample, diagnostic=diagnostic) as (b, cb)):
+        if ca["experiment_id"] == cb["experiment_id"]:
+            raise ValueError("双方实验身份相同")
         size = ca["board_size"]
         if size != cb["board_size"] or any(n != size for n, _ in openings):
             raise ValueError("board_size 不符，双方实验和全部开局棋谱须同尺寸")
-        if any(ca.get(k) != cb.get(k) for k in ("komi", "max_moves")):
-            raise ValueError("两个实验须使用相同的贴目和手数上限设置")
+        if ca["rule_conflicts"] or cb["rule_conflicts"]:
+            raise ValueError("双方和开局棋谱的贴目、手数上限和劫规则须一致")
         for (_, opening), game_id in openings.items():
             for black, white, sign in ((a, b, 1), (b, a, -1)):
                 prefix = list(opening)
@@ -47,7 +53,8 @@ async def match(left: str, right: str, holdout: str, pairs: int, plies: int, bud
                         games.append(dict(game_id=game_id, board_size=size, left_black=sign == 1, moves=prefix,
                                           margin=sign*move["black_margin"], outcome=sign*move["black_result"]))
                         break
-    return dict(left=left, right=right, snapshots=[sa.snapshot_id, sb.snapshot_id], holdout=holdout,
+    return dict(left=left, right=right, snapshots=[ca["snapshot_id"], cb["snapshot_id"]], holdout=holdout,
+                mode="diagnostic" if diagnostic else "holdout", models=[ca, cb], source=sample.source,
                 budget=budget, plies=plies, pairs=pairs, games=games,
                 win_half=fmean((g["outcome"]+1)/2 for g in games), mean_margin=fmean(g["margin"] for g in games))
 
@@ -60,4 +67,5 @@ if __name__ == "__main__":
     parser.add_argument("--pairs", type=int, default=8)
     parser.add_argument("--plies", type=int, default=6)
     parser.add_argument("--budget", type=int, default=64)
+    parser.add_argument("--diagnostic", action="store_true", help="允许重叠开局来源，仅作诊断")
     print(json.dumps(asyncio.run(match(**vars(parser.parse_args()))), allow_nan=False))

@@ -16,6 +16,16 @@ STATE = re.compile(r"checkpoints/state-([0-9]{6,})-[0-9a-f]{32}\.pt")
 
 
 @dataclass(frozen=True)
+class ModelState:
+    """一次已确认的模型状态。game_id 为最后更新时的全库水位，后续采棋不会改动它。"""
+
+    model_step: int
+    model_version: str
+    game_id: int
+    plan_steps: int
+
+
+@dataclass(frozen=True)
 class Snapshot:
     """由 C++ 已验证的完整文件身份。路径相对实验根，game_id 是最后训练所见的棋谱水位，plan_steps 只计计划内更新。"""
 
@@ -27,6 +37,11 @@ class Snapshot:
     config_hash: str
     game_id: int
     plan_steps: int
+
+    @property
+    def state(self) -> ModelState:
+        """恢复后应与在线模型相同的四项进度，不含文件身份。"""
+        return ModelState(self.model_step, self.model_version, self.game_id, self.plan_steps)
 
     @classmethod
     def check(cls, root: Path, config: RunConfig, data: Message) -> "Snapshot":
@@ -118,15 +133,8 @@ class Saves:
         self.failed = False
         self.closed = False
 
-    async def save(
-        self,
-        *,
-        quit: bool = False,
-        expected_step: int = 0,
-        expected_version: str | None = None,
-        progress: dict[str, int] | None = None,
-    ) -> Message:
-        """核对最后一步的版本和已交给引擎的进度，发布后返回回执。只读退出不发布。"""
+    async def save(self, expected: ModelState, *, quit: bool = False) -> Message:
+        """逐项核对最后确认的模型状态后发布并返回回执。只读退出须与既有恢复点相符，不发布。"""
         command = "save_and_quit" if quit else "save"
         candidate = None
         attempt = 0
@@ -138,27 +146,17 @@ class Saves:
                         raise OSError(reply["error"]["message"])
                     candidate = result(reply)
                     self.closed = quit
-                if candidate.get("model_step") != expected_step or (
-                    expected_version
-                    and "path" in candidate
-                    and candidate.get("model_version") != expected_version
-                ):
-                    raise RuntimeError(f"保存回执与最后已确认的更新不符，拒绝发布：{candidate}")
-                if progress and any(candidate.get(k) != v for k, v in progress.items()):
-                    raise RuntimeError(f"保存回执的棋谱水位或计划步数与已完成步不符，拒绝发布：{candidate}")
-                if "path" not in candidate and not (
-                    quit
-                    and self.current
-                    and self.current.model_step == expected_step
-                    and self.current.model_version == expected_version
-                    and candidate.get("saved") is False
-                ):
-                    raise RuntimeError(f"保存回执缺少路径：{candidate}")
-                if "path" in candidate:
-                    info = Snapshot.check(self.root, self.config, candidate)
-                    if self.current != info:
-                        publish(self.root, self.config, info, self.current)
-                        self.current = info
+                if "path" not in candidate:
+                    if (quit and self.current and self.current.state == expected
+                            and candidate.get("model_step") == expected.model_step and candidate.get("saved") is False):
+                        return candidate
+                    raise RuntimeError(f"保存回执缺少路径或与恢复点不符，拒绝发布：{candidate}")
+                info = Snapshot.check(self.root, self.config, candidate)
+                if info.state != expected:
+                    raise RuntimeError(f"保存回执的步数、版本、水位或计划步数与 {expected} 不符，拒绝发布：{candidate}")
+                if self.current != info:
+                    publish(self.root, self.config, info, self.current)
+                    self.current = info
                 return candidate
             except OSError as exc:
                 previous = self.current.path if self.current else "尚无"

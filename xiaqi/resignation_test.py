@@ -9,7 +9,7 @@ from .database import open_database
 from .database.store_test import TWO_PASSES
 from .experiment import locked_experiment, parse_config
 from .plan import StageKey
-from .resignation import Decision, THRESHOLDS, decide, merge_trials, safe_error_rate
+from .resignation import Decision, THRESHOLDS, check_trial_settings, decide, merge_trials, safe_error_rate
 from .run_test import ExperimentCase
 
 
@@ -26,6 +26,16 @@ def report(active=None, *, wins=0, draws=0, future=5, n=100, games=160):
 
 
 class ResignationTest(unittest.TestCase):
+    def test_engine_threshold_order_and_inactive_size_must_match_calibration(self):
+        settings = {"trial_thresholds": [-.9, -.95, -.98, -.99],
+                    "by_size": {"9": {"resign_turns": 3}, "19": {"resign_turns": 3}}}
+        check_trial_settings(settings)
+        with self.assertRaisesRegex(ValueError, "档位"):
+            check_trial_settings(dict(settings, trial_thresholds=[-.9, -.98, -.95, -.99]))
+        settings["by_size"]["19"]["resign_turns"] = 2
+        with self.assertRaisesRegex(ValueError, "19"):
+            check_trial_settings(settings)
+
     def test_config_defaults_do_not_change_identity(self):
         base = Path("xiaqi/configs/first_train.toml").read_bytes()
         before = parse_config(base, "test")
@@ -77,6 +87,12 @@ class ResignationTest(unittest.TestCase):
             d.request([1], 9)
         with self.assertRaises(ValueError):
             merge_trials(report(-.9), report(-.95))
+
+    def test_auto_errors_include_draws_even_if_no_triggering_player_wins(self):
+        decision = decide([report(draws=2)] * 5, 160, random.Random(42))
+        self.assertEqual(decision.candidates[0]["hits"], 500)
+        self.assertEqual(decision.candidates[0]["errors"], 10)
+        self.assertIsNone(decision.threshold)
 
 
 class RoundTest(ExperimentCase):

@@ -3,7 +3,7 @@
 import random
 from dataclasses import dataclass
 
-from .checkpoints import check_space
+from .checkpoints import ModelState, check_space
 from .database import GameStore, Round
 from .engine_client import Message
 from .events import warn
@@ -31,17 +31,17 @@ class Position:
     description: str
 
 
-def locate(store: GameStore, config: RunConfig, version: str, step: int, plan_steps: int) -> Position:
+def locate(store: GameStore, config: RunConfig, model: ModelState) -> Position:
     """从完整步及同版已提交开局确定接续点。不分配任务，不改数据库。批次与计划不符时抛错。
 
     锁内串行调用。每个位置只允许最后一批未完成，故前面的批次都按整批计数。
     缺口补采也要先完成已分配的开局，即使回填后已经可以抽样。
     """
-    update = config.plan.next_update(plan_steps)
+    update = config.plan.next_update(model.plan_steps)
 
     def last(key: StageKey, sizes: set[int]) -> Round | None:
-        turn = store.find_round(version, key)
-        if turn and (turn.step != step or turn.board_size not in sizes or turn.target != config.games_per_task):
+        turn = store.find_round(model.model_version, key)
+        if turn and (turn.step != model.model_step or turn.board_size not in sizes or turn.target != config.games_per_task):
             raise RuntimeError(f"{key.label()} 的采集批次 {turn.id} 与计划或权重不符")
         return turn
 
@@ -74,7 +74,8 @@ def _allocate(tasks: Tasks, store: GameStore, sampler: random.Random, show: int,
     if show >= n:
         warn(f"尾批仅 {n} 盘，本批跳过展示")
         show = 0
-    return store.new_round(tasks.version, tasks.summary.step, n, sorted(sampler.sample(range(n), show)), size, key)
+    model = tasks.summary.model
+    return store.new_round(model.model_version, model.model_step, n, sorted(sampler.sample(range(n), show)), size, key)
 
 
 def _shortage(deficits: list[Message]) -> str:
@@ -103,7 +104,7 @@ async def run_schedule(tasks: Tasks, store: GameStore, show: int) -> None:
             continue
         check_space(tasks.saves.root, config, tasks.saves.current)
         await tasks.periodic()
-        position = locate(store, config, tasks.version, summary.step, summary.plan_steps)
+        position = locate(store, config, summary.model)
         summary.pending = position.description
         if budget.finished():
             break
@@ -136,4 +137,4 @@ async def run_schedule(tasks: Tasks, store: GameStore, show: int) -> None:
         water = store.latest_game_id()
         if pending.key.train_step and not turn.moves and not any(g["move_count"] for g in committed):
             zero_refill = turn.board_size
-    summary.pending = locate(store, config, tasks.version, summary.step, summary.plan_steps).description
+    summary.pending = locate(store, config, summary.model).description

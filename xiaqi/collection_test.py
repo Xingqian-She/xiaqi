@@ -11,6 +11,7 @@ import tomllib
 
 from .benchmark import benchmark as benchmark_games
 from .benchmark import cache_report, measured_config, sample_counts, shadow_misses
+from .checkpoints import latest
 from .collection import GameDelivery
 from .database import GameStore, Round, open_database
 from .database.store_test import TWO_PASSES
@@ -19,6 +20,7 @@ from .engine_client import result as _result
 from .evaluate import evaluate
 from .experiment import locked_experiment, read_config
 from .match import match
+from .resignation import Decision
 from .search_benchmark import benchmark as benchmark_roots
 from .pool import refill_from_database
 from .run import run_experiment
@@ -72,10 +74,52 @@ class CollectionTest(ExperimentCase):
         self.assertEqual(sample_counts([game, resign], 600, 5),
                          dict(visits=1500, policy_labels=4, value_labels=16))
 
+    def test_benchmark_reserves_real_serials_and_trains_outside_the_plan(self):
+        config = Path("xiaqi/configs/small.toml")
+        with patch.dict(os.environ, XIAQI_RUNS_DIR=str(self.runs)):
+            asyncio.run(benchmark_games("go", config, groups=1, updates=0))
+            self.run_cli("resume", "go", "--mode", "collect", "--games", "2")
+            rows = self.rows()
+            self.assertEqual(len(rows), 4)
+            self.assertEqual(len({g["record_text"] for g in rows}), 4)
+            events = [json.loads(line) for line in (self.root / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([r["collection_id"] for r in events if r["kind"] == "committed"], [1, 1, 2, 2])
+            asyncio.run(benchmark_games("updated", config, groups=1, updates=1))
+            root = self.runs / "updated"
+            saved = latest(root, read_config(root, new=False))
+            self.assertEqual((saved.game_id, saved.model_step, saved.plan_steps), (2, 1, 0))
+
+    def test_benchmark_stops_when_refill_makes_no_progress(self):
+        source = Path(self.config({"max_moves = 6": """max_moves = 1
+komi = 82
+resign_enabled = true
+resign_threshold = -0.95
+resign_turns = 1
+resign_disable_probability = 0.0"""}))
+        with patch.dict(os.environ, XIAQI_RUNS_DIR=str(self.runs)):
+            with self.assertRaisesRegex(RuntimeError, "未产生可抽起点"):
+                asyncio.run(asyncio.wait_for(benchmark_games("go", source, groups=1, updates=1), 25))
+        self.assertEqual([g["move_count"] for g in self.rows()], [0, 0])
+        with patch.dict(os.environ, XIAQI_RUNS_DIR=str(self.runs)):
+            asyncio.run(benchmark_games("collect_zero", source, groups=1, updates=0))
+            summary = tomllib.loads((self.runs / "collect_zero/measured.toml").read_text())["benchmark"]
+            self.assertEqual((summary["games"], summary["windows_per_second"]), (2, 0))
+
+    def test_untracked_benchmark_cannot_resume_collection_on_an_unknown_stream(self):
+        self.create()
+        self.seed(TWO_PASSES, TWO_PASSES)
+        (self.root / "measured.toml").write_text("[benchmark]\ngames = 2\n")
+        before, saved = self.rows(), self.snapshot
+        output = self.run_cli("resume", "go", "--mode", "collect", "--games", "1", ok=False)
+        self.assertIn("缺少 collection_id", output)
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.snapshot, saved)
+
     def test_benchmarks_and_paired_evaluation_use_immutable_independent_experiments(self):
         config = Path("xiaqi/configs/small.toml")
         # 两个实验最终手数上限都是 6。左方还覆盖默认尺寸的预算、并发盘数和缓存追踪。
         left = Path(self.config({"max_moves = 6": """max_moves = 10
+komi = 7.0
 [selfplay.by_size."9"]
 max_moves = 6
 parallel_games = 1
@@ -109,11 +153,11 @@ trace_encoder = true"""}))
             original = tomllib.loads(source)
             mode = original["selfplay"].get("budget_mode", "fixed")
             timing = {"budget_mode": mode, "games": 32}
-            selected = tomllib.loads(measured_config(source, timing))
+            selected = tomllib.loads(measured_config(source, timing, budget_mode=mode))
             self.assertEqual(selected.pop("benchmark"), timing)
             self.assertEqual(selected, original)
             with self.assertRaises(ValueError):
-                measured_config(source, {"budget_mode": "other"})
+                measured_config(source, {"budget_mode": "other"}, budget_mode=mode)
 
     def test_invalid_engine_options_fail_before_creating_database(self):
         for old, bad in (("fixed_budget = 4","fixed_budgte = 4"), ("target_windows = 8", "target_windows = 3"),
@@ -171,20 +215,24 @@ board_size = 9"""})
         store = Mock(spec=GameStore)
         expected = dict(model_step=0, board_size=9, model_version="v0")
         event = dict(request_id="s", event="game_finished", local_game_id="g1", model_version="v0",
-                     game=dict(TWO_PASSES, model_step=0), fast_moves=0, slow_moves=0)
+                     game=dict(TWO_PASSES, model_step=0), opening_index=0, fast_moves=0, slow_moves=0)
         turn = Round(id=1, step=0, version="v1", target=1, selected=[], missing=[0], board_size=9, key=None, batch=1)
         with self.assertRaisesRegex(ValueError, "权重"):
-            GameDelivery(store, 0, lambda *_: None, turn, 1, board_size=9, version="v0")
+            GameDelivery(store, 0, lambda *_: None, turn, 1, options=TWO_PASSES, version="v0")
+        turn = Round(1, "v0", 0, 1, [], [0], 9, None, 1)
         for bad, field in ((dict(game=dict(event["game"], board_size=13)), "board_size"),
                            (dict(game=dict(event["game"], model_step=1)), "步数"),
                            (dict(game=dict(event["game"], board_size=9.)), "board_size"),
+                           (dict(game=dict(event["game"], komi=0, black_result=0)), "komi"),
+                           (dict(game=dict(event["game"], ko_rule="other")), "ko_rule"),
+                           (dict(game=dict(event["game"], max_moves=7)), "max_moves"),
                            (dict(model_version="wrong"), "版本")):
-            delivery = GameDelivery(store, 0, lambda *_: None, board_size=9, version="v0")
+            delivery = GameDelivery(store, 0, lambda *_: None, turn, 1, options=TWO_PASSES, version="v0")
             delivery.receive({**event, **bad})
             with self.assertRaisesRegex(RuntimeError, field):
                 delivery.finish(dict(request_id="s", result=dict(expected, completed_games=1)))
         store.append_game.assert_not_called()
-        delivery = GameDelivery(store, 0, lambda *_: None, board_size=9, version="v0")
+        delivery = GameDelivery(store, 0, lambda *_: None, turn, 1, options=TWO_PASSES, version="v0")
         with self.assertRaisesRegex(RuntimeError, "board_size"):
             delivery.finish(dict(request_id="s", result=dict(expected, board_size=13, completed_games=0)))
 
@@ -204,8 +252,10 @@ board_size = 9"""})
         store = Mock(spec=GameStore)
         store.append_game.return_value = 7
         records = []
-        delivery = GameDelivery(store, 0, lambda kind,data: records.append((kind,data)), board_size=9, version="v0")
-        event = {"request_id":"s","event":"game_finished","local_game_id":"g1","model_version":"v0",
+        turn = Round(1, "v0", 0, 1, [], [0], 9, None, 1)
+        delivery = GameDelivery(store, 0, lambda kind,data: records.append((kind,data)), turn, 1,
+                                options=TWO_PASSES, version="v0")
+        event = {"request_id":"s","event":"game_finished","local_game_id":"g1","model_version":"v0","opening_index":0,
                  "game":{**TWO_PASSES,"model_step":0},"fast_moves":0,"slow_moves":0}
         delivery.receive(event)
         delivery.receive(event)
@@ -213,6 +263,18 @@ board_size = 9"""})
             delivery.finish({"request_id":"s","result":{"completed_games":2,"model_step":0,"board_size":9,"model_version":"v0"}})
         store.append_game.assert_called_once()
         self.assertEqual((records[-1][1]["received"],records[-1][1]["committed"]), (2,1))
+
+    def test_auto_resign_checks_whole_round_before_commit_for_partial_delivery(self):
+        turn = Round(7, "v0", 0, 10, [], [4, 8], 9, None, 1)
+        store = Mock(spec=GameStore)
+        delivery = GameDelivery(store, 0, lambda *_: None, turn, 3, options=TWO_PASSES, version="v0",
+                                decision=Decision(-.95, [0, 8], [], 5))
+        for index in (0, 1):
+            game = dict(TWO_PASSES, model_step=0, move_count=0, end_reason="resignation", record_text="")
+            delivery.receive(dict(request_id="s", event="game_finished", local_game_id=f"g{index}", model_version="v0",
+                                  game=game, opening_index=index, fast_moves=0, slow_moves=0))
+        store.append_game.assert_called_once_with(dict(game, round_id=7, collection_id=3, opening=8))
+        self.assertIn("名单外认输", delivery.errors[0]["reason"])
 
     def test_resignation_is_committed_without_a_move_and_replays_as_resignation(self):
         cfg = self.config({"max_depth = 3": "max_depth = 3\nsegment_length = 2\nresign_enabled = true\n"
@@ -418,7 +480,7 @@ board_size = 9"""})
                 self.assertEqual((await read())["error"]["code"], "busy")
                 send("state", "status")
                 send("list", "list_games")
-                send("archive", "export_weights", reuse=True)
+                send("archive", "export_weights")
                 send("q", "save_and_quit")
                 state, games, archive, stopped, quit_reply = [await read() for _ in range(5)]
                 self.assertTrue(_result(archive)["weights_only"])

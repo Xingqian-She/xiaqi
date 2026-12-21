@@ -78,7 +78,7 @@ inline void same_history(const AdamWSnapshot& a, const AdamWSnapshot& b) {
     }
 }
 
-inline void same_progress(const Trainer& a, const Trainer& b) {
+inline void same_model_and_optimizer(const Trainer& a, const Trainer& b) {
     CHECK(a.model_step() == b.model_step());
     same_models(a.model(), b.model());
     same_history(a.optimizer_snapshot(), b.optimizer_snapshot());

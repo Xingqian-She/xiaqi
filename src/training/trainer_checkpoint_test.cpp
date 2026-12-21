@@ -23,11 +23,11 @@ TEST_CASE("sampling and symmetry resume at the next draw across warmup and stagi
         CHECK(torch::equal(l.actions,r.actions));
         CHECK(torch::equal(l.policy_target,r.policy_target));
         auto expected = a.sample_and_train(pool,spec);
-        auto actual = b.sample_and_train(pool,spec,{7,t/2});
+        auto actual = b.sample_and_train(pool,spec,TrainingProgress{7,t/2});
         CHECK(a.sampler() == left);
         CHECK(b.sampler() == left);
         same_metrics(expected,actual);
-        same_progress(a,b);
+        same_model_and_optimizer(a,b);
         if (t == 2) b.stage_optimizer_cpu();
         auto saved = b.save_checkpoint(directory.path/"resume.pt");
         auto reopened = fresh(torch::kCPU,99);
@@ -69,7 +69,7 @@ TEST_CASE("linear warmup resumes from completed updates and constant rate files 
         auto history = baseline.optimizer_snapshot();
         for (const auto& group : history.groups) CHECK(group.actual_lr == expected);
     }
-    same_progress(baseline,reader);
+    same_model_and_optimizer(baseline,reader);
     auto legacy = fresh(torch::kCPU,42,{.lr=.001});
     legacy.train_step(batch,2);
     reader.load_checkpoint(legacy.save_checkpoint(directory.path / "constant.pt").path);
@@ -95,7 +95,7 @@ TEST_CASE("a fresh step zero and an inference-only step zero have distinct train
     CHECK(reader.optimizer_location() == OptimizerLocation::Fresh);
     reader.train_step(batch,2);
     baseline.train_step(batch,2);
-    same_progress(reader,baseline);
+    same_model_and_optimizer(reader,baseline);
     auto trained = baseline.save_checkpoint(path);
     reader.load_checkpoint(path, LoadMode::Weights);
     CHECK(reader.model_step() == trained.model_step);
@@ -123,7 +123,7 @@ TEST_CASE("same step replacement cannot attach stale optimizer history but an ex
     a.load_checkpoint(path);
     a.train_step(batch,2);
     b.train_step(batch,2);
-    same_progress(a,b);
+    same_model_and_optimizer(a,b);
 }
 
 TEST_CASE("root-only sparse history survives disk relocation and previously unused heads start at one") {
@@ -144,7 +144,7 @@ TEST_CASE("root-only sparse history survives disk relocation and previously unus
     auto next = example_batch();
     trainer.train_step(next,2);
     baseline.train_step(next,2);
-    same_progress(trainer,baseline);
+    same_model_and_optimizer(trainer,baseline);
     CHECK(trainer.optimizer_snapshot().moments.at("policy.gain_raw").step == 1);
     CHECK(trainer.last_checkpoint() == copy);
 }
@@ -159,10 +159,10 @@ TEST_CASE("failed reads leave live weights and their attached optimizer usable")
     baseline.save_checkpoint(path);
     std::filesystem::resize_file(path,600);
     for (auto mode : {LoadMode::Weights, LoadMode::Resume}) CHECK_THROWS(a.load_checkpoint(path,mode));
-    same_progress(a,baseline);
+    same_model_and_optimizer(a,baseline);
     a.train_step(data,2);
     baseline.train_step(data,2);
-    same_progress(a,baseline);
+    same_model_and_optimizer(a,baseline);
 }
 
 // 当前测试进程的临时文件真实地遇到 EFBIG，即使容器用户是 root 也可复核。
@@ -223,7 +223,7 @@ TEST_CASE("a partial temporary write preserves the old target and the next in-me
     same_predictions(old_prediction,infer(reader,mixed));
     CHECK(std::distance(std::filesystem::directory_iterator(directory.path), {}) == 1);
     same_metrics(a.train_step(mixed,2),baseline.train_step(mixed,2));
-    same_progress(a,baseline);
+    same_model_and_optimizer(a,baseline);
 }
 
 }  // namespace

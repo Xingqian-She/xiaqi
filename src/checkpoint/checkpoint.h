@@ -39,7 +39,7 @@ struct AdamWSnapshot {
 void validate_snapshot(const AdamWSnapshot& snapshot, const PolicyValueModel& model, int64_t model_step);
 
 enum class LoadMode { Weights, Resume };
-/// 仅在成功更新时提交。game_id 是参与本步抽样的池所见的最大持久 ID。
+/// 仅在成功更新时提交。game_id 是调度器在本步更新前可见的全库棋谱水位，包含未抽取的尺寸。
 /// plan_steps 是本实验已完成的计划内更新数，范围 [0, model_step]，额外纯训练不增加它。
 /// 具体的循环、阶段由固定计划推导，完局进度以同版棋谱库为准。
 struct TrainingProgress {
@@ -78,7 +78,7 @@ CheckpointInfo write_checkpoint(const std::filesystem::path& path, const PolicyV
                                 int64_t model_step, const AdamWSnapshot& optimizer,
                                 const ModelOrigin& origin = {}, const std::mt19937_64& sampler = std::mt19937_64{});
 
-/// 仅导出 FP32 权重和来源，不可续训。独占临时文件，验证后替换，失败保留旧文件。
+/// 仅导出 FP32 权重和来源，不可续训。验证后通过同目录硬链接原子发布，目标已存在或无法建链时抛异常。
 CheckpointInfo write_weights(const std::filesystem::path& path, const PolicyValueModel& model,
                              int64_t step, const ModelOrigin& origin);
 

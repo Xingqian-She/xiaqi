@@ -32,7 +32,7 @@ export function renderStudy(history, group) {
   const data = trial[group];
   $("studyInfo").textContent = `本批采集 ${round.collected} 盘，当前样本 ${data.games} 盘。实际认输${trial.enabled ? "已开启" : "已关闭"}。同一方连续 ${trial.turns} 个己方回合的根搜索均值严格低于阈值时触发。`;
   $("studyTable").replaceChildren(table(
-    ["阈值","折算胜率（和棋半胜）","触发盘数","触发率","后胜","和棋","后负","误认输率","平均触发手","共节省手数"],
+    ["阈值","折算胜率（和棋半胜）","触发盘数","触发率","后胜","和棋","后负","触发后胜率","平均触发手","共节省手数"],
     data.rows.map(r => {
       const n = triggered(r);
       return [r.threshold.toFixed(2),percent(1+r.threshold,2),n,percent(n,data.games),r.wins,r.draws,r.losses,

@@ -41,7 +41,7 @@ xiaqi::TrainMetrics first_update() {
 
 这个调用返回第 1 步的指标。策略使用交叉熵，胜负使用均方误差，权重各为 1。每个分块只取有效位置，分别除以**整批**对应头的有效标签数。各块的梯度相加，与整批反向一致。[标签与掩码](../../docs/搜索与训练.md#从棋谱到训练标签) · [损失契约](loss.h) · [实现](loss.cpp) · [四手棋手算](loss_test.cpp)
 
-`count_labels` 根据 `batch.board_size` 校验根观测 `[B,18,N,N]` 和策略目标 `[B,K+1,N²+1]`，`loss_for_rows` 校验分块 logits 的宽度。尺寸不匹配时本步失败，不推进参数或模型步数。[六种宽度的损失对照](loss_test.cpp) · [错误批次与重试](trainer_test.cpp)
+`count_labels` 根据 `batch.board_size` 校验根观测 `[B,18,N,N]` 和策略目标 `[B,K+1,N²+1]`，统计时只读掩码开启的位置，拒绝越过有效前缀的标签、无效策略分布及非胜和负的目标值。深度等于有效动作数时仍可监督，是否为终局由窗口决定。`loss_for_rows` 校验分块 logits 的宽度。检查失败时本步终止，不推进参数或模型步数。[六种宽度的损失对照](loss_test.cpp) · [错误批次与重试](trainer_test.cpp)
 
 [StepOptions::validate()](step.h) 同时服务引擎配置和训练入口。分块大小必须整除本池批量。全步可以只有一个头有监督，两项掩码全空时抛出 `invalid_argument`。真实采样每行至少有 ROOT 的胜负标签。[入口与失败行为](trainer.h)
 
@@ -53,7 +53,7 @@ xiaqi::TrainMetrics first_update() {
 
 ## 采样和更新提交
 
-`Trainer` 构造参数 `seed` 初始化独立采样器。每步只复制一次采样状态，按计划顺序从每个 [ReplayBuffer](../replay_buffer/README.md) 先抽起点再抽八对称。全部成功后一起提交采样状态、`TrainingProgress` 和新权重身份。进度包含训练所见棋谱水位与计划内累计更新数，约束见[引擎协议](../engine/协议.md#训练与指标)。固定批次 `train_step` 不消耗采样器。
+`Trainer` 构造参数 `seed` 初始化独立采样器。每步只复制一次采样状态，按计划顺序从每个 [ReplayBuffer](../replay_buffer/README.md) 先抽起点再抽八对称。全部成功后一起提交采样状态、`TrainingProgress` 和新权重身份。进度包含更新前可见的全库最大棋谱 ID（含未抽取的尺寸）与计划内累计更新数，约束见[引擎协议](../engine/协议.md#训练与指标)。省略进度与固定批次 `train_step` 都保留原进度。固定批次不消耗采样器。
 
 若后一个池在反向前失败，前面累积的梯度一起清除。保持池内容和顺序不变，重试能抽到相同起点和八对称。AdamW 改写或更新后的参数及动量有限性检查失败时进入 `FailedUpdate`，禁止借用模型和保存，须从完整文件恢复。[多池重试和续训](joint_step_test.cpp) · [连续五步与逐步重启对照](trainer_checkpoint_test.cpp)
 

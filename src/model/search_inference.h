@@ -54,15 +54,14 @@ public:
     /// 无效槽号、重复槽、形状或类型错误时抛 invalid_argument。
     InferenceRoots prepare_encoded(std::span<const int> slots, const torch::Tensor& memory);
     /// 每行携带有效真实根句柄、段内后缀及对应的整树祖先编号。
-    /// 起段传空后缀。每批同为起段、真实根后缀或边界后缀。memory 的每行属于该段。
-    /// 节点编号允许跳过棋规终局；过期句柄、跨段祖先或重复编号抛 invalid_argument。
+    /// 起段传空后缀。每批同为起段、真实根后缀或边界后缀。调用方保证 memory 行与该段对齐及落子合法。
+    /// 编号可跳过棋规终局。过期句柄、同槽多行、祖先链或已缓存动作不符、重复编号在解码前抛 invalid_argument。
     ModelOutput evaluate_segment(std::span<const BranchInput> leaves, const torch::Tensor& memory);
     const InferenceStats& stats() const { return stats_; }
     /// 实走或弃局时使该根失效，保留物理槽位供下一个根使用。
     void release(InferenceRoot root);
     int64_t prepared_roots() const { return prepared_; }
     int64_t cache_bytes() const;  ///< 两个 KV 池净字节数；完整前缀模式为零。
-    int64_t real_memory_bytes() const { return bank_.memory_.defined() ? bank_.memory_.nbytes() : 0; }
 private:
     void check(InferenceRoot root) const;
     ModelOutput decode_batch(std::span<const int> slots, std::span<const BranchInput> leaves,
@@ -81,7 +80,9 @@ private:
     RotaryAngles phases3_;
     bool profile_;
     InferenceStats stats_;
-    std::vector<std::vector<int64_t>> segment_ids_;
+    // 节点号至多为 int 类型的预算。段根指向自身，未写入的位置不能作为祖先。
+    struct PrefixLink { int parent = -1, action = -1; };
+    std::vector<std::vector<PrefixLink>> prefixes_;
 };
 
 }  // namespace xiaqi

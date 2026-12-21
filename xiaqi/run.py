@@ -1,17 +1,15 @@
 """实验生命周期、单机调度和统一收尾。"""
 
 import asyncio
-import json
-import os
 import signal
 from dataclasses import asdict
 from pathlib import Path
 from time import monotonic
 
-from .checkpoints import Saves, Snapshot, latest, load
+from .checkpoints import ModelState, Saves, Snapshot, latest, load
 from .database import GameStore, open_database
 from .dispatch import locate, run_schedule
-from .engine_client import DEFAULT_ENGINE, EngineClient, open_engine, result
+from .engine_client import EngineClient, open_engine, result
 from .events import EventLog, warn
 from .experiment import (
     DEFAULT_CONFIG,
@@ -19,24 +17,13 @@ from .experiment import (
     locked_experiment,
     parse_config,
     read_config,
+    validate_engine,
 )
 from .metrics import TrainingWriter
-from .plan import Train
+from .resignation import check_trial_settings
 from .schedule import Budget, Limits, RunSummary
 from .tasks import Tasks
 from .viewer.archive import RoundPublisher, display_count
-
-
-async def validate_engine(config: RunConfig) -> None:
-    """调用真实引擎解析配置，无模型分配、建库和文件写入。"""
-    binary = os.environ.get("XIAQI_ENGINE", str(DEFAULT_ENGINE))
-    stages = [stage.batches for stage in config.plan.stages if isinstance(stage, Train)]
-    proc = await asyncio.create_subprocess_exec(
-        binary, "--check", json.dumps(config.engine_settings, allow_nan=False),
-        json.dumps(stages, allow_nan=False), start_new_session=True
-    )
-    if await proc.wait():
-        raise ValueError("引擎配置无效，请检查上方字段诊断")
 
 
 async def _run_engine(
@@ -58,19 +45,21 @@ async def _run_engine(
         if ahead:
             warn(f"保留并回填 {ahead} 盘来源步数高于恢复点的棋谱")
         await load(engine, root, config, selected, collect=collect)
-        if collect:
-            state = result(await engine.request("status"))
-            if state["optimizer_location"] != "weights_only" or state["pool_allocated"]:
-                raise RuntimeError("纯采棋意外分配了训练资源")
         summary.recovery = f"Step {selected.model_step} {selected.path}"
         log.write("loaded", {**asdict(selected), "mode": "weights" if collect else "resume"})
-    else:
-        initial = await saves.save()
-        log.write("initial", initial)
-    summary.pending = locate(store, config, saves.current.model_version, summary.step, summary.plan_steps).description
+    state = result(await engine.request("status"))
+    if not selected:
+        summary.model = ModelState(0, state["model_version"], 0, 0)
+        log.write("initial", await saves.save(summary.model))
+    if selected and collect and (state["optimizer_location"] != "weights_only" or state["pool_allocated"]):
+        raise RuntimeError("纯采棋意外分配了训练资源")
+    settings = state["settings"]
+    if config.resign_policy == "auto_v1":
+        check_trial_settings(settings)
+    summary.pending = locate(store, config, summary.model).description
     writer = TrainingWriter(root, selected.model_step if selected else None)
     publisher = RoundPublisher(root, log.run_id)
-    tasks = Tasks(saves, budget, summary, log, writer, publisher)
+    tasks = Tasks(saves, budget, summary, log, writer, publisher, settings["by_size"])
     failure = None
     try:
         if not selected:
@@ -87,9 +76,7 @@ async def _run_engine(
     finally:
         try:
             if not saves.failed and not saves.closed:
-                final = await tasks.save(quit=True)
-                if final["model_step"] != summary.step or saves.current.model_step != summary.step:
-                    raise RuntimeError(f"结束步数与实际状态不一致：{final}")
+                await saves.save(summary.model, quit=True)
                 writer.flush()
         except Exception as error:
             log.write("shutdown_error", {"message": str(error)})
@@ -150,8 +137,8 @@ async def run_experiment(
             timer = loop.call_later(max(0, budget.deadline - monotonic()), budget.request_stop, "达到运行时长")
         summary = RunSummary()
         if selected:
-            summary.step = summary.initial = selected.model_step
-            summary.plan_steps = selected.plan_steps
+            summary.initial = selected.model_step
+            summary.model = selected.state
             summary.recovery = f"待核验 Step {selected.model_step} {selected.path}"
         reason = "核心业务失败"
         try:
@@ -171,6 +158,8 @@ async def run_experiment(
                 )
                 try:
                     with open_database(experiment, create=new) as store:
+                        if not new and limits.mode != "train" and (root / "measured.toml").is_file():
+                            store.check_benchmark_collections()
                         if new or not budget.finished():
                             async with open_engine(
                                 root, config.engine_settings, log.trace, writer_fd=experiment.writer_fd

@@ -5,6 +5,14 @@
 namespace xiaqi {
 namespace {
 
+TEST_CASE("rotary channel pairs turn by opposite signed quarter turns") {
+    // (x,y) 分别转 +90°、-90°，再用同一相位核对第二行的广播。
+    const RotaryAngles angles{torch::zeros({2}), torch::tensor({1.f, -1.f})};
+    auto x = torch::tensor({{2.f,3.f,5.f,7.f},{-1.f,2.f,-3.f,-4.f}});
+    auto expected = torch::tensor({{-3.f,2.f,7.f,-5.f},{-2.f,-1.f,-4.f,3.f}});
+    CHECK(torch::equal(rotate_pairs(x,angles),expected));
+}
+
 TEST_CASE("3D axial RoPE resolves opposite corners repeated actions and depth 32 in each row") {
     const int64_t n = 19;
     // [ROOT, 左下角或右上角, 同一落点, pass, ..., 同一落点]。

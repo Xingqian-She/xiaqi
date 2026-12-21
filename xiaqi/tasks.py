@@ -6,7 +6,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from .checkpoints import Saves, check_space
+from .checkpoints import ModelState, Saves, check_space
 from .collection import GameDelivery
 from .database import GameStore, Round
 from .engine_client import Message, result
@@ -28,28 +28,22 @@ class Tasks:
         log: EventLog,
         writer: TrainingWriter,
         publisher: RoundPublisher,
+        by_size: dict[str, Message],
     ) -> None:
         self.saves, self.budget, self.summary = saves, budget, summary
         self.log, self.writer, self.publisher = log, writer, publisher
         self.engine = saves.engine
-        self.version = saves.current.model_version
-        self.progress: dict[str, int] | None = None
+        self.by_size = by_size
         self._previous_rate: dict[int, float] = {}
 
     @property
     def dirty(self) -> bool:
-        return self.version != self.saves.current.model_version
-
-    async def save(self, *, quit: bool = False) -> Message:
-        """对照最后一次已确认的更新，发布周期或退出恢复点。"""
-        return await self.saves.save(
-            quit=quit, expected_step=self.summary.step, expected_version=self.version, progress=self.progress
-        )
+        return self.summary.model != self.saves.current.state
 
     async def periodic(self) -> None:
         """到期后按完整步保存。采棋时模型不变，可在引擎推进批之间执行。"""
         if self.budget.saving_in(self.dirty) == 0:
-            await self.save()
+            await self.saves.save(self.summary.model)
             self.writer.flush()
             self.budget.saved()
 
@@ -80,16 +74,16 @@ class Tasks:
 
     async def export(self) -> None:
         """归档失败只影响收藏。断管等通信故障仍传播。"""
+        model = self.summary.model
         try:
             check_space(self.saves.root, self.saves.config, self.saves.current, archive=True)
         except (OSError, RuntimeError) as exc:
-            warn(f"为完整检查点保留空间，跳过第 {self.summary.step} 步归档：{exc}")
-            self.log.write("archive_error", {"message": str(exc), "model_step": self.summary.step})
+            warn(f"为完整检查点保留空间，跳过第 {model.model_step} 步归档：{exc}")
+            self.log.write("archive_error", {"message": str(exc), "model_step": model.model_step})
             return
-        reply = await self.engine.request("export_weights", reuse=True)
+        reply = await self.engine.request("export_weights")
         if reply["ok"]:
-            if (reply["result"]["model_version"] != self.version or not reply["result"]["weights_only"]
-                    or reply["result"]["model_step"] != self.summary.step):
+            if not reply["result"]["weights_only"] or any(reply["result"][k] != v for k, v in asdict(model).items()):
                 raise RuntimeError("导出权重版本不符")
             self.log.write("archive", reply["result"])
         else:
@@ -102,7 +96,8 @@ class Tasks:
         game_id 为本步可见水位，advance 指定是否计入计划。只在收到完整、匹配的回执后推进计数。
         """
         batches = update.train.batches
-        progress = {"game_id": game_id, "plan_steps": self.summary.plan_steps + int(advance)}
+        model = self.summary.model
+        progress = {"game_id": game_id, "plan_steps": model.plan_steps + int(advance)}
         events = []
         reply = await self._business(
             "train", events.append, batches=batches, steps=1, progress=progress
@@ -110,10 +105,10 @@ class Tasks:
         if self._interrupted(reply) and reply["result"]["completed_steps"] == 0 and not events:
             return None
         state = result(reply)
-        if (state["completed_steps"] == 0 and state["model_step"] == self.summary.step
+        if (state["completed_steps"] == 0 and state["model_step"] == model.model_step
                 and not events and state.get("deficits")):
             return state["deficits"]
-        step = self.summary.step + 1
+        step = model.model_step + 1
         if (
             state["completed_steps"] != 1
             or state["model_step"] != step
@@ -126,16 +121,13 @@ class Tasks:
         ):
             raise RuntimeError(f"训练更新回执不一致：{reply}")
         version = events[0]["model_version"]
-        if not version or version == self.version:
+        if not version or version == model.model_version:
             raise RuntimeError("完整更新未产生新权重版本")
-        self.summary.step = step
-        self.summary.plan_steps = progress["plan_steps"]
+        self.summary.model = ModelState(step, version, **progress)
         totals = self.summary.windows_by_size
         for batch in events[0]["batches"]:
             size = batch["board_size"]
             totals[size] = totals.get(size, 0) + batch["batch_size"]
-        self.version = version
-        self.progress = dict(progress)
         self.budget.completed += 1
         self.log.write("plan_update", {**asdict(update.key), **progress, "advance": advance,
                                        "model_step": step, "model_version": version, "batches": batches})
@@ -153,16 +145,15 @@ class Tasks:
 
     def _collection_health(self, turn: Round, stats: Message, delivery: GameDelivery) -> None:
         """逐请求统计缓存和吞吐。仅比较满并发的完整批次，避免把补采尾盘当成性能下降。"""
-        config = self.saves.config
-        options = config.selfplay_for(turn.board_size)
+        options = self.by_size[str(turn.board_size)]
         cache = stats["encoder_cache"]
         if not delivery.committed:
             return
         hits = cache["hits"] / max(1, cache["requests"])
         rate = sum(g["move_count"] for g in delivery.committed) / max(delivery.seconds, 1e-6)
-        full = len(delivery.committed) == turn.target >= config.parallel_games_for(turn.board_size)
+        full = len(delivery.committed) == turn.target >= options["parallel_games"]
         problems = []
-        if options.get("encoder_cache_bytes", 1):
+        if options["encoder_cache_bytes"]:
             if cache["limit_bytes"] == 0:
                 problems.append("Encoder 缓存可用额度为零")
             elif full and cache["requests"] >= 10000 and hits < .5:
@@ -183,7 +174,7 @@ class Tasks:
     async def collect(self, store: GameStore, turn: Round) -> list[Message]:
         """按开局序号补齐本批。单工作者串行提交已交付完局，排空且核对后归还数据库。"""
         config = self.saves.config
-        options = config.selfplay_for(turn.board_size)
+        options = self.by_size[str(turn.board_size)]
         decision = store.resignation(turn, auto=config.resign_policy == "auto_v1")
         overrides = decision.request(turn.missing, turn.target) if decision else {}
         if decision:
@@ -197,9 +188,9 @@ class Tasks:
                                 "board_size": turn.board_size, "batch": turn.batch, "target": turn.target,
                                 "position": asdict(turn.key) if turn.key else None}
         )
-        delivery = GameDelivery(
-            store, self.summary.step, self.log.write, turn, serial, board_size=turn.board_size, version=self.version
-        )
+        model = self.summary.model
+        delivery = GameDelivery(store, model.model_step, self.log.write, turn, serial, options=options,
+                                version=model.model_version, decision=decision)
         # 请求本身限制事件数。读取协程不等待磁盘或数据库，提交失败也要排空在途消息。
         queue: asyncio.Queue[Message | None] = asyncio.Queue(len(turn.missing) + 1)
 
@@ -256,7 +247,7 @@ class Tasks:
                 file,
                 target=turn.target,
                 mixed=self.budget.limits.mode == "mixed",
-                budget_mode=options.get("budget_mode", "fixed"),
+                budget_mode=options["budget_mode"],
             )
         except Exception as exc:
             warn(f"复盘交付失败：{exc}")

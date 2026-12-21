@@ -24,8 +24,8 @@ with locked_experiment("demo") as experiment, open_database(experiment) as store
 
 - `new_round` 在 `rounds` 分配批次，保存权重身份、全局步、尺寸、目标盘数与展示名单。计划位置由循环 `cycle`、阶段 `stage`、阶段内训练步号 `train_step` 组成。采集阶段步号为 0，因缺口补采时用即将执行的步号。独立采棋的这三项均为空。
 - `find_round` 按权重版本和计划位置读取最后一批，按库内开局序号计算缺口。该位置的批号 `batch` 从 1 开始，前一批未收齐时拒绝新开。即使尺寸和步数相同，也不能跨阶段、跨版本顶替进度。
-- `reserve` 在请求发送前独立提交 `collection_id`，即使没有完局也不再使用。棋谱按 `(round_id, opening)` 唯一入库，并核对批次的尺寸与全局步。`resolve` 在新连接上按业务键核对完整棋谱，连接失败不会自动重发。
+- 调度与整盘基准共用 `reserve`，在请求发送前独立提交 `collection_id`，即使没有完局也不再使用。棋谱按 `(round_id, opening)` 唯一入库，并核对批次的尺寸与全局步。`resolve` 在新连接上按业务键核对完整棋谱，连接失败不会自动重发。
 
-`latest_game_id` 提供训练所见水位，`validate_progress` 核对水位行并报告来自更高全局步的棋谱数。恢复按最新已提交 ID 回填，保留比模型更新的棋谱。调度器持有连接，采集期间交给一个提交工作者串行使用，提交队列排空后才恢复其他查询。[中断和提交不明测试](../collection_test.py) · [回填接口](../pool.py) · [恢复点与批次核对](../plan_run_test.py)
+`latest_game_id` 提供训练开始前可见的全库水位，包含未抽样的尺寸，`validate_progress` 核对水位行并报告来自更高全局步的棋谱数。恢复按最新已提交 ID 回填，保留比模型更新的棋谱。调度器持有连接，采集期间交给一个提交工作者串行使用，提交队列排空后才恢复其他查询。[中断和提交不明测试](../collection_test.py) · [回填接口](../pool.py) · [恢复点与批次核对](../plan_run_test.py)
 
 开启自动认输时 [GameStore.resignation](store.py) 按需创建附表 `resign_rounds`。同尺寸、同目标盘数的完整批次用于校准。每批的豁免名单只抽一次，每次请求排空并核对后调用 `record_trials` 合并试算。恢复时如已提交棋谱多于已核对统计，跳过这一批校准，已提交棋谱仍可训练。[名单与恢复测试](../resignation_test.py)

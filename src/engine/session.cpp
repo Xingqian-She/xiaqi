@@ -3,17 +3,10 @@
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
-#include <numeric>
 
 namespace xiaqi::engine {
 namespace fs = std::filesystem;
 namespace {
-
-Json histogram(const std::map<int64_t,int64_t>& counts) {
-    Json result = Json::object();
-    for (const auto& [key,count] : counts) result[std::to_string(key)] = count;
-    return result;
-}
 
 GoEnv probe_position(GoRules rules, const Json& history) {
     GoEnv env(rules);
@@ -151,42 +144,7 @@ void Session::advance_selfplay(const OnFinishedGame& on_game) { collection_->adv
 Json Session::end_selfplay() {
     Json result{{"completed_games",0}, {"model_step",step()}, {"model_version",version()}};
     if (!collection_) return result;
-    const auto& options = collection_->options();
-    result["board_size"] = options.rules.board_size.side();
-    result["completed_games"] = collection_->completed();
-    result["started_games"] = collection_->started();
-    if (const auto& report = collection_->trial_report())
-        result["resignation"] = trial_fields(*report,options.resignation);
-    result["slow_budget"] = options.search.slow_budget;
-    result["simulations"] = collection_->simulations();
-    result["prepared_roots"] = collection_->prepared_roots();
-    result["cache_bytes"] = collection_->cache_bytes();
-    const auto& c = collection_->encoder_stats();
-    result["encoder_cache"] = {{"limit_bytes",c.limit},{"peak_bytes",c.peak},{"requests",c.requests},{"hits",c.hits},
-        {"boundary_requests",c.boundary_requests},{"boundary_hits",c.boundary_hits},{"evictions",c.evictions}};
-    const auto& stats = collection_->inference_stats();
-    auto forward = [](const ForwardCounts& c) -> Json {
-        return {{"batches",c.batches},{"samples",c.samples},{"batch_sizes",histogram(c.batch_sizes)},
-                {"milliseconds",c.milliseconds}};
-    };
-    result["forwards"] = {{"encoder",forward(stats.encoder)},{"prepare",forward(stats.preparation)},
-        {"decoder_root",forward(stats.root_decoder)},{"decoder_prefix",forward(stats.prefix_decoder)}};
-    const auto& b = collection_->batching_stats();
-    const auto& limits = options.batching;
-    result["batching"] = {
-        {"encoder_batch_size",limits.encoder_batch_size},{"decoder_batch_size",limits.decoder_batch_size},
-        {"encoder_batch_threshold",limits.encoder_batch_threshold},{"encoder_trigger",limits.encoder_trigger()},
-        {"encoder_max_wait_rounds",limits.encoder_max_wait_rounds},{"rounds",b.rounds},
-        {"pending",collection_->queued_encodings()},{"wait_rounds",histogram(b.wait_rounds)},{"wait_ms",b.wait_ms},
-        {"triggers",{{"initial",b.initial},{"threshold",b.threshold},{"max_wait",b.max_wait},{"no_ready",b.no_ready}}}
-    };
-    const auto& rules = collection_->rule_timing();
-    result["rules_ms"] = rules.copy_ms + rules.play_ms + rules.legal_ms + rules.observation_ms;
-    result["rule_timing_ms"] = {{"copy",rules.copy_ms},{"play",rules.play_ms},{"legal",rules.legal_ms},{"observation",rules.observation_ms}};
-    auto depths = collection_->backup_depths();
-    while (depths.size() > 1 && depths.back() == 0) depths.pop_back();
-    result["backup_depths"] = depths;
-    result["root_backups"] = std::accumulate(depths.begin(),depths.end(),int64_t{0});
+    result.update(collection_fields(*collection_));
     collection_.reset();
     auto device = trainer_.model().device();
     if (device.is_cuda()) {
@@ -256,25 +214,32 @@ Json Session::unload_optimizer(const Json& args) {
     return {{"model_step", step()}};
 }
 
-Json Session::command(const std::string& name, const Json& args, const Json& task) {
-    if (name == "export_weights") {
-        auto dir = root_ / "weights";
-        if (fs::is_symlink(dir)) throw std::invalid_argument("invalid weights directory");
-        std::ostringstream stem;
-        stem << "step-" << std::setw(6) << std::setfill('0') << step();
-        auto path = dir / (stem.str()+".pt");
-        if (args.value("reuse",false)) {
-            for (const auto& prior : {path, dir / (stem.str()+"-"+version()+".pt")}) {
-                if (fs::is_symlink(prior)) throw std::invalid_argument("invalid weights path");
-                if (!fs::exists(prior)) continue;
-                auto info = verify_weights(prior,settings_.model);
-                if (info.model_step == step() && info.origin == trainer_.origin()) return checkpoint_fields(info);
-                if (prior != path) throw std::invalid_argument("conflicting weights identity");
-            }
-        }
-        if (fs::exists(path)) path = dir / (stem.str()+"-"+version()+".pt");
-        return checkpoint_fields(write_weights(path,trainer_.model(),step(),trainer_.origin()));
+CheckpointInfo Session::export_weights() const {
+    const auto& model = trainer_.model();
+    const auto& origin = trainer_.origin();
+    const auto dir = root_ / "weights";
+    if (fs::is_symlink(dir)) throw std::invalid_argument("invalid weights directory");
+    std::ostringstream stem;
+    stem << "step-" << std::setw(6) << std::setfill('0') << step();
+    const auto primary = dir / (stem.str()+".pt");
+    const auto alternate = dir / (stem.str()+"-"+version()+".pt");
+    auto target = primary;
+    for (const auto& path : {primary, alternate}) {
+        const auto status = fs::symlink_status(path);
+        if (!fs::exists(status)) continue;
+        if (!fs::is_regular_file(status)) throw std::invalid_argument("invalid weights path: " + path.string());
+        const auto info = verify_weights(path, settings_.model);
+        if (info.model_step == step() && info.origin == origin) return info;
+        if (path != primary || info.model_step != step() || info.origin.version == version() ||
+            info.origin.experiment != origin.experiment || info.origin.config != origin.config)
+            throw std::invalid_argument("conflicting weights identity: " + path.string());
+        target = alternate;
     }
+    return write_weights(target,model,step(),origin);
+}
+
+Json Session::command(const std::string& name, const Json& args, const Json& task) {
+    if (name == "export_weights") return checkpoint_fields(export_weights());
     if (name == "eval_move") {
         check_default_size(args);
         auto env = probe_position(settings_.selfplay_for(settings_.default_size).rules,args.at("prefix"));
@@ -319,7 +284,7 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         const bool details = args.contains("include_games") && field<bool>(args, "include_games");
         return {{"task",task},{"board_size",settings_.default_size.side()},
                 {"model_step",step()},{"pool",pool_fields(pool_status())},
-                {"pools",pool_states(details)},
+                {"pools",pool_states(details)},{"settings",effective_settings(settings_)},
                 {"optimizer_location",locations.at(static_cast<size_t>(trainer_.optimizer_location()))},
                 {"model_version",version()},{"pool_allocated",pools_.has_value()},
                 {"min_policy_visits",settings_.training.min_policy_visits},
@@ -336,11 +301,11 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         const auto& games = args.at("games");
         Json reply;
         if (pools_) {
-            reply = import_games(*pools_, games, expected);
+            reply = import_games(*pools_, games, expected, settings_);
         } else {
             // 整条请求非法时，连首次分配状态也保持不变。
             ReplayPools initial(settings_.pools);
-            reply = import_games(initial, games, expected);
+            reply = import_games(initial, games, expected, settings_);
             pools_.emplace(std::move(initial));
         }
         reply["status"] = pool_fields(pool_status());

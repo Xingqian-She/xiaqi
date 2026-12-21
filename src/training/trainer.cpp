@@ -10,6 +10,8 @@ Trainer::Trainer(ModelConfig config, torch::Device device, AdamWSettings options
                  uint64_t seed, ModelOrigin origin)
     : model_(std::make_shared<PolicyValueModel>(config)), options_(options), sampler_(seed), origin_(std::move(origin)) {
     options.validate();
+    if (origin_.progress.game_id < 0 || origin_.progress.plan_steps != 0)
+        throw std::invalid_argument("invalid initial training progress");
     model_->to(device);
 }
 
@@ -41,14 +43,20 @@ void Trainer::require_training() const {
     require_usable_model();
 }
 
-TrainMetrics Trainer::sample_and_train(const ReplayBuffer& pool, StepOptions o, TrainingProgress progress) {
+void validate_progress(TrainingProgress before, TrainingProgress next) {
+    if (next.game_id < before.game_id || next.plan_steps < before.plan_steps ||
+        next.plan_steps - before.plan_steps > 1)
+        throw std::invalid_argument("invalid training progress");
+}
+
+TrainMetrics Trainer::sample_and_train(const ReplayBuffer& pool, StepOptions o, std::optional<TrainingProgress> progress) {
     require_training();
     o.validate();
-    return train_from(std::array{BatchSource{pool, o}}, progress);
+    return train_from(std::array{BatchSource{pool, o}}, progress.value_or(origin_.progress));
 }
 
 TrainMetrics Trainer::sample_and_train(const ReplayPools& pools, std::span<const PoolBatch> plan,
-                                       TrainingProgress progress) {
+                                       std::optional<TrainingProgress> progress) {
     require_training();
     const auto deficits = training_deficits(pools, plan);
     if (!deficits.empty())
@@ -56,12 +64,11 @@ TrainMetrics Trainer::sample_and_train(const ReplayPools& pools, std::span<const
                                std::to_string(deficits.front().board_size.side()));
     std::vector<BatchSource> sources;
     for (const auto& [size, options] : plan) sources.push_back({pools.at(size), options});
-    return train_from(sources, progress);
+    return train_from(sources, progress.value_or(origin_.progress));
 }
 
 TrainMetrics Trainer::train_from(std::span<const BatchSource> sources, TrainingProgress progress) {
-    if (progress.game_id < 0 || progress.plan_steps < 0 || progress.plan_steps > step_ + 1)
-        throw std::invalid_argument("invalid training progress");
+    validate_progress(origin_.progress, progress);
     auto rng = sampler_;
     std::vector<TrainingBatch> batches;
     std::vector<BatchView> views;
@@ -119,7 +126,6 @@ TrainMetrics Trainer::train_step(std::span<const BatchView> batches) {
         throw;
     }
     origin_.version = std::move(version);
-    origin_.progress = {};
     metrics.model_step = ++step_;
     return metrics;
 }

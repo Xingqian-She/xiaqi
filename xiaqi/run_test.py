@@ -261,7 +261,13 @@ class RunTest(ExperimentCase):
         self.run_cli("resume", "go", "--mode", "collect", "--games", "1")
         self.run_cli("doctor", "go", "--verify")
         self.run_cli("export", "go")
-        self.assertTrue((self.root / "weights/step-000002.pt").is_file())
+        archive = self.root / "weights/step-000002.pt"
+        before = archive.read_bytes()
+        saved = self.snapshot
+        self.run_cli("export", "go")
+        self.assertEqual(archive.read_bytes(), before)
+        self.assertEqual(list(archive.parent.glob("step-000002*.pt")), [archive])
+        self.assertEqual(self.snapshot, saved)
         self.run_cli("resume", "go", "--mode", "mixed", "--steps", "1")
         self.assertEqual(self.snapshot.model_step, 3)
 
@@ -277,7 +283,8 @@ class RunTest(ExperimentCase):
             patch.object(Budget, "saved", expire_on_publication),
         ):
             state = asyncio.run(run_experiment("go", new=False, runs=self.runs, steps=3, duration=100))
-        self.assertEqual((state.step, self.snapshot.model_step), (1, 1))
+        self.assertEqual(state.model.model_step, 1)
+        self.assertEqual(state.model, self.snapshot.state)
         log = self.last_run()
         replies = [r["result"] for r in log if r["kind"] == "receive" and "snapshot_id" in r.get("result", {})]
         loaded, periodic, final = replies

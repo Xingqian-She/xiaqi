@@ -21,7 +21,8 @@ struct LabelCounts {
 };
 
 /// 按 batch.board_size 校验 CPU TrainingBatch 的张量形状、dtype 与有效长度，按深度和整批统计策略与胜负的有效标签数。
-/// 输入同步借用，格式错误抛 invalid_argument。
+/// 仅检查启用的标签。深度不得超过本行动作长度，策略为非负有限分布（和与 1 误差至多 1e-6），
+/// 胜负为 -1、0 或 1。同步借用，格式或数值错误抛 invalid_argument。
 LabelCounts count_labels(const TrainingBatch& batch);
 
 struct RowLoss {

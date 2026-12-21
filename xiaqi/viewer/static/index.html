@@ -85,7 +85,7 @@
       <div class="switch" id="group"><button data-id="natural" class="active">全部自然完局</button><button data-id="exempt">随机豁免局</button></div>
       <div id="studyTable"></div>
       <p>每盘每档只计第一次触发。仅统计按棋规结束的对局，排除实际认输局。若已经开启认输，请优先观察随机豁免局，避免遗漏提前结束的棋局造成偏差。</p>
-      <p>误认输率 = 触发方最终获胜的盘数 ÷ 触发盘数，和棋单列。节省手数从触发手开始估算，含当手。没有触发样本时显示 —。</p>
+      <p>触发后胜率只统计触发方最终获胜的比例，和棋单列。自动认输校准将后胜和后和都计为误判。节省手数从触发手开始估算，含当手。没有触发样本时显示 —。</p>
     </div>
     <div class="card study"><h2>各批次对照</h2><div id="history"></div></div>
   </section>

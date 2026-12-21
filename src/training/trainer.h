@@ -7,6 +7,10 @@ namespace xiaqi {
 
 enum class OptimizerLocation { Fresh, Device, Cpu, Disk, WeightsOnly, FailedUpdate };
 
+/// before 是当前合法进度。水位倒退、计划步数倒退或一次前进超过一步时抛 invalid_argument。
+/// 供请求预检与实际抽样共用，计划步数由此保持不超过全局更新数。
+void validate_progress(TrainingProgress before, TrainingProgress next);
+
 class CheckpointSaveError : public std::runtime_error {
 public:
     CheckpointSaveError(const std::string& reason, std::optional<CheckpointInfo> previous);
@@ -31,13 +35,14 @@ public:
     const std::mt19937_64& sampler() const { require_training(); return sampler_; }
 
     /// 整批无放回采一次，显式开启八对称。仅训练成功后提交采样状态和本步所属进度。
-    /// 池门槛、参数错误沿用 sample_batch 契约。无效分块或超出更新后步数范围的进度在抽样前抛 invalid_argument。
-    TrainMetrics sample_and_train(const ReplayBuffer& pool, StepOptions options = {}, TrainingProgress progress = {});
+    /// 池门槛、参数错误沿用 sample_batch 契约。省略进度时保留原值，显式值在抽样前按 validate_progress 校验。
+    TrainMetrics sample_and_train(const ReplayBuffer& pool, StepOptions options = {},
+                                  std::optional<TrainingProgress> progress = std::nullopt);
     /// 同步借用多池和非空计划。按 training_deficits 校验，缺数据抛 logic_error，非法计划抛 invalid_argument。
     /// 各池按序无放回抽样并逐行八对称，整步成功才一起提交采样器、progress 和新版本。失败规则同 train_step。
     TrainMetrics sample_and_train(const ReplayPools& pools, std::span<const PoolBatch> plan,
-                                  TrainingProgress progress = {});
-    /// 输入和借用约束同 backward_batches。不消耗采样器。成功时一次全局裁剪、一次 AdamW、步数和版本各推进一次。
+                                  std::optional<TrainingProgress> progress = std::nullopt);
+    /// 输入和借用约束同 backward_batches。保留采样器与进度。成功时一次全局裁剪、一次 AdamW、步数和版本各推进一次。
     /// 仅推理状态抛 logic_error("training_state_required")。更新前的异常清除临时梯度。
     /// 设备在 AdamW 改写参数期间报错时，须加载完整恢复点后继续。
     TrainMetrics train_step(std::span<const BatchView> batches);

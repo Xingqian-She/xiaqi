@@ -48,6 +48,8 @@ private:
     Json pool_states(bool include_games) const;
     std::filesystem::path save_path() const;
     Json checkpoint_fields(const CheckpointInfo& info) const;
+    /// 复用身份和校验均通过的归档。同一步的其他版本占用主名时用版本后缀，冲突或损坏抛异常。
+    CheckpointInfo export_weights() const;
     Json save(bool quitting);
     Json unload_optimizer(const Json& args);
     std::filesystem::path root_;

@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from xiaqi.engine_client import DEFAULT_ENGINE, open_engine, result
+from xiaqi.replay import replay
 
 from .protocol_test import settings
 
@@ -35,6 +36,44 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+    async def test_nonconstant_model_matches_full_prefix_with_eviction_and_slot_reuse(self):
+        async def collect(cached, wait):
+            cfg = settings()
+            cfg["selfplay"].update(
+                max_depth=0, parallel_games=3, segment_length=2, budget_mode="mixed",
+                fast_budget=2, slow_budget=96, slow_probability=.5, root_noise_fraction=.8,
+                root_noise_concentration=1., use_kv_cache=cached, encoder_batch_size=3,
+                decoder_batch_size=2, encoder_batch_threshold=3, encoder_max_wait_rounds=wait,
+                encoder_cache_bytes=2 * 82 * 32 * 4 * 3,
+            )
+            events = []
+            async with open_engine(self.root, cfg, lambda *_: None) as engine:
+                stats = result(await engine.request("selfplay", games=7, collection_id=1,
+                                                     review_games=list(range(6)), on_event=events.append))
+                result(await engine.request("save_and_quit"))
+            self.assertGreater(stats["encoder_cache"]["evictions"], 0)
+            self.assertGreater(len(stats["backup_depths"]) - 1, 2)
+            self.assertEqual(sorted(e["opening_index"] for e in events), list(range(7)))
+            events.sort(key=lambda e: e["opening_index"])
+            rows = [dict(game_id=i+1, **e["game"]) for i, e in enumerate(events)]
+            turns = [t for e in events if "review" in e for t in e["review"]["turns"]]
+            self.assertEqual(len(turns), sum(r["move_count"] for r in rows[:6]))
+            self.assertGreater(len({t["root"]["v"] for t in turns}), 1)
+            scores = [(t["root"]["v"], t["root"]["mean"], t["action"]["p_logit"],
+                       t["action"]["v"], t["action"]["mean"]) for t in turns]
+            return rows, stats["root_backups"], scores
+
+        # 同权重、同开局随机流，按开局序号对齐，允许物理分批和完局顺序改变。
+        reference, backups, expected = await collect(False, 0)
+        self.assertEqual(len(replay(reference)), 7)
+        for wait in (0, 8):
+            rows, visits, actual = await collect(True, wait)
+            self.assertEqual(rows, reference)
+            self.assertEqual(visits, backups)
+            for index, (a, b) in enumerate(zip(actual, expected, strict=True)):
+                for x, y in zip(a, b, strict=True):
+                    self.assertAlmostEqual(x, y, delta=1e-5, msg=f"wait={wait}, turn={index}")
 
     def test_preflight_rejects_bad_inactive_overrides(self):
         cfg = two_sizes()

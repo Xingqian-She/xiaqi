@@ -3,6 +3,7 @@
 #include "model/test_config.h"
 #include <catch2/catch_test_macros.hpp>
 #include <fstream>
+#include <iterator>
 
 namespace xiaqi {
 namespace {
@@ -72,6 +73,9 @@ TEST_CASE("exported weights carry model identity but cannot resume") {
     ModelOrigin origin{"experiment","digest"};
     auto saved = write_weights(directory.path/"weights.pt",model,10,origin);
     REQUIRE(saved.weights_only);
+    CHECK_THROWS_AS(write_weights(saved.path,model,11,origin),std::system_error);
+    CHECK(std::filesystem::hard_link_count(saved.path) == 1);
+    CHECK(std::distance(std::filesystem::directory_iterator(directory.path), std::filesystem::directory_iterator{}) == 1);
     auto loaded = read_checkpoint(saved.path,model.config(),torch::kCPU,LoadMode::Weights);
     REQUIRE(loaded.info == saved);
     CHECK_THROWS(read_checkpoint(saved.path,model.config(),torch::kCPU));

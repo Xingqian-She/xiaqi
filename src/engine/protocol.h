@@ -28,6 +28,9 @@ struct Settings {
 /// selfplay.by_size["N"] 覆盖项，逐份校验。覆盖项不得指定 board_size 或嵌套 by_size。
 /// 同步借用配置，字段非法抛 invalid_argument。
 Settings read_settings(const Json& config);
+/// 从引擎实际使用的配置复制种子、模型宽度与 Python 所需的各池规则和采棋参数。by_size 键为十进制边长。
+/// 不含单次采棋请求对认输和复盘的临时覆盖。供 --check 与 status 共用。
+Json effective_settings(const Settings& settings);
 /// 将 train.batches 按请求顺序解码。每项要求 board_size、batch_size、mini_batch_size，
 /// 省略 unroll 时继承 training.unroll，省略 min_policy_visits 时按本池搜索预算推导。
 /// 同步读取 settings，不修改默认值。未声明尺寸、类型错误或未知字段抛 invalid_argument。
@@ -44,10 +47,13 @@ Json metric_fields(const TrainMetrics& metrics);
 /// game_finished 的字段，local_game_id 在本引擎内唯一，game 中没有数据库主键。
 /// 抽中时在 game 之外附带 review，子节点 v 为下一执子方视角，其余价值为落子方视角。
 Json finished_fields(const FinishedGame& game);
+/// 同步借用尚未释放的采集上下文，复制完局、缓存、分批和回传统计。不读取设备释放后的显存。
+Json collection_fields(const SelfPlay& collection);
 /// 全轮自然完局和随机豁免子集各档的首次触发统计，turns 是实际使用的连续回合数。
 Json trial_fields(const TrialReport& report, const ResignOptions& options);
 /// 同步借用混排的已提交行。指定的 expected 尺寸未声明或任一行缺少整型 ID 时整条请求失败，不入池。
 /// expected 非空时只接受该尺寸。按原顺序返回 accepted、duplicates 和 rejected，成功项写入对应池。
-Json import_games(ReplayPools& pools, const Json& games, std::optional<BoardSize> expected);
+/// 绑定实验的引擎按每池生效规则核对贴目和手数上限。劫规则由统一复盘校验。
+Json import_games(ReplayPools& pools, const Json& games, std::optional<BoardSize> expected, const Settings& settings);
 
 }  // namespace xiaqi::engine

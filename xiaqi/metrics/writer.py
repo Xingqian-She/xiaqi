@@ -36,8 +36,9 @@ def scalars(event: Message) -> dict[str, float]:
 
 
 def _layout(event: Message) -> dict:
-    return {group: {name: ["Multiline", [f"^{group}/{name}/{_depth(i)}$" for i in range(len(h["by_depth"]))]]
-                    for name, h in event["heads"].items()}
+    # 布局只发布一次。按标签匹配，后续阶段更长的展开也能进入同一张图，排除 full。
+    return {group: {name: ["Multiline", [f"^{group}/{name}/d(00_ROOT|[0-9]{{2,}})$"]]
+                    for name in event["heads"]}
             for group in ("loss", "labels", "contribution")}
 
 

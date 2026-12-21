@@ -195,11 +195,9 @@ int serve(Session& session, const ServerObserver& observer) {
                 if (request.contains("progress")) {
                     const auto& p = request.at("progress");
                     job->progress = {field<int64_t>(p,"game_id"),field<int64_t>(p,"plan_steps")};
-                    const auto [water, completed] = job->progress;
-                    const auto prior = session.progress();
-                    if (p.size() != 2 || job->requested != 1 || water < prior.game_id ||
-                        completed < prior.plan_steps || completed - prior.plan_steps > 1)
+                    if (p.size() != 2 || job->requested != 1)
                         throw std::invalid_argument("invalid training progress");
+                    validate_progress(session.progress(), job->progress);
                 }
                 auto deficits = session.deficits(job->batches);
                 if (!deficits.empty()) {
@@ -261,6 +259,7 @@ int engine_main(int argc, char** argv, const ServerObserver& observer) {
                     training_deficits(pools, plan);
                 }
             }
+            std::cout << effective_settings(settings) << '\n';
             return 0;
         }
         at::manual_seed(settings.seed);

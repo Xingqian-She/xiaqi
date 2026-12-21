@@ -1,6 +1,6 @@
 #include "training/loss.h"
 #include "go_observation/root_observation.h"
-#include <numeric>
+#include <cmath>
 
 namespace xiaqi {
 namespace {
@@ -33,17 +33,43 @@ LabelCounts count_labels(const TrainingBatch& b) {
     check_tensor(b.root_observation, {B,kObservationChannels,n,n}, torch::kFloat32, torch::kCPU, "observation");
     check_tensor(b.policy_target, {B,L,b.board_size.action_count()}, torch::kFloat32, torch::kCPU, "policy_target");
     check_tensor(b.value_target, {B,L}, torch::kFloat32, torch::kCPU, "value_target");
-    if (((b.action_lengths < 0) | (b.action_lengths > K)).any().item<bool>())
-        throw std::invalid_argument("action length outside batch");
-
+    check_tensor(b.policy_mask, {B,L}, torch::kBool, torch::kCPU, "policy_mask");
+    check_tensor(b.value_mask, {B,L}, torch::kBool, torch::kCPU, "value_mask");
+    const auto lengths = b.action_lengths.accessor<int64_t,1>();
+    const auto policy = b.policy_target.accessor<float,3>();
+    const auto value = b.value_target.accessor<float,2>();
+    const auto has_policy = b.policy_mask.accessor<bool,2>();
+    const auto has_value = b.value_mask.accessor<bool,2>();
     LabelCounts counts;
-    std::array masks{b.policy_mask, b.value_mask};
-    for (int h = 0; h < int(masks.size()); ++h) {
-        check_tensor(masks[h], {B,L}, torch::kBool, torch::kCPU, "label mask");
-        auto depths = masks[h].sum(0, false, torch::kInt64).contiguous();
-        auto data = depths.const_data_ptr<int64_t>();
-        counts.by_depth[h].assign(data, data + L);
-        counts.total[h] = std::accumulate(data, data + L, int64_t{0});
+    for (auto& depths : counts.by_depth) depths.resize(L);
+    // 在组批边界一次核对并统计。只读有效标签，不为策略分布分配整批临时张量。
+    for (int64_t i = 0; i < B; ++i) {
+        if (lengths[i] < 0 || lengths[i] > K) throw std::invalid_argument("action length outside batch");
+        for (int64_t d = 0; d < L; ++d) {
+            if (!has_policy[i][d] && !has_value[i][d]) continue;
+            auto invalid = [&](const char* detail) {
+                return std::invalid_argument(std::string(detail) + " at row " + std::to_string(i)
+                                             + " depth " + std::to_string(d));
+            };
+            if (d > lengths[i]) throw invalid("label in right padding");
+            if (has_policy[i][d]) {
+                double sum = 0;
+                for (int a = 0; a < b.board_size.action_count(); ++a) {
+                    const float p = policy[i][d][a];
+                    if (!std::isfinite(p) || p < 0) throw invalid("invalid policy_target");
+                    sum += p;
+                }
+                if (std::abs(sum - 1) > 1e-6) throw invalid("policy_target must sum to one");
+                ++counts.total[Policy];
+                ++counts.by_depth[Policy][d];
+            }
+            if (has_value[i][d]) {
+                const float v = value[i][d];
+                if (v != -1 && v != 0 && v != 1) throw invalid("invalid value_target");
+                ++counts.total[Value];
+                ++counts.by_depth[Value][d];
+            }
+        }
     }
     return counts;
 }

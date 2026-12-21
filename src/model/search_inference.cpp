@@ -65,7 +65,7 @@ SearchInference::SearchInference(PolicyValueModel& model, int side, int slots, i
     auto& c = model.config();
     const int64_t tokens = int64_t{side}*side+1;
     auto options = torch::TensorOptions().dtype(torch::kFloat32).device(model.device());
-    segment_ids_.assign(slots,std::vector<int64_t>(capacity_,-1));
+    prefixes_.assign(slots,std::vector<PrefixLink>(capacity_));
     bank_.policy_keys_ = torch::empty({slots,tokens,c.width},options);
     bank_.board_size_ = side;
     bank_.owner_ = model.policy_;
@@ -122,8 +122,8 @@ InferenceRoots SearchInference::prepare_encoded(std::span<const int> slots, cons
     InferenceRoots result;
     for (int s : slots) {
         next_[s] = 0;
-        std::ranges::fill(segment_ids_[s],-1);
-        segment_ids_[s][0] = 0;
+        std::ranges::fill(prefixes_[s],PrefixLink{});
+        prefixes_[s][0].parent = 0;
         result.handles.push_back({task_,++generations_[s],s});
     }
     bank_.policy_keys_.index_copy_(0,ids,root.policy_keys_);
@@ -161,9 +161,13 @@ ModelOutput SearchInference::evaluate_segment(std::span<const BranchInput> leave
             row.actions.size() != row.ancestors.size() || row.actions.empty() != new_anchor ||
             ((!row.ancestors.empty() && row.ancestors.front()==0) != real))
             throw std::invalid_argument("incompatible segment rows");
-        for (auto id : row.ancestors)
-            if (id < 0 || id >= next_[s] || segment_ids_[s][id] != row.ancestors.front())
-                throw std::invalid_argument("ancestor belongs to a different segment");
+        for (size_t i = 0; i < row.ancestors.size(); ++i) {
+            const auto id = row.ancestors[i];
+            if (id < 0 || id >= next_[s]) throw std::invalid_argument("invalid prefix ancestor");
+            const auto& link = prefixes_[s][id];
+            if (link.parent != (i ? row.ancestors[i-1] : id) || (i && link.action != row.actions[i-1]))
+                throw std::invalid_argument("ancestor chain or prefix action mismatch");
+        }
         for (int a : row.actions) if (a < 0 || a > side_*side_) throw std::invalid_argument("invalid action");
         seen[s] = true;
         slots.push_back(s);
@@ -180,7 +184,8 @@ ModelOutput SearchInference::evaluate_segment(std::span<const BranchInput> leave
     auto out = decode_batch(slots,leaves,root,cross);
     for (const auto& row : leaves) {
         int s = row.root.slot;
-        segment_ids_[s][row.node] = new_anchor ? row.node : row.ancestors.front();
+        prefixes_[s][row.node] = new_anchor ? PrefixLink{static_cast<int>(row.node),-1}
+                                            : PrefixLink{static_cast<int>(row.ancestors.back()),row.actions.back()};
         next_[s] = row.node+1;
     }
     return out;

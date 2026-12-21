@@ -27,7 +27,7 @@ TEST_CASE("one full backward and row accumulation agree on gradients metrics and
     CHECK(a.model_step == 1);
     CHECK(a.clipped);
     same_metrics(a,b);
-    same_progress(whole,split);
+    same_model_and_optimizer(whole,split);
     for (const auto& [name,m] : whole.optimizer_snapshot().moments) CHECK(m.step == 1);
 }
 
@@ -41,7 +41,7 @@ TEST_CASE("one pool draw is exactly the fixed-batch entry including RNG and augm
     auto y = b.train_step(batch,2);
     CHECK(left == right);
     same_metrics(x,y);
-    same_progress(a,b);
+    same_model_and_optimizer(a,b);
 
     auto before = left;
     CHECK_THROWS_AS(a.sample_and_train(pool,{4,2,3,600}), std::invalid_argument);
@@ -77,7 +77,7 @@ TEST_CASE("an invalid batch leaves no gradients or update and permits retry from
     for (auto& p : a.model().parameters()) CHECK_FALSE(p.grad().defined());
     a.train_step(good,2);
     baseline.train_step(good,2);
-    same_progress(a, baseline);
+    same_model_and_optimizer(a, baseline);
 }
 
 TEST_CASE("a fully masked head pauses AdamW decay steps and both moments and resumes at its own age") {

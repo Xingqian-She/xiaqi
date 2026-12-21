@@ -228,8 +228,13 @@ public:
         auto pending = info;
         pending.path = name;
         verify_checkpoint(pending,config);
-        fs::rename(name, info.path);
-        name.clear();
+        if (info.weights_only) {
+            // 同目录硬链接原子占用新名字，临时名由析构清理。Windows 共享挂载不支持 RENAME_NOREPLACE。
+            fs::create_hard_link(name, info.path);
+        } else {
+            fs::rename(name, info.path);
+            name.clear();
+        }
     }
 private:
     fs::path name;

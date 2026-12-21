@@ -13,7 +13,7 @@ def verify_progress(store: GameStore, cfg: RunConfig, info: Snapshot) -> None:
     """核对训练水位与同版采集任务，报告混合计划接续位置。调用方持有实验锁和空闲连接。"""
     ahead = store.validate_progress(info.game_id, info.model_step)
     print(f"数据库最新 game_id={store.latest_game_id()}，高于恢复步的棋谱 {ahead} 盘，将保留")
-    position = locate(store, cfg, info.model_version, info.model_step, info.plan_steps)
+    position = locate(store, cfg, info.state)
     print(f"计划内累计 {info.plan_steps} 步，{position.description}")
 
 

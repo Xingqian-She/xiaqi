@@ -6,6 +6,8 @@
 
 `model_root_evaluator(model)` 可直接传给现有的 `search_and_play`。它在每手开始时编码真实盘面并准备策略 K，叶回调复用该根，对段内动作前缀读出末位 logits 和胜负价值。适配器沿动作轴做 softmax，把整批先验和价值一次传回 CPU，复盘时另保留原始 logits。价值采用末位轮到一方的视角。[接口](selfplay.h) · [单盘与合批实现](selfplay.cpp) · [搜索与实走](../search_move/README.md)
 
+搜索树在收到全动作 FP32 softmax 后筛选合法边。若所有合法先验均下溢到零，沿用均匀分配。例如非法动作分数为 120、两个合法动作分数为 0 和 −2 时，两条边各得 0.5。在合法子集单独归一化时约为 0.881 和 0.119。[极端输入对照](selfplay_test.cpp)只验证这个边界，未测量训练中出现的频率。
+
 `SelfPlay::advance` 每轮给每盘可运行的棋一次推理机会。需要编码的棋局可以[跨轮等待](#跨盘合批)，其余棋局继续搜索。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，段长必须为正。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)
 
 ```cpp
@@ -39,7 +41,7 @@ while (task.completed() < 3) {
 
 轮数统计主动让出的推进机会。比如有 1 项等待，另 7 盘一直能命中缓存，默认最多让它们先推进 8 轮。每盘停在自己的待回填叶，只有回传后才能选下一个叶。该盘换手或换局前必须完成编码，解码时才借用动作与祖先，并由[分支推理](../model/README.md#分支推理与槽位)核验根句柄。中止时整个任务一起释放，已交付完局保留。
 
-[调度实现](batching.cpp) · [非空开局、等待与逐盘对照](batching_test.cpp) · [配置与示例](../../xiaqi/README.md#自对弈推理合批) · [回执统计](../engine/协议.md#合批统计)
+[调度实现](batching.cpp) · [非空开局、等待与逐盘对照](batching_test.cpp) · [非恒定权重、换槽、淘汰与完整前缀对照](../engine/multi_selfplay_test.py) · [配置与示例](../../xiaqi/README.md#自对弈推理合批) · [回执统计](../engine/协议.md#合批统计)
 
 ## Encoder 缓存与认输
 

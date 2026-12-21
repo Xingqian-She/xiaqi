@@ -23,8 +23,8 @@ async def benchmark(name: str, source: Path, prefixes: Path | None, repeats: int
     if repeats < 1:
         raise ValueError("至少需要一次测量")
     with locked_experiment(name, new=True) as exp:
-        cfg = await benchmark_config(exp.root, source)
-        n = cfg.parallel_games
+        cfg, search = await benchmark_config(exp.root, source)
+        n = search["parallel_games"]
         roots = json.loads(prefixes.read_bytes()) if prefixes else [[] for _ in range(n)]
         if not isinstance(roots, list) or len(roots) != n or not all(isinstance(p, list) for p in roots):
             raise ValueError("前缀数量须等于并发盘数")

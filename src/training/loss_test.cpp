@@ -32,6 +32,34 @@ TEST_CASE("each board uses its own pass column and turn targets for the loss") {
     }
 }
 
+TEST_CASE("only supervised positions through the actual prefix can contribute labels") {
+    auto batch = window_batch(test_games::four_moves(), 2, 3);
+    REQUIRE(batch.action_lengths[0].item<int64_t>() == 2);
+    SECTION("value in right padding") { batch.value_mask[0][3] = true; }
+    SECTION("policy in right padding") {
+        batch.policy_mask[0][3] = true;
+        batch.policy_target[0][3][0] = 1;
+    }
+    SECTION("empty distribution") { batch.policy_target[0][0].zero_(); }
+    SECTION("negative mass with unit sum") {
+        batch.policy_target[0][0].zero_();
+        batch.policy_target[0][0][0] = -.25;
+        batch.policy_target[0][0][1] = 1.25;
+    }
+    SECTION("nonfinite policy") { batch.policy_target[0][0][0] = std::numeric_limits<float>::quiet_NaN(); }
+    SECTION("invalid outcome") { batch.value_target[0][2] = 2; }
+    SECTION("ignored targets may contain arbitrary values") {
+        batch.policy_target[0][1].fill_(std::numeric_limits<float>::quiet_NaN());
+        batch.value_target[0][3] = std::numeric_limits<float>::infinity();
+        const auto counts = count_labels(batch);
+        CHECK(counts.total == std::array<int64_t,HeadCount>{1,3});
+        auto rows = loss_for_rows(zero_predictions(batch), batch, 0, 1, counts);
+        CHECK(close(rows.loss.item<double>(), std::log(82.) + 1));
+        return;
+    }
+    CHECK_THROWS_AS(count_labels(batch), std::invalid_argument);
+}
+
 TEST_CASE("four moves give the hand-computed policy and value losses and gradients") {
     auto batch = window_batch(test_games::four_moves(), 2, 3);
     auto counts = count_labels(batch);

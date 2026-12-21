@@ -58,7 +58,15 @@ void check_branches(PolicyValueModel& model, BoardSize size) {
             };
             branch(a,{left},{0},1);
             branch(a,{right},{0},2);
+            // 同段的兄弟节点也不可互换。失败后原编号仍可提交。
+            std::array wrong{right,0};
+            std::array<int64_t,2> wrong_path{0,1};
+            CHECK_THROWS_AS(arena.evaluate_segment(std::array{BranchInput{a,wrong,wrong_path,3}},
+                                                   memory.narrow(0,0,1)),std::invalid_argument);
             branch(a,{right,0},{0,2},3);
+            std::array<int64_t,2> skipped{0,3};
+            CHECK_THROWS_AS(arena.evaluate_segment(std::array{BranchInput{a,wrong,skipped,4}},
+                                                   memory.narrow(0,0,1)),std::invalid_argument);
             branch(a,{left,left},{0,1},4);
             branch(a,{left,left,40},{0,1,4},5);
             branch(a,{left,left,40,corner},{0,1,4,5},6);
@@ -66,6 +74,8 @@ void check_branches(PolicyValueModel& model, BoardSize size) {
             std::array shallow{size.pass()};
             std::array<int64_t,5> path{0,1,4,5,6};
             std::array<int64_t,1> parent{0};
+            CHECK_THROWS_AS(arena.evaluate_segment(std::array{BranchInput{a,shallow,parent,7},
+                                                              BranchInput{a,deep,path,8}},memory),std::invalid_argument);
             auto mixed = arena.evaluate_segment(std::array{BranchInput{b,shallow,parent,1},BranchInput{a,deep,path,7}},
                                                 memory.flip({0}));
             same_last(mixed,0,reference(1,shallow));

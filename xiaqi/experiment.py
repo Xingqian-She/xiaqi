@@ -1,5 +1,6 @@
 """实验写锁、配置与实验身份管理。"""
 
+import asyncio
 import hashlib
 import json
 import os
@@ -13,7 +14,9 @@ from typing import Any
 
 import tomllib
 
-from .plan import Plan, parse_plan
+from .engine_client import DEFAULT_ENGINE, Message
+from .plan import Plan, Train, parse_plan
+from .resignation import check_trial_settings, check_trial_turns
 
 DEFAULT_CONFIG = Path(__file__).with_name("configs") / "first_train.toml"
 
@@ -62,6 +65,11 @@ def locked_experiment(name: str, *, new: bool = False, runs: Path | None = None)
         yield LockedExperiment(root, lock.fileno())
 
 
+def game_rules(fields: dict[str, Any]) -> dict[str, Any]:
+    """从完整棋谱行或引擎的单尺寸生效配置提取同形规则。字段缺失抛 KeyError，不补默认值。"""
+    return {key: fields[key] for key in ("board_size", "komi", "max_moves", "ko_rule")}
+
+
 def selfplay_fields(common: dict[str, Any], board_size: int | None = None) -> dict[str, Any]:
     """读取 TOML 的 selfplay 表，返回所选尺寸的显式字段副本，不展开引擎默认值。
 
@@ -102,7 +110,7 @@ class RunConfig:
 
     @property
     def selfplay(self) -> dict[str, Any]:
-        """默认尺寸执行采棋、评估和基准测试所用的显式字段副本，含该尺寸的覆盖项。"""
+        """默认尺寸的显式字段副本，含该尺寸的覆盖项。运行时以引擎的 status.settings 为准。"""
         return self.selfplay_for(self.board_size)
 
     def selfplay_for(self, board_size: int) -> dict[str, Any]:
@@ -110,15 +118,6 @@ class RunConfig:
         if type(board_size) is not int or board_size not in self.pools:
             raise ValueError(f"board_size 必须是已声明的经验池尺寸，收到 {board_size!r}")
         return selfplay_fields(self.engine_settings["selfplay"], board_size)
-
-    @property
-    def parallel_games(self) -> int:
-        """默认尺寸的并行盘数，省略时沿用 SelfPlayOptions 的 32 盘。"""
-        return self.parallel_games_for(self.board_size)
-
-    def parallel_games_for(self, board_size: int) -> int:
-        """所选尺寸的并发盘数。未知尺寸抛 ValueError，省略时沿用 SelfPlayOptions 的默认值。"""
-        return self.selfplay_for(board_size).get("parallel_games", 32)
 
     @property
     def pools(self) -> dict[int, dict[str, int]]:
@@ -137,6 +136,23 @@ class RunConfig:
         """实验与数据库共用的身份，调度时长和归档周期不影响训练配置摘要。"""
         engine = self.engine_settings["engine"]
         return {k: engine[k] for k in ("experiment_id", "config_hash")}
+
+
+async def validate_engine(config: RunConfig) -> Message:
+    """预检各池和训练阶段，返回与 status.settings 同形的生效参数。失败抛 ValueError，不分配模型或写盘。"""
+    binary = os.environ.get("XIAQI_ENGINE", str(DEFAULT_ENGINE))
+    stages = [stage.batches for stage in config.plan.stages if isinstance(stage, Train)]
+    proc = await asyncio.create_subprocess_exec(
+        binary, "--check", json.dumps(config.engine_settings, allow_nan=False),
+        json.dumps(stages, allow_nan=False), start_new_session=True, stdout=asyncio.subprocess.PIPE
+    )
+    data, _ = await proc.communicate()
+    if proc.returncode:
+        raise ValueError("引擎配置无效，请检查上方字段诊断")
+    settings = json.loads(data)
+    if config.resign_policy == "auto_v1":
+        check_trial_settings(settings)
+    return settings
 
 
 def sync_directory(directory: Path) -> None:
@@ -206,8 +222,9 @@ def parse_config(data: bytes, experiment_id: str) -> RunConfig:
     plan = parse_plan(stages, sizes)
     if run["resign_policy"] == "auto_v1":
         for size in sizes:
-            if selfplay_fields(document["selfplay"], size).get("resign_turns", 3) != 3:
-                raise ValueError(f"auto_v1 需要 board_size={size} 的 resign_turns=3")
+            turns = selfplay_fields(document["selfplay"], size).get("resign_turns")
+            if turns is not None:
+                check_trial_turns(size, turns)
     stable = [4, document, run["games_per_task"], stages]
     digest = hashlib.sha256(json.dumps(stable, sort_keys=True, allow_nan=False).encode()).hexdigest()
     document["engine"].update(experiment_id=experiment_id, config_hash=digest)
