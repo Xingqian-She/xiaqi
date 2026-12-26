@@ -49,7 +49,11 @@ while (task.completed() < 3) {
 
 若要同时评估认输阈值，可设置 `options.trial_resign = true`，完局后用 `task.trial_report()` 查询全部自然完局及随机豁免子集。真实认输与试算共用 `ResignStreak`，各自维护黑白计数。例中共有 3 盘，设 `options.review_games = {0,2}` 时，第 1 和第 3 盘的 `FinishedGame::review` 附带逐手搜索快照。两项均在构造任务前设置。[试算契约](resignation.h) · [计数实现](resignation.cpp) · [先验、原始 logit 和试算用例](selfplay_test.cpp) · [事件字段](../engine/协议.md#复盘与认输试算)
 
-`EncoderCache` 是一次固定权重任务内的按盘缓存。只保留独立的 FP32 `H₀` 行，以完整输入字节判等。每手保护真实根，分额不足一项时直接推理。换局清空，训练或重新加载权重后新建任务。CUDA 在模型与分支 KV 已驻留后，再从空闲显存扣除 `forward_reserve_bytes`（默认 1 GiB）和 2 GiB 运行余量，取剩余空间与 `encoder_cache_bytes` 的较小值，按并发盘数均分。该配置为非负字节数，缺省 256 MiB，0 关闭。按需存储，不预分配整笔预算。
+`EncoderCache` 是一次固定权重任务内的按盘缓存。只保留独立的 FP32 `H₀` 行，以完整输入字节判等。每手保护真实根，换局清空，训练或重新加载权重后新建任务。`encoder_cache_bytes` 是非负字节上限，缺省 256 MiB，0 关闭。按需存储，不预分配整笔预算。
+
+**CUDA 预算。** 自对弈与 `search_probe` 都在优化器转到 CPU、模型和分支 KV 就位后确定额度。[预算计算](encoder_cache.cpp)从设备空闲显存扣除 `forward_reserve_bytes`（默认 1 GiB）和 2 GiB 运行余量，最低为零，再取与配置上限的较小值。如果额度受限而配置本可让每槽至少放一行，尝试一次归还分配器闲置块，用重新测得的空闲量计算最终额度。已分配给活跃张量的内存不会计入可用空间。
+
+**实际容量。** 按本次槽数（请求盘数与并发上限的较小值）均分字节。每槽能存的行数向下取整，单行大小由 [SearchInference](../model/search_inference.h) 的 FP32 输出形状决定。即使总额度为正，每槽仍可能不足一行，此时直接推理。调度器可在[首次推理前获得预算](../engine/协议.md#采集与导入)。
 
 正式配置的总上限为 2 GiB，32 盘均分、每行 251,904 字节时每盘最多 266 行。只保留本手，按 FIFO 淘汰并保护真实根。缓存随采棋任务释放，训练前向与反向不使用它。分支 KV 容量由最大搜索预算单独决定。`cache_across_moves` 打开同局跨手保留，`cache_lru` 切换至 LRU，`trace_encoder` 在完局事件附带逐盘输入 ID 轨迹。[缓存契约](encoder_cache.h) · [缓存实现](encoder_cache.cpp) · [命中与上限测试](selfplay_test.cpp) · [缓存测量](../../docs/实验记录.md#缓存与吞吐)
 

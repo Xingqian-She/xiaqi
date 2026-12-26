@@ -1,4 +1,4 @@
-"""同一 CPU 引擎按请求选尺寸，用真实棋谱和推理计数检查配置是否生效。"""
+"""用真实棋谱和推理计数检查各尺寸的配置、预算与任务切换。"""
 
 import asyncio
 import json
@@ -38,21 +38,24 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(directory.name)
 
     async def test_nonconstant_model_matches_full_prefix_with_eviction_and_slot_reuse(self):
-        async def collect(cached, wait):
+        async def collect(cached, wait, *, encoder=True):
             cfg = settings()
             cfg["selfplay"].update(
                 max_depth=0, parallel_games=3, segment_length=2, budget_mode="mixed",
                 fast_budget=2, slow_budget=96, slow_probability=.5, root_noise_fraction=.8,
                 root_noise_concentration=1., use_kv_cache=cached, encoder_batch_size=3,
                 decoder_batch_size=2, encoder_batch_threshold=3, encoder_max_wait_rounds=wait,
-                encoder_cache_bytes=2 * 82 * 32 * 4 * 3,
+                encoder_cache_bytes=2 * 82 * 32 * 4 * 3 if encoder else 0,
             )
             events = []
             async with open_engine(self.root, cfg, lambda *_: None) as engine:
                 stats = result(await engine.request("selfplay", games=7, collection_id=1,
                                                      review_games=list(range(6)), on_event=events.append))
                 result(await engine.request("save_and_quit"))
-            self.assertGreater(stats["encoder_cache"]["evictions"], 0)
+            if encoder:
+                self.assertGreater(stats["encoder_cache"]["evictions"], 0)
+            else:
+                self.assertEqual(stats["encoder_cache"]["hits"], 0)
             self.assertGreater(len(stats["backup_depths"]) - 1, 2)
             self.assertEqual(sorted(e["opening_index"] for e in events), list(range(7)))
             events.sort(key=lambda e: e["opening_index"])
@@ -67,13 +70,55 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
         # 同权重、同开局随机流，按开局序号对齐，允许物理分批和完局顺序改变。
         reference, backups, expected = await collect(False, 0)
         self.assertEqual(len(replay(reference)), 7)
-        for wait in (0, 8):
-            rows, visits, actual = await collect(True, wait)
+        for wait, encoder in ((0, True), (8, True), (8, False)):
+            rows, visits, actual = await collect(True, wait, encoder=encoder)
             self.assertEqual(rows, reference)
             self.assertEqual(visits, backups)
             for index, (a, b) in enumerate(zip(actual, expected, strict=True)):
                 for x, y in zip(a, b, strict=True):
-                    self.assertAlmostEqual(x, y, delta=1e-5, msg=f"wait={wait}, turn={index}")
+                    self.assertAlmostEqual(x, y, delta=1e-5, msg=f"wait={wait}, encoder={encoder}, turn={index}")
+
+    async def test_opt_in_encoder_budget_precedes_games_and_uses_active_slots(self):
+        cfg = two_sizes()
+        row = 82 * 32 * 4
+        cfg["selfplay"]["encoder_cache_bytes"] = 2 * row - 1
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            for side, games, capacity in ((9, 2, 0), (9, 1, 1), (19, 1, 0)):
+                events = []
+                data = result(await engine.request("selfplay", games=games, board_size=side,
+                                                    report_cache=True, on_event=events.append))
+                self.assertEqual([e["event"] for e in events], ["encoder_cache"] + ["game_finished"] * games)
+                budget = events[0]["encoder_cache"]
+                self.assertEqual(budget["row_bytes"], (side * side + 1) * 32 * 4)
+                self.assertEqual((budget["slots"], budget["rows_per_slot"]), (games, capacity))
+                for key, value in budget.items():
+                    self.assertEqual(data["encoder_cache"][key], value)
+                self.assertEqual(data["encoder_cache"]["peak_bytes"], row * capacity)
+            bad = await engine.request("selfplay", games=1, report_cache=1)
+            self.assertEqual(bad["error"]["code"], "invalid_request")
+            result(await engine.request("save_and_quit"))
+
+    async def test_cuda_cache_remeasures_after_release_and_can_run_without_a_row(self):
+        # 只扩大预算数字，触发回收和极低余量路径，无需实际占满设备。
+        cfg = two_sizes()
+        cfg["engine"]["device"] = "cuda"
+        cfg["selfplay"]["encoder_cache_bytes"] = 1 << 50
+        cfg["selfplay"]["by_size"]["19"].update(encoder_cache_bytes=1 << 20, forward_reserve_bytes=1 << 50)
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            probe = result(await engine.request("search_probe", prefixes=[[]]))
+            cache = probe["encoder_cache"]
+            self.assertIn("before_release", cache)
+            free = cache["after_release"]["free_bytes"]
+            self.assertEqual(cache["limit_bytes"], max(0, free - (3 << 30)))
+            events = []
+            stats = result(await engine.request("selfplay", board_size=19, games=1, report_cache=True,
+                                                on_event=events.append))
+            self.assertEqual([e["event"] for e in events], ["encoder_cache", "game_finished"])
+            self.assertIn("after_release", events[0]["encoder_cache"])
+            self.assertEqual(events[0]["encoder_cache"]["limit_bytes"], 0)
+            self.assertEqual(stats["encoder_cache"]["peak_bytes"], 0)
+            self.assertEqual(stats["encoder_cache"]["requests"], stats["forwards"]["encoder"]["samples"])
+            result(await engine.request("save_and_quit"))
 
     def test_preflight_rejects_bad_inactive_overrides(self):
         cfg = two_sizes()

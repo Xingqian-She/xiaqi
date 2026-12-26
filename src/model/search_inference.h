@@ -50,6 +50,10 @@ public:
     /// 对缓存未命中的观测合批编码。同步借用 FP32 [B,18,N,N]，返回设备 FP32 [B,N²+1,D]。
     /// 空批、形状或类型错误时抛 invalid_argument。
     torch::Tensor encode(const torch::Tensor& observations);
+    /// encode 输出中的一行 FP32 [N²+1,D] 净字节数，供首次前向前核算缓存容量。
+    int64_t encoded_row_bytes() const {
+        return (int64_t{side_} * side_ + 1) * model_.config().width * sizeof(float);
+    }
     /// 建立真实根，同槽换根使旧句柄失效。同步借用本任务 encode 得到的 memory，行与 slots 对应。
     /// 无效槽号、重复槽、形状或类型错误时抛 invalid_argument。
     InferenceRoots prepare_encoded(std::span<const int> slots, const torch::Tensor& memory);

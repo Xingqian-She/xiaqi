@@ -93,7 +93,7 @@ const SelfPlayOptions& Session::request_selfplay(const Json& request) const {
     return settings_.selfplay_for(request.contains("board_size") ? read_board_size(request) : settings_.default_size);
 }
 
-void Session::begin_selfplay(int games, const Json& request) {
+EncoderCacheStats Session::begin_selfplay(int games, const Json& request) {
     auto options = request_selfplay(request);
     if (games < 1) throw std::invalid_argument("games must be positive");
     if (request.contains("partial_round")) options.partial_round = field<bool>(request,"partial_round");
@@ -137,6 +137,7 @@ void Session::begin_selfplay(int games, const Json& request) {
     if (model.device().is_cuda()) at::accelerator::resetPeakStats(model.device().index());
     collection_ = std::make_unique<SelfPlay>(model,options,games,step(),next_local_id_,selfplay_seeds_);
     next_local_id_ += games;
+    return collection_->encoder_stats();
 }
 
 void Session::advance_selfplay(const OnFinishedGame& on_game) { collection_->advance(on_game); }

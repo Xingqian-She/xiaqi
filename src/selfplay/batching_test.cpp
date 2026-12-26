@@ -287,6 +287,7 @@ TEST_CASE("waiting and immediate mixed searches agree per opening through replac
     options.encoder_cache.bytes = options.parallel_games * 2 * 82 * model.config().width * 4;
     run(false);
     options.encoder_cache.bytes = 0;
+    run(false);  // 保持分支 KV 开启，单独对照 Encoder 直算。
     options.use_kv_cache = false;
     run(false);
 }

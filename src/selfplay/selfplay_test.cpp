@@ -366,6 +366,20 @@ TEST_CASE("shadow resignations count the first crossing only and exclude actual 
     CHECK(group.counts[1].saved_moves == 8);
 }
 
+TEST_CASE("CUDA encoder budget uses only measured free bytes and preserves both reserves") {
+    constexpr int64_t gib = 1LL << 30;
+    EncoderCacheOptions options{.bytes=2*gib};
+    CHECK(options.cuda_limit(0) == 0);
+    CHECK(options.cuda_limit(3*gib) == 0);
+    CHECK(options.cuda_limit(3*gib+1) == 1);
+    CHECK(options.cuda_limit(4*gib) == gib);
+    CHECK(options.cuda_limit(6*gib) == 2*gib);
+    options.forward_reserve_bytes = 0;
+    CHECK(options.cuda_limit(3*gib) == gib);
+    options.forward_reserve_bytes = INT64_MAX;
+    CHECK(options.cuda_limit(6*gib) == 0);
+}
+
 TEST_CASE("encoder cache compares full inputs, isolates games and keeps live storage within the byte limit") {
     c10::InferenceMode guard;
     auto config = test_model::small();
@@ -403,10 +417,19 @@ TEST_CASE("encoder cache compares full inputs, isolates games and keeps live sto
     REQUIRE_FALSE(cache.end_game(0).empty());
     read(cache,0,third,EncoderUse::NewMove);
     CHECK(cache.stats().hits == 2);
-    EncoderCache tiny(inference,model.device(),2,{.bytes=bytes});
+    EncoderCache tiny(inference,model.device(),2,{.bytes=2*bytes-1});
+    CHECK(tiny.stats().row_bytes == bytes);
+    CHECK(tiny.stats().rows_per_slot == 0);
     auto uncached = read(tiny,0,equal,EncoderUse::NewMove);
     CHECK(torch::equal(uncached,first));
     CHECK(tiny.stats().peak == 0);
+    EncoderCache exact(inference,model.device(),2,{.bytes=2*bytes});
+    CHECK(exact.stats().rows_per_slot == 1);
+    CHECK_FALSE(exact.stats().before_release);
+    CHECK_FALSE(exact.stats().after_release);
+    read(exact,0,anchor,EncoderUse::NewMove);
+    CHECK(torch::equal(read(exact,0,equal,EncoderUse::RealPrefix),first));
+    CHECK(exact.stats().hits == 1);
     // 大额预算按实际访问分配，缓存命中与手末释放仍遵守原有时序。
     constexpr int64_t budget = 2LL << 30;
     EncoderCache expanded(inference,model.device(),2,{.bytes=budget});

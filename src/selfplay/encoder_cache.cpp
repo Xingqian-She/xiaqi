@@ -9,6 +9,18 @@ void EncoderCacheOptions::validate() const {
     if (bytes < 0) throw std::invalid_argument("encoder_cache_bytes must be nonnegative");
     if (forward_reserve_bytes < 0) throw std::invalid_argument("forward_reserve_bytes must be nonnegative");
 }
+
+int64_t EncoderCacheOptions::cuda_limit(int64_t free_bytes) const {
+    const auto usable = std::max<int64_t>(0,free_bytes - (2LL << 30));
+    return std::min(bytes,std::max<int64_t>(0,usable - forward_reserve_bytes));
+}
+
+static CacheMemory cache_memory(torch::Device device) {
+    const auto free = at::accelerator::getMemoryInfo(device.index()).first;
+    const auto stats = at::accelerator::getDeviceStats(device.index());
+    return {static_cast<int64_t>(free),stats.allocated_bytes[0].current,stats.reserved_bytes[0].current};
+}
+
 EncoderInput::EncoderInput(const torch::Tensor& obs) {
     observation_board_size(obs);
     observation_ = obs.detach().contiguous().clone();
@@ -20,13 +32,21 @@ EncoderCache::EncoderCache(SearchInference& inference, torch::Device device, int
     options.validate();
     if (games < 1) throw std::invalid_argument("invalid game count");
     games_.resize(games);
+    stats_.slots = games;
+    stats_.configured_bytes = options.bytes;
+    stats_.row_bytes = inference.encoded_row_bytes();
     stats_.limit = options.bytes;
-    if (device.is_cuda()) {
-        const auto free = int64_t(at::accelerator::getMemoryInfo(device.index()).first);
-        const auto usable = std::max<int64_t>(0,free - (2LL<<30));
-        stats_.limit = std::min(stats_.limit,std::max<int64_t>(0,usable-options.forward_reserve_bytes));
+    if (device.is_cuda() && options.bytes > 0) {
+        stats_.before_release = cache_memory(device);
+        stats_.limit = options.cuda_limit(stats_.before_release->free);
+        if (stats_.limit < options.bytes && options.bytes / games >= stats_.row_bytes) {
+            // 训练留下的闲置块可能仍由分配器持有。只采用归还后实测的空闲量。
+            at::accelerator::emptyCache();
+            stats_.after_release = cache_memory(device);
+            stats_.limit = options.cuda_limit(stats_.after_release->free);
+        }
     }
-    quota_ = stats_.limit / games;
+    stats_.rows_per_slot = stats_.limit / games / stats_.row_bytes;
 }
 
 torch::Tensor EncoderCache::lookup(int slot, const Anchor& input, EncoderUse use) {
@@ -60,7 +80,7 @@ torch::Tensor EncoderCache::lookup(int slot, const Anchor& input, EncoderUse use
 void EncoderCache::store(Game& game, const torch::Tensor& row) {
     auto input = std::exchange(game.pending,{});
     const auto bytes = int64_t(row.nbytes());
-    const auto capacity = size_t(quota_ / bytes);
+    const auto capacity = size_t(stats_.rows_per_slot);
     if (!capacity) return;
     auto& entries = game.entries;
     if (entries.size() == capacity) {
@@ -86,6 +106,8 @@ torch::Tensor EncoderCache::encode_pending(std::span<const int> slots) {
         observations.push_back(games_[slot].pending->observation_);
     }
     auto encoded = inference_.encode(torch::stack(observations));
+    if (encoded.nbytes() != slots.size() * stats_.row_bytes)
+        throw std::logic_error("unexpected encoded row size");
     for (size_t i = 0; i < slots.size(); ++i) store(games_[slots[i]],encoded[i]);
     return encoded;
 }

@@ -10,7 +10,7 @@ from .checkpoints import ModelState, Saves, Snapshot, latest, load
 from .database import GameStore, open_database
 from .dispatch import locate, run_schedule
 from .engine_client import EngineClient, open_engine, result
-from .events import EventLog, warn
+from .events import Elapsed, EventLog, warn
 from .experiment import (
     DEFAULT_CONFIG,
     RunConfig,
@@ -109,7 +109,8 @@ async def run_experiment(
     只采按本次提交数，仅此模式可用 board_size 选已声明尺寸。其余按新增完整更新数。Ctrl+C 在同一安全边界结束。核心故障抛异常，
     收尾尽力保全可信状态。正常返回本次实际进度，实验锁及数据库均已释放。
     """
-    started = monotonic()
+    elapsed = Elapsed()
+    started = elapsed.started
     if init_only and (not new or any(v is not None for v in (duration, steps, games, board_size, show_games, mode))):
         raise ValueError("--init-only 仅用于新建，不能同时指定运行任务")
     with locked_experiment(name, new=new, runs=runs) as experiment:
@@ -168,11 +169,11 @@ async def run_experiment(
                                     engine, root, store, config, selected, budget, log, show, summary, init_only
                                 )
                     reason = budget.reason
-                    log.write("finish", {**asdict(summary), "reason": reason, "seconds": monotonic() - started})
+                    log.write("finish", {**asdict(summary), "reason": reason, **elapsed.measure("本次运行")})
                 except Exception as exc:
                     # 已确认的业务回执可能领先于已发布快照，失败时不能把内存位置当作恢复点。
                     summary.pending = f"本次异常退出，使用 doctor {name} --verify 核对已发布进度"
-                    log.write("failure", {**asdict(summary), "message": str(exc)})
+                    log.write("failure", {**asdict(summary), "message": str(exc), **elapsed.measure("本次运行")})
                     raise
             summary.observations += f"，普通日志丢失 {log.dropped} 条，数据库正常关闭"
             return summary

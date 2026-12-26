@@ -217,8 +217,11 @@ int serve(Session& session, const ServerObserver& observer) {
             if (name == "selfplay") {
                 job = Job{id,name};
                 int games = field<int>(request,"games");
-                session.begin_selfplay(games,request);
+                const bool report = request.contains("report_cache") && field<bool>(request,"report_cache");
+                const auto cache = session.begin_selfplay(games,request);
                 job->requested = games;
+                if (report)
+                    channel.send(id, {{"event","encoder_cache"},{"encoder_cache",encoder_budget_fields(cache)}});
                 continue;
             }
             if ((name == "save_and_quit" || name == "stop_task") && job)

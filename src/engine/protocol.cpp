@@ -114,6 +114,17 @@ Json trial_fields(const TrialReport& report, const ResignOptions& options) {
             {"natural",group(report.natural)},{"exempt",group(report.exempt)}};
 }
 
+Json encoder_budget_fields(const EncoderCacheStats& cache) {
+    Json result{{"configured_bytes",cache.configured_bytes},{"limit_bytes",cache.limit},
+                {"slots",cache.slots},{"row_bytes",cache.row_bytes},{"rows_per_slot",cache.rows_per_slot}};
+    auto memory = [](const CacheMemory& m) -> Json {
+        return {{"free_bytes",m.free},{"allocated_bytes",m.allocated},{"reserved_bytes",m.reserved}};
+    };
+    if (cache.before_release) result["before_release"] = memory(*cache.before_release);
+    if (cache.after_release) result["after_release"] = memory(*cache.after_release);
+    return result;
+}
+
 Json collection_fields(const SelfPlay& collection) {
     Json result;
     const auto& options = collection.options();
@@ -127,8 +138,10 @@ Json collection_fields(const SelfPlay& collection) {
     result["prepared_roots"] = collection.prepared_roots();
     result["cache_bytes"] = collection.cache_bytes();
     const auto& c = collection.encoder_stats();
-    result["encoder_cache"] = {{"limit_bytes",c.limit},{"peak_bytes",c.peak},{"requests",c.requests},{"hits",c.hits},
-        {"boundary_requests",c.boundary_requests},{"boundary_hits",c.boundary_hits},{"evictions",c.evictions}};
+    auto cache = encoder_budget_fields(c);
+    cache.update({{"peak_bytes",c.peak},{"requests",c.requests},{"hits",c.hits},
+        {"boundary_requests",c.boundary_requests},{"boundary_hits",c.boundary_hits},{"evictions",c.evictions}});
+    result["encoder_cache"] = std::move(cache);
     const auto& stats = collection.inference_stats();
     auto forward = [](const ForwardCounts& c) -> Json {
         return {{"batches",c.batches},{"samples",c.samples},{"batch_sizes",histogram(c.batch_sizes)},

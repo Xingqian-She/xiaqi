@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from .checkpoints import ModelState, Saves, Snapshot
+from .events import Elapsed
 from .experiment import parse_config
 from .pool import refill_from_database
 from .schedule import Budget, Limits, RunSummary, duration_seconds
@@ -18,6 +19,32 @@ def small():
 
 
 class ScheduleTest(unittest.IsolatedAsyncioTestCase):
+    def test_elapsed_compares_the_same_interval_and_keeps_monotonic_seconds(self):
+        for seconds, wall, alert in (
+            (30, 30, False), (30, 25, False), (30, 24, True), (30, 36, True),
+            (1, -1, True), (12000, 11988, False), (12000, 11987, True),
+        ):
+            with (self.subTest(seconds=seconds, wall=wall),
+                  patch("xiaqi.events.monotonic", side_effect=[50, 50 + seconds]),
+                  patch("xiaqi.events.time", side_effect=[1000, 1000 + wall]),
+                  patch("xiaqi.events.warn") as warn):
+                self.assertEqual(Elapsed().measure("本次运行"), dict(
+                    seconds=seconds, wall_seconds=wall, clock_delta_seconds=seconds - wall))
+                self.assertEqual(warn.call_count, int(alert))
+
+    def test_wall_clock_failure_does_not_change_the_deadline_or_next_sample(self):
+        with (patch("xiaqi.events.monotonic", side_effect=[10, 25, 25, 26, 26, 36]),
+              patch("xiaqi.events.time", side_effect=[100, OSError(), float("nan"), 500, 510, 520]),
+              patch("xiaqi.events.warn") as warn):
+            first = Elapsed()
+            budget = Budget(Limits("mixed", None, 15), 60, first.started, lambda: 25)
+            self.assertEqual(first.measure("采棋"), {"seconds": 15})
+            self.assertTrue(budget.finished())
+            self.assertEqual(budget.reason, "达到运行时长")
+            self.assertEqual(Elapsed().measure("采棋"), {"seconds": 1})
+            self.assertEqual(Elapsed().measure("采棋")["clock_delta_seconds"], 0)
+            self.assertEqual(warn.call_count, 2)
+
     def test_duration_and_count(self):
         cfg = small()
         self.assertEqual(duration_seconds("8.5h"), 30600)

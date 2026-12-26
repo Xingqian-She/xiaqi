@@ -1,13 +1,14 @@
 """辅助观察的失败边界。队列只持有不再修改的事件，不能据此推导恢复状态。"""
 
 import json
+import math
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from queue import Full, Queue
 from threading import Thread
-from time import sleep
+from time import monotonic, sleep, time
 from typing import Any
 
 
@@ -17,6 +18,40 @@ def warn(message: str) -> None:
         print(message, file=sys.stderr, flush=True)
     except Exception:
         pass
+
+
+def _wall_time() -> float | None:
+    """系统时间只用于诊断，读时失败不影响业务计时。"""
+    try:
+        value = time()
+    except (OSError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+class Elapsed:
+    """在同一段业务的起止点读取两种时钟。每次运行或采棋请求独立持有。"""
+
+    def __init__(self) -> None:
+        self.started = monotonic()
+        self._wall_start = _wall_time()
+
+    def measure(self, label: str) -> dict[str, float]:
+        """返回单调耗时及系统耗时，差值为前者减后者。系统时间不可用时只返回 seconds。
+
+        系统时间回退或偏差超过 5 秒与单调耗时的 0.1% 中较大者时提示，不更改调度。
+        """
+        seconds = monotonic() - self.started
+        end = _wall_time()
+        if self._wall_start is None or end is None:
+            warn(f"{label}无法读取系统时间，仅记录单调计时")
+            return {"seconds": seconds}
+        wall = end - self._wall_start
+        delta = seconds - wall
+        if wall < 0 or abs(delta) > max(5.0, seconds * .001):
+            warn(f"【计时偏差】{label}单调计时 {seconds:.2f} 秒，系统时间经过 {wall:.2f} 秒，"
+                 f"相差 {delta:+.2f} 秒，仍按单调时钟计时。")
+        return {"seconds": seconds, "wall_seconds": wall, "clock_delta_seconds": delta}
 
 
 class EventLog:

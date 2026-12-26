@@ -2,6 +2,7 @@
 
 #include "model/search_inference.h"
 #include <list>
+#include <optional>
 #include <string>
 #include <unordered_map>
 
@@ -27,8 +28,18 @@ struct EncoderCacheOptions {
     bool across_moves = false, lru = false, trace = false;
     /// 任一字节数为负时抛 invalid_argument。
     void validate() const;
+    /// 已验证配置与设备实际空闲字节数给出的总额度。保留前向与运行余量，最低为零。
+    int64_t cuda_limit(int64_t free_bytes) const;
+};
+
+/// 模型和分支 KV 就位后，同一 CUDA 设备的瞬时值，单位为字节。保留量包含已分配量。
+struct CacheMemory {
+    int64_t free, allocated, reserved;
 };
 struct EncoderCacheStats {
+    int slots = 0;
+    int64_t configured_bytes = 0, row_bytes = 0, rows_per_slot = 0;
+    std::optional<CacheMemory> before_release, after_release;  ///< 仅启用 CUDA 缓存时测量，未回收则无后值。
     int64_t limit = 0, live = 0, peak = 0, requests = 0, hits = 0;
     int64_t boundary_requests = 0, boundary_hits = 0, evictions = 0;
 };
@@ -39,6 +50,8 @@ enum class EncoderUse { NewMove, RealPrefix, Segment };
 /// 一份固定权重任务独占的逐盘缓存。每盘独立分额，所有调用在同一执行线程。
 class EncoderCache {
 public:
+    /// 在推理上下文就位后构造。CUDA 额度不足时至多归还一次分配器闲置块并重测。
+    /// games 为实际槽数。按槽均分后放不下一行时仍可推理，此任务不存储编码结果。
     EncoderCache(SearchInference& inference, torch::Device device, int games, EncoderCacheOptions options);
     int slots() const { return static_cast<int>(games_.size()); }  ///< 本任务固定的盘槽数。
     /// 每次请求调用一次，更新计数、可选轨迹及命中顺序。命中返回只读设备 FP32 H₀[N²+1,D]。
@@ -69,6 +82,5 @@ private:
     EncoderCacheOptions options_;
     EncoderCacheStats stats_;
     std::vector<Game> games_;
-    int64_t quota_;
 };
 }  // namespace xiaqi

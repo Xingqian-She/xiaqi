@@ -17,6 +17,15 @@ from .schedule import Budget, RunSummary
 from .viewer.archive import RoundPublisher
 
 
+def cache_warning(cache: Message) -> str | None:
+    """解释已启用但一行也放不下的实际预算。主动关闭及部分可用时不告警。"""
+    if not cache["configured_bytes"] or cache["rows_per_slot"]:
+        return None
+    if not cache["limit_bytes"]:
+        return "扣除安全余量后 Encoder 缓存可用额度为零"
+    return f"Encoder 缓存上限 {cache['limit_bytes']} B 分给 {cache['slots']} 盘后，每盘不足一行 {cache['row_bytes']} B"
+
+
 class Tasks:
     """单事件循环，串行业务请求。等待期间允许到期保存及一次安全停止。"""
 
@@ -153,11 +162,9 @@ class Tasks:
         rate = sum(g["move_count"] for g in delivery.committed) / max(delivery.seconds, 1e-6)
         full = len(delivery.committed) == turn.target >= options["parallel_games"]
         problems = []
-        if options["encoder_cache_bytes"]:
-            if cache["limit_bytes"] == 0:
-                problems.append("Encoder 缓存可用额度为零")
-            elif full and cache["requests"] >= 10000 and hits < .5:
-                problems.append("Encoder 命中率低于 50%")
+        unavailable = cache_warning(cache)
+        if cache["rows_per_slot"] and full and cache["requests"] >= 10000 and hits < .5:
+            problems.append("Encoder 命中率低于 50%")
         if full and rate < .5 * self._previous_rate.get(turn.board_size, 0):
             problems.append("每秒实走手数低于上个完整批次的一半")
         if full:
@@ -166,7 +173,8 @@ class Tasks:
         self.log.write("collection_health", dict(round_id=turn.id, model_step=turn.step, board_size=turn.board_size,
                        encoder_bytes=cache["limit_bytes"], hit_rate=hits, moves_per_second=rate,
                        resigned=resigned, games=len(delivery.committed),
-                       resign_rate=resigned / len(delivery.committed), warnings=problems))
+                       resign_rate=resigned / len(delivery.committed),
+                       warnings=[unavailable, *problems] if unavailable else problems))
         if problems or self.saves.config.resign_policy == "auto_v1":
             warn(f"第 {turn.id} 批 {turn.board_size} 路 Step {turn.step}，Encoder 上限 {cache['limit_bytes']} B，命中 {hits:.1%}，"
                  f"{rate:.2f} 手/s，认输 {resigned}/{len(delivery.committed)} 盘。{'，'.join(problems)}")
@@ -194,6 +202,17 @@ class Tasks:
         # 请求本身限制事件数。读取协程不等待磁盘或数据库，提交失败也要排空在途消息。
         queue: asyncio.Queue[Message | None] = asyncio.Queue(len(turn.missing) + 1)
 
+        def receive(event: Message) -> None:
+            # 在首盘完成之前也能定位降级原因。仅完局交给数据库，保持队列上限和中断排空语义。
+            if event["event"] == "encoder_cache":
+                if problem := cache_warning(event["encoder_cache"]):
+                    self.log.write("encoder_cache_warning", dict(request_id=event["request_id"], round_id=turn.id,
+                                   model_step=turn.step, board_size=turn.board_size, message=problem))
+                    warn(f"【警告】第 {turn.id} 批 {turn.board_size} 路 Step {turn.step}，{problem}，"
+                         "本批将直接推理，采棋和训练继续。")
+                return
+            queue.put_nowait(event)
+
         async def commit() -> None:
             while (event := await queue.get()) is not None:
                 await asyncio.to_thread(delivery.receive, event)
@@ -204,7 +223,8 @@ class Tasks:
         try:
             reply = await self._business(
                 "selfplay",
-                queue.put_nowait,
+                receive,
+                report_cache=True,
                 games=len(turn.missing),
                 board_size=turn.board_size,
                 collection_id=serial,

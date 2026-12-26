@@ -25,7 +25,8 @@ public:
     /// collection_id 为已提交的采集序号，partial_round 表示补采。
     /// 可选 review_games 为本次请求的开局序号数组，trial_resign 控制独立试算。
     /// 自动模式同时提供 resign_threshold（试算档位或 null 关闭）及请求内 resign_allowed。非法参数抛异常。
-    void begin_selfplay(int games, const Json& request = Json::object());
+    /// 成功时返回首次推理之前确定的缓存预算及初始计数副本。
+    EncoderCacheStats begin_selfplay(int games, const Json& request = Json::object());
     void advance_selfplay(const OnFinishedGame& on_game);
     /// 释放所有棋局、缓存和排队请求，返回实际尺寸、工作量、物理批量、等待与触发统计及适用的 CUDA 显存统计。
     /// 中止时 batching.pending 为丢弃的未编码行数，完局不受影响。

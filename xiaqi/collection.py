@@ -1,12 +1,12 @@
 """一次 selfplay 请求的完局交付和 PostgreSQL 提交核对。"""
 
 from collections.abc import Callable
-from time import monotonic
 
 import psycopg
 
 from .database import GameStore, Round
 from .engine_client import Message
+from .events import Elapsed
 from .experiment import game_rules
 from .resignation import Decision
 
@@ -41,7 +41,7 @@ class GameDelivery:
         self.turn, self.serial = turn, serial
         self.step, self.version, self.board_size = step, version, turn.board_size
         self.log = log
-        self.started = monotonic()
+        self.timer = Elapsed()
         self.seconds = 0.
         self.received = 0
         self.ids: set[str] = set()
@@ -122,15 +122,15 @@ class GameDelivery:
     def finish(self, reply: Message) -> None:
         """核对实际完局与已交付事件；即使引擎成功退出，提交失败或待核实也会抛 RuntimeError。"""
         result = reply.get("result", {})
-        elapsed = monotonic() - self.started
-        self.seconds = elapsed
+        timing = self.timer.measure(f"第 {self.turn.id} 批采棋")
+        self.seconds = timing["seconds"]
         self.log(
             "collection",
             {
                 "request_id": reply["request_id"],
                 **result,
-                "seconds": elapsed,
-                "games_per_second": self.received / elapsed,
+                **timing,
+                "games_per_second": self.received / self.seconds,
                 "received": self.received,
                 "committed": len(self.committed),
                 "fast_moves": self.fast_moves,

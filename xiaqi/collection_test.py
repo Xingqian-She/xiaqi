@@ -84,10 +84,12 @@ class CollectionTest(ExperimentCase):
             self.assertEqual(len({g["record_text"] for g in rows}), 4)
             events = [json.loads(line) for line in (self.root / "events.jsonl").read_text().splitlines()]
             self.assertEqual([r["collection_id"] for r in events if r["kind"] == "committed"], [1, 1, 2, 2])
-            asyncio.run(benchmark_games("updated", config, groups=1, updates=1))
+            asyncio.run(benchmark_games("updated", config, groups=1, updates=2))
             root = self.runs / "updated"
             saved = latest(root, read_config(root, new=False))
-            self.assertEqual((saved.game_id, saved.model_step, saved.plan_steps), (2, 1, 0))
+            self.assertEqual((saved.game_id, saved.model_step, saved.plan_steps), (2, 2, 0))
+            events = [json.loads(line) for line in (root / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([r["model_step"] for r in events if r["kind"] == "after_update_probe"], [2])
 
     def test_benchmark_stops_when_refill_makes_no_progress(self):
         source = Path(self.config({"max_moves = 6": """max_moves = 1
@@ -333,6 +335,59 @@ board_size = 9"""})
         self.assertEqual(state["min_policy_visits"], 600)
         self.assertAlmostEqual(next(r["learning_rate"] for r in self.last_run() if r.get("event") == "train_metrics"),
                                .0002*3/30)
+
+    def test_mixed_cache_budget_and_timings_survive_two_training_transitions(self):
+        out = self.run_cli("new", "go", "--config", "xiaqi/configs/small.toml", "--mode", "mixed", "--steps", "5")
+        self.assertNotIn("本批将直接推理", out)
+        records = self.last_run()
+        groups = [r for r in records if r["kind"] == "collection"]
+        self.assertEqual([r["model_step"] for r in groups], [0, 2, 4])
+        for group in groups:
+            first, *games = [r for r in records if r.get("request_id") == group["request_id"] and "event" in r]
+            self.assertEqual(first["event"], "encoder_cache")
+            self.assertEqual([g["event"] for g in games], ["game_finished"] * 2)
+            cache = group["encoder_cache"]
+            self.assertGreater(cache["hits"], 0)
+            self.assertGreater(cache["peak_bytes"], 0)
+            self.assertEqual(cache["limit_bytes"], first["encoder_cache"]["limit_bytes"])
+            self.assertEqual(cache["requests"] - cache["hits"], group["forwards"]["encoder"]["samples"])
+            self.assertAlmostEqual(group["games_per_second"] * group["seconds"], 2)
+        for interval in [*groups, records[-1]]:
+            self.assertAlmostEqual(interval["seconds"] - interval["wall_seconds"], interval["clock_delta_seconds"])
+        self.assertEqual((self.snapshot.model_step, self.snapshot.plan_steps), (5, 5))
+
+    def test_tiny_cache_warns_before_any_game_even_if_interrupted_and_can_resume(self):
+        cfg = self.config({"parallel_games = 2": "parallel_games = 2\nencoder_cache_bytes = 1"})
+        self.run_cli("new", "go", "--config", cfg, "--init-only")
+        env = {**self.env, "XIAQI_ENGINE": os.environ["XIAQI_TEST_DRIVER"], "XIAQI_TEST_PAUSE_GAMES": "0"}
+        args = ("resume", "go", "--mode", "mixed", "--steps", "1")
+        with foreground([*self.cli, *args], env) as (proc, fd, wait):
+            wait("本批将直接推理")
+            os.write(fd, b"\x03")
+            self.assertEqual(proc.wait(timeout=35), 0)
+        empty, = [r for r in self.last_run() if r["kind"] == "collection"]
+        warning, = [r for r in self.last_run() if r["kind"] == "encoder_cache_warning"]
+        self.assertIn("每盘不足一行", warning["message"])
+        self.assertEqual(warning["request_id"], empty["request_id"])
+        # stop_task 在轮间生效，已进入 before_inference 的首轮仍会完成开局编码。
+        self.assertEqual((empty["committed"], empty["completed_games"]), (0, 0))
+        self.assertLessEqual(empty["batching"]["rounds"], 1)
+        self.assertEqual(empty["encoder_cache"]["requests"], empty["started_games"])
+        self.assertIn("wall_seconds", empty)
+        out = self.run_cli(*args)
+        self.assertEqual(out.count("本批将直接推理"), 1)
+        self.assertEqual(len(self.rows()), 2)
+        self.assertEqual(self.snapshot.plan_steps, 1)
+        health, = [r for r in self.last_run() if r["kind"] == "collection_health"]
+        self.assertIn("每盘不足一行", health["warnings"][0])
+
+    def test_intentionally_disabled_cache_is_silent(self):
+        cfg = self.config({"parallel_games = 2": "parallel_games = 2\nencoder_cache_bytes = 0"})
+        out = self.run_cli("new", "go", "--config", cfg, "--mode", "collect", "--games", "2")
+        self.assertNotIn("本批将直接推理", out)
+        self.assertFalse(any(r["kind"] == "encoder_cache_warning" for r in self.last_run()))
+        health, = [r for r in self.last_run() if r["kind"] == "collection_health"]
+        self.assertEqual((health["encoder_bytes"], health["warnings"]), (0, []))
 
     def test_collect_only_interrupt_drains_second_request_and_uses_no_training_resources(self):
         # 至少两手才能在下一盘的根批结束后仍有在途搜索。一手上限会在根批内直接按棋规完局。

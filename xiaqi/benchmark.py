@@ -140,7 +140,8 @@ def sample_counts(frames: list[Message], threshold: int, unroll: int) -> dict[st
 async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int = 3) -> None:
     """连续采集至少 groups 组。需要训练时用同一配置补足池，再测更新、切换和恢复。
 
-    每组为 parallel_games 盘。独立批次使用持久采集序号，更新记录全库水位且不推进循环计划。
+    每组为 parallel_games 盘。连续完成全部更新后再探测，避免提前卸载优化器。
+    独立批次使用持久采集序号，更新记录全库水位且不推进循环计划。
     需要补池而整组无起点时抛 RuntimeError，保留已提交棋谱。测量使用引擎配置的固定认输设置。
     """
     if groups < 1 or updates < 0:
@@ -197,8 +198,7 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                     if search["trace_encoder"]:
                         if len(traces) != n:
                             raise RuntimeError("缺少整盘 Encoder 轨迹")
-                        row_bytes = (status["settings"]["width"] * 4) * (1 + cfg.board_size**2)
-                        report("cache_report", **cache_report(traces, n, row_bytes))
+                        report("cache_report", **cache_report(traces, n, info["encoder_cache"]["row_bytes"]))
                     windows += moves
                     seconds += elapsed
                     slow += delivery.slow_moves
@@ -222,8 +222,7 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                             raise RuntimeError(f"训练未完成 {trained}")
                         train_seconds += elapsed
                         report("timed_update", step=step, seconds=elapsed)
-                        if step == 1:
-                            report("after_update_probe", **await probe_roots(engine, [[] for _ in range(n)]))
+                    report("after_update_probe", **await probe_roots(engine, [[] for _ in range(n)]))
                 saved = _result(await engine.request("save_and_quit"))
                 snapshot = Snapshot.check(exp.root, cfg, saved)
                 if (snapshot.model_step, snapshot.plan_steps, snapshot.game_id) != (
