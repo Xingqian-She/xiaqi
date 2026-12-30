@@ -4,7 +4,7 @@
 
 | 研究问题 | 入口 | 进度 |
 | --- | --- | --- |
-| 只用根记忆推演，MCTS 能否战胜同一模型的根策略？后续权重学到了什么？ | [Decoder 与 MCTS](decoder-mcts/README.md) | 已实现冻结、对战、逐深度诊断、分支续弈和离线复核。用 `python run.py --test` 做独立短赛验收 |
+| 只用根记忆推演，MCTS 能否战胜同一模型的根策略？后续权重学到了什么？ | [Decoder 与 MCTS](decoder-mcts/README.md) | [第 800 步研究报告](decoder-mcts/reports/a800/README.md)已完成，含 2,752 盘对战和 422 条候选续弈。用 `python run.py --test` 做独立短赛验收 |
 
 ## 依赖只向外
 
