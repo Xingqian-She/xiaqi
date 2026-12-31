@@ -4,7 +4,9 @@
 
 每走一手，引擎从真实局面搜索，把选中的着法和根访问次数写进棋谱。Python 逐盘提交 PostgreSQL，C++ 引擎复盘、采样并更新模型。下一轮自对弈直接使用更新后的权重。可以只采棋、只训练，也可以交替运行。
 
-当前实验关注 **Encoder–Decoder 能否沿动作前缀学会选点和判断胜负**。首训配置用 32 层 Encoder 编码段起点，4 层 Decoder 读取假想动作。`PolicyValueModel` 只输出策略和当前执子方的胜负价值。MCTS 按真实棋规推进，默认每五手重新编码，可按尺寸设置 `segment_length`。模型前向已用同一份权重核对六种尺寸，旋转位置编码都以[天元为原点](docs/模型架构.md#位置编码与分支缓存)。[双头设计与 MuZero 的渊源](docs/模型架构.md#为什么采用双头) · [搜索与训练](docs/搜索与训练.md)
+**下一步研究[从潜空间推演中读出策略与价值](docs/点子/从潜空间推演中读出策略.md)。** 表征网络编码段起点，动力学网络沿搜索分支推演，预测网络更新整张棋盘，再从中读出策略和胜负。[实施与验收](docs/发展规划/当前/潜空间模型实施与验收.md)和[推理缓存](docs/发展规划/当前/潜空间推理缓存.md)还在规划中。
+
+当前可运行的实现是 **Encoder–Decoder**。首训配置用 32 层 Encoder 编码段起点，4 层 Decoder 读取假想动作。`PolicyValueModel` 只输出策略和当前执子方的胜负价值。MCTS 按真实棋规推进，默认每五手重新编码，可按尺寸设置 `segment_length`。模型前向已用同一份权重核对六种尺寸，旋转位置编码都以[天元为原点](docs/模型架构.md#位置编码与分支缓存)。[双头设计与 MuZero 的渊源](docs/模型架构.md#为什么采用双头) · [搜索与训练](docs/搜索与训练.md)
 
 ## 构建和测试
 
@@ -63,7 +65,7 @@ python launch.py tensorboard model-a
 | --- | --- |
 | 从 ROOT 和动作前缀怎样得到策略，实走后怎样换根 | [模型架构](docs/模型架构.md) · [搜索与训练](docs/搜索与训练.md) |
 | 怎样调整跨盘合批、检查等待与实际批量 | [合批配置](xiaqi/README.md#自对弈推理合批) · [调度规则](src/selfplay/README.md#跨盘合批) · [回执统计](src/engine/协议.md#合批统计) |
-| 当前准备怎样复用核心模块、验证棋盘加速 | [发展规划](docs/发展规划/README.md#当前) · [核心模块复用与验证](docs/发展规划/当前/核心模块复用与验证.md) · [棋盘加速与对照](docs/发展规划/当前/棋盘加速与对照.md) |
+| 新模型分几步接入，如何核对推理、训练和缓存 | [发展规划](docs/发展规划/README.md#当前) · [核心模块复用与验证](docs/发展规划/当前/核心模块复用与验证.md) · [棋盘加速与对照](docs/发展规划/当前/棋盘加速与对照.md) |
 | 未来如何扩展到多机采集 | [多机采集](docs/发展规划/未来/多机采集.md) · [阶段与验收](docs/发展规划/未来/多机采集验收.md) |
 | 一个功能的公开接口、实现和代表性测试在哪里 | [模块索引](docs/模块索引.md) |
 | 怎样验证训练闭环、测量缓存命中率和吞吐 | [实验记录与复现命令](docs/实验记录.md) |
@@ -76,13 +78,13 @@ python launch.py tensorboard model-a
 
 ### Encoder–Decoder（`model-a` 第 804 步）
 
-计划将这一版 Encoder–Decoder 代码保留在 `release/v5` 分支。该分支尚未创建。
+这一版 Encoder–Decoder 代码与验证报告保留在 [`release/v5`](https://github.com/Xingqian-She/xiaqi/tree/release/v5) 分支。
 
 [百度网盘下载项目备份](https://pan.baidu.com/s/17T3fe7c97s4iLZoQnkOFXw?pwd=upnn) · 提取码 `upnn` · 代码版本 `dc619c2`
 
 备份包含第 804 步的完整训练状态和棋谱库。要[继续训练](xiaqi/README.md#实验目录与续训)，请将备份解压到独立目录，按包内的 README 构建环境，再运行 `python launch.py doctor model-a --verify` 核对恢复点。
 
-包内还保留了[第 800 步 Decoder/MCTS 验证实验](validation/decoder-mcts/reports/a800/README.md)的输入和结果，包括从第 0 步到第 800 步每 100 步保存一次的 9 份权重。
+包内还保留了[第 800 步 Decoder/MCTS 验证实验](https://github.com/Xingqian-She/xiaqi/blob/94dbcfd8bb51c054f90a135c86000b7be0dd8d57/validation/decoder-mcts/reports/a800/README.md)的输入和结果，包括从第 0 步到第 800 步每 100 步保存一次的 9 份权重。
 
 ### AlphaZero（`release/v2`）
 

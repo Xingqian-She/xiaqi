@@ -1,6 +1,0 @@
-/inputs/*
-!/inputs/README.md
-/build/
-/result/
-/result-*/
-/.test-*/
