@@ -70,4 +70,22 @@ python launch.py tensorboard model-a
 | 有哪些备选设计，当时为什么保留 Decoder ROOT | [点子](docs/点子/README.md) · [困惑](docs/困惑/README.md) · [人机与观战设想](docs/点子/README.md#可选扩展) |
 | 怎样修改和交付模块 | [项目开发规则](AGENTS.md) · [开发约定](docs/开发约定.md) |
 
-AlphaZero 版本保存在 `release/v2`。[MiniZero 参考源码](third_party/README.md)提供棋规、搜索和自对弈的实现参考。
+[MiniZero 参考源码](third_party/README.md)提供棋规、搜索和自对弈的实现参考。
+
+## 模型与实验备份
+
+### Encoder–Decoder（`model-a` 第 804 步）
+
+计划将这一版 Encoder–Decoder 代码保留在 `release/v5` 分支。该分支尚未创建。
+
+[百度网盘下载项目备份](https://pan.baidu.com/s/17T3fe7c97s4iLZoQnkOFXw?pwd=upnn) · 提取码 `upnn` · 代码版本 `dc619c2`
+
+备份包含第 804 步的完整训练状态和棋谱库。要[继续训练](xiaqi/README.md#实验目录与续训)，请将备份解压到独立目录，按包内的 README 构建环境，再运行 `python launch.py doctor model-a --verify` 核对恢复点。
+
+包内还保留了[第 800 步 Decoder/MCTS 验证实验](validation/decoder-mcts/reports/a800/README.md)的输入和结果，包括从第 0 步到第 800 步每 100 步保存一次的 9 份权重。
+
+### AlphaZero（`release/v2`）
+
+[百度网盘下载 9 路自对弈训练备份](https://pan.baidu.com/s/1C5g6j9DBtn2yTkeNxgfwNQ?pwd=mj3m) · 提取码 `mj3m`
+
+如需继续训练，请按压缩包内的 `备份恢复.md` 操作。
