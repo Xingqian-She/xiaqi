@@ -60,7 +60,13 @@ Json effective_settings(const Settings& settings) {
             {"resign_turns",options.resignation.turns}
         };
     }
-    return {{"seed",settings.seed},{"selfplay_seed",settings.selfplay_seed},{"width",settings.model.width},
+    const auto& m = settings.model;
+    Json model{{"width",m.width},{"heads",m.heads},{"ffn_width",m.ffn_width},
+               {"representation_layers",m.representation_layers},{"dynamics_layers",m.dynamics_layers},
+               {"prediction_layers",m.prediction_layers},{"latent_tokens",m.latent_tokens},
+               {"value_hidden_dim",m.value_hidden_dim},{"board_rope_base",m.board_rope_base},
+               {"depth_rope_base",m.depth_rope_base},{"layer_scale",m.layer_scale}};
+    return {{"seed",settings.seed},{"selfplay_seed",settings.selfplay_seed},{"width",m.width},{"model",std::move(model)},
             {"trial_thresholds",kTrialThresholds},{"by_size",std::move(by_size)}};
 }
 
@@ -122,6 +128,21 @@ Json encoder_budget_fields(const EncoderCacheStats& cache) {
     };
     if (cache.before_release) result["before_release"] = memory(*cache.before_release);
     if (cache.after_release) result["after_release"] = memory(*cache.after_release);
+    const auto& b = cache.fixed;
+    auto mode = [](CacheMode m) {
+        switch (m) {
+            case CacheMode::FullPrefix: return "full_prefix";
+            case CacheMode::RootProjection: return "root_projection";
+            case CacheMode::Branch: return "branch_a";
+        }
+        throw std::logic_error("unknown cache mode");
+    };
+    Json fixed{{"requested",mode(b.requested)},{"actual",mode(b.actual)},{"fallback_reason",b.fallback_reason},
+               {"required_bytes",b.required},{"forward_reserve_bytes",b.forward_reserve},
+               {"self_kv_bytes",b.self_kv},{"z_bytes",b.z},{"root_kv_bytes",b.root_kv}};
+    if (b.before_release) fixed["before_release"] = memory(*b.before_release);
+    if (b.after_release) fixed["after_release"] = memory(*b.after_release);
+    result["fixed"] = std::move(fixed);
     return result;
 }
 
@@ -148,7 +169,14 @@ Json collection_fields(const SelfPlay& collection) {
                 {"milliseconds",c.milliseconds}};
     };
     result["forwards"] = {{"encoder",forward(stats.encoder)},{"prepare",forward(stats.preparation)},
-        {"decoder_root",forward(stats.root_decoder)},{"decoder_prefix",forward(stats.prefix_decoder)}};
+        {"decoder_root",forward(stats.root_decoder)},{"decoder_prefix",forward(stats.prefix_decoder)},
+        {"dynamics",forward(stats.dynamics)},{"prediction",forward(stats.prediction)},
+        {"gather",forward(stats.gather)},{"write",forward(stats.write)}};
+    result["inference"] = {{"dynamics_groups",stats.dynamics_groups},{"padded_groups",stats.padded_groups},
+        {"history_padding",stats.history_padding},{"root_reuses",stats.root_reuses},
+        {"segment_roots",stats.segment_roots},{"local_depths",histogram(stats.leaf_depths)},
+        {"new_leaves",histogram(collection.new_leaves())}};
+    if (!collection.probe_backups().empty()) result["probe_backups"] = collection.probe_backups();
     const auto& b = collection.batching_stats();
     const auto& limits = options.batching;
     result["batching"] = {

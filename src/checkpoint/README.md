@@ -23,11 +23,11 @@ void save_and_reopen(xiaqi::Trainer& trainer, const std::filesystem::path& path)
 
 写失败抛 `CheckpointSaveError`，包含原因和最近成功保存的路径。旧目标文件仍可读取，训练器可用当前状态继续更新。自动接回按快照标识、步数和配置检查身份，同步数的其他模型须显式加载。`Trainer` 持有采样随机数，经验池由引擎按持久 ID 回填。[训练器接口](../training/trainer.h) · [格式与独立读取测试](checkpoint_test.cpp) · [同批恢复和部分写入失败测试](../training/trainer_checkpoint_test.cpp)
 
-检查点按名保存空间策略的两块投影及零维 FP32 参数 `policy.gain_raw`。权重恢复后从实际根记忆重新计算策略 K。完整续训还恢复增益的零衰减分组、实际步数和两阶矩。按根目录说明构建后，用 CTest 标签 `checkpoint` 运行文件级测试，`training` 和 `training_cuda` 覆盖同批续训。[CPU 与 CUDA 共用的逐项对照](../training/checkpoint_test_cases.h)
+完整续训按参数名恢复 AdamW 分组、实际步数和两阶矩。组内身份向量 S、ROOT 和 CLS 归入零衰减组。H₀、动力学 K/V、Z 和临时预测棋盘均不入盘。按根目录说明构建后，用 CTest 标签 `checkpoint` 运行文件级测试，`training` 和 `training_cuda` 覆盖同批续训。[CPU 与 CUDA 共用的逐项对照](../training/checkpoint_test_cases.h)
 
 ## 文件格式与发布
 
-完整快照与纯权重都使用 `XIAQI-6`，模型段保存 Encoder、Decoder、空间策略头和价值头的参数。
+完整快照与纯权重都使用 `XIAQI-7`，模型段保存表征、动力学、预测、逐点策略、pass 和价值参数。头部记录行优先、CLS 特殊相位、分组 ROOT 深度 0 和 [ModelConfig](../model/model.h) 的全部规格。先验头部校验和与版本，再验规格和区段长度。两个入口均拒绝旧 `XIAQI-6`，不替换正在使用的模型。[旧格式与失败后续训](../engine/protocol_test.py)
 
 - 文件头包含实验 ID、配置摘要、权重版本、快照 ID、全局步、训练所见 `game_id` 及成功的计划内更新数 `plan_steps`。后者不超过全局步，纯训练的额外更新只计入全局步。同一步数可能来自不同权重。[恢复时](../../xiaqi/dispatch.py)按版本和计划位置核对采集批次。
 - 完整训练段保存 `mt19937_64` 状态及具名 AdamW 历史。各组保存目标学习率、预热步数和最近实际值。第 15 步用 30 步预热续训，下一步用 `base_lr × 16/30`。恢复时检查模型参数及矩的类型、形状与有限性，按需将主存历史绑定到设备。

@@ -137,15 +137,15 @@ TEST_CASE("root-only sparse history survives disk relocation and previously unus
     auto copy = trainer.save_checkpoint(directory.path / "copy.pt");
     std::filesystem::remove(first.path);
     auto history = trainer.optimizer_snapshot();
-    CHECK_FALSE(history.moments.contains("policy.gain_raw"));
-    CHECK_FALSE(history.moments.contains("policy.k.weight"));
-    CHECK_FALSE(history.moments.contains("decoder.input.projection.weight"));
+    CHECK_FALSE(history.moments.contains("policy.point.weight"));
+    CHECK_FALSE(history.moments.contains("policy.pass.weight"));
+    CHECK_FALSE(history.moments.contains("dynamics.input.projection.weight"));
     CHECK(history.moments.at("value.first.weight").step == 1);
     auto next = example_batch();
     trainer.train_step(next,2);
     baseline.train_step(next,2);
     same_model_and_optimizer(trainer,baseline);
-    CHECK(trainer.optimizer_snapshot().moments.at("policy.gain_raw").step == 1);
+    CHECK(trainer.optimizer_snapshot().moments.at("policy.point.weight").step == 1);
     CHECK(trainer.last_checkpoint() == copy);
 }
 

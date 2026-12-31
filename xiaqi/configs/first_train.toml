@@ -3,13 +3,17 @@ device = "cuda"
 seed = 42
 
 [model]
-width = 768
-heads = 12
-ffn_width = 2112
-encoder_layers = 32
-decoder_layers = 4
+width = 512
+heads = 8
+ffn_width = 1408
+representation_layers = 12
+dynamics_layers = 6
+prediction_layers = 2
+latent_tokens = 4
+value_hidden_dim = 256
 board_rope_base = 24.0
 depth_rope_base = 14.0
+layer_scale = 0.1
 
 [optimizer]
 lr = 0.0002
@@ -32,7 +36,7 @@ resign_enabled = false
 resign_threshold = -0.95
 resign_turns = 3
 resign_disable_probability = 0.10
-# 采棋时按需缓存本手 H₀。总上限 2 GiB，32 盘均分时每盘最多 266 行，显存不足自动缩减。
+# 采棋时按需缓存本手 H₀。总上限 2 GiB，32 盘均分时每盘最多 399 行，显存不足自动缩减。
 encoder_cache_bytes = 2147483648
 cache_across_moves = false
 cache_lru = false

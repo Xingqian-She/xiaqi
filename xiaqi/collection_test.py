@@ -37,7 +37,7 @@ class CollectionTest(ExperimentCase):
         self.assertEqual(shadow_misses(traces, 3, False, True), 6)
         self.assertEqual(shadow_misses(traces, 3, True, False), 5)
         self.assertEqual(shadow_misses(traces, 3, True, True), 4)
-        report = cache_report(traces * 2, slots=32, row_bytes=82 * 768 * 4)
+        report = cache_report(traces * 2, slots=32, row_bytes=82 * 512 * 4)
         self.assertEqual((report["requests"], report["root_only"]), (18, 16))
         self.assertEqual((report["unique_per_hand"], report["unique_per_game"]), (12, 8))
         self.assertEqual(report["sweep"][-1]["misses"], 8)
@@ -46,14 +46,14 @@ class CollectionTest(ExperimentCase):
     def test_encoder_sweep_includes_large_per_game_budgets_and_keeps_the_root(self):
         # 末尾再次读取最早的边界与真实根。容量不足时只需重算被淘汰的边界。
         trace = [-1, *range(150), 1, 0]
-        report = cache_report([trace], slots=32, row_bytes=82 * 768 * 4)
+        report = cache_report([trace], slots=32, row_bytes=82 * 512 * 4)
         self.assertEqual(report["max_unique_per_hand"], 150)
         fifo = {r["mib"]: (r["rows_per_game"], r["misses"]) for r in report["sweep"]
                 if not r["across"] and not r["lru"]}
-        self.assertEqual(fifo[256], (33, 151))
-        self.assertEqual(fifo[512], (66, 151))
-        self.assertEqual(fifo[1024], (133, 151))
-        self.assertEqual(fifo[2048], (266, 150))
+        self.assertEqual(fifo[256], (49, 151))
+        self.assertEqual(fifo[512], (99, 151))
+        self.assertEqual(fifo[1024], (199, 150))
+        self.assertEqual(fifo[2048], (399, 150))
 
     def config(self, replacements):
         text = Path("xiaqi/configs/small.toml").read_text()
@@ -72,10 +72,11 @@ class CollectionTest(ExperimentCase):
         game = dict(moves=[{"total": n} for n in (600, 100, 600, 100)])
         resign = dict(moves=[{"total": 100}])
         self.assertEqual(sample_counts([game, resign], 600, 5),
-                         dict(visits=1500, policy_labels=4, value_labels=16))
+                         dict(visits=1500, qualified_moves=2, policy_labels=4, value_labels=16))
 
     def test_benchmark_reserves_real_serials_and_trains_outside_the_plan(self):
-        config = Path("xiaqi/configs/small.toml")
+        # 隔离采集序号的随机流。只用噪声给根边分配先验，避免模型恰好总选同一条路径。
+        config = Path(self.config({"fixed_budget = 4": "fixed_budget = 4\nroot_noise_fraction = 1.0"}))
         with patch.dict(os.environ, XIAQI_RUNS_DIR=str(self.runs)):
             asyncio.run(benchmark_games("go", config, groups=1, updates=0))
             self.run_cli("resume", "go", "--mode", "collect", "--games", "2")
@@ -84,6 +85,11 @@ class CollectionTest(ExperimentCase):
             self.assertEqual(len({g["record_text"] for g in rows}), 4)
             events = [json.loads(line) for line in (self.root / "events.jsonl").read_text().splitlines()]
             self.assertEqual([r["collection_id"] for r in events if r["kind"] == "committed"], [1, 1, 2, 2])
+            measured, = [r for r in events if r["kind"] == "timed_games"]
+            self.assertEqual(measured["last_four_seconds"], measured["seconds"])
+            self.assertTrue(0 <= measured["last_game_seconds"] <= measured["seconds"])
+            self.assertEqual(measured["qualified_moves"], measured["windows"])
+            self.assertEqual(measured["qualified_moves_per_second"], measured["windows_per_second"])
             asyncio.run(benchmark_games("updated", config, groups=1, updates=2))
             root = self.runs / "updated"
             saved = latest(root, read_config(root, new=False))
@@ -422,9 +428,9 @@ board_size = 9"""})
         self.assertEqual(len(self.rows()), 4)
 
     def test_stop_with_queued_replacement_resumes_only_uncommitted_openings(self):
-        # 种子 42 的第一批先慢后快。快盘结束后，补位盘的真实根排队，原慢盘仍在搜索。
+        # 种子 42 的第一批先慢后快。允许深入搜索，避免慢盘在第一层反复回传同一叶。
         cfg = self.config({"games_per_task = 2": "games_per_task = 4", "max_moves = 6": "max_moves = 2",
-                           "max_depth = 3": "max_depth = 1",
+                           "max_depth = 3": "max_depth = 0",
                            "fixed_budget = 4": 'budget_mode = "mixed"\nfast_budget = 1\nslow_budget = 32\nslow_probability = 0.5'})
         self.run_cli("new", "go", "--config", cfg, "--init-only")
         env = {**self.env, "XIAQI_ENGINE": os.environ["XIAQI_TEST_DRIVER"], "XIAQI_TEST_PAUSE_GAMES": "1"}

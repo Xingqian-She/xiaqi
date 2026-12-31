@@ -145,8 +145,11 @@ Settings read_settings(const Json& config) {
     option(m, "width", s.model.width);
     option(m, "heads", s.model.heads);
     option(m, "ffn_width", s.model.ffn_width);
-    option(m, "encoder_layers", s.model.encoder_layers);
-    option(m, "decoder_layers", s.model.decoder_layers);
+    option(m, "representation_layers", s.model.representation_layers);
+    option(m, "dynamics_layers", s.model.dynamics_layers);
+    option(m, "prediction_layers", s.model.prediction_layers);
+    option(m, "latent_tokens", s.model.latent_tokens);
+    option(m, "value_hidden_dim", s.model.value_hidden_dim);
     option(m, "board_rope_base", s.model.board_rope_base);
     option(m, "depth_rope_base", s.model.depth_rope_base);
     option(m, "layer_scale", s.model.layer_scale);

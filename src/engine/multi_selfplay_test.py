@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -103,7 +104,8 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
         cfg = two_sizes()
         cfg["engine"]["device"] = "cuda"
         cfg["selfplay"]["encoder_cache_bytes"] = 1 << 50
-        cfg["selfplay"]["by_size"]["19"].update(encoder_cache_bytes=1 << 20, forward_reserve_bytes=1 << 50)
+        cfg["selfplay"]["by_size"]["19"].update(encoder_cache_bytes=1 << 20, forward_reserve_bytes=1 << 50,
+                                               use_kv_cache=True)
         async with open_engine(self.root, cfg, lambda *_: None) as engine:
             probe = result(await engine.request("search_probe", prefixes=[[]]))
             cache = probe["encoder_cache"]
@@ -116,6 +118,13 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([e["event"] for e in events], ["encoder_cache", "game_finished"])
             self.assertIn("after_release", events[0]["encoder_cache"])
             self.assertEqual(events[0]["encoder_cache"]["limit_bytes"], 0)
+            fixed = stats["encoder_cache"]["fixed"]
+            self.assertEqual(fixed, events[0]["encoder_cache"]["fixed"])
+            self.assertEqual((fixed["requested"], fixed["actual"]), ("branch_a", "full_prefix"))
+            self.assertEqual(fixed["fallback_reason"], "insufficient_free_memory")
+            self.assertGreater(fixed["required_bytes"], 0)
+            self.assertEqual(stats["cache_bytes"], 0)
+            self.assertEqual(stats["root_backups"], 2 * 8)
             self.assertEqual(stats["encoder_cache"]["peak_bytes"], 0)
             self.assertEqual(stats["encoder_cache"]["requests"], stats["forwards"]["encoder"]["samples"])
             result(await engine.request("save_and_quit"))
@@ -142,6 +151,25 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
         for invalid in ([], {"09": {}}, {"11": {}}, {"10": {}}):
             common["by_size"] = invalid
             self.check_invalid(cfg, "by_size")
+
+    def test_latent_config_matches_templates_and_rejects_each_invalid_dimension(self):
+        binary = os.environ.get("XIAQI_ENGINE", DEFAULT_ENGINE)
+        for name in ("small", "plan_demo", "first_train"):
+            cfg = tomllib.loads(Path(f"xiaqi/configs/{name}.toml").read_text(encoding="utf-8"))
+            cfg.pop("run")
+            cfg.pop("plan")
+            reply = subprocess.run([binary, "--check", json.dumps(cfg)], check=True,
+                                   capture_output=True, text=True, timeout=15)
+            self.assertEqual(json.loads(reply.stdout)["model"], cfg["model"])
+        self.assertEqual(cfg["model"], dict(width=512, heads=8, ffn_width=1408, representation_layers=12,
+                                           dynamics_layers=6, prediction_layers=2, latent_tokens=4, value_hidden_dim=256,
+                                           board_rope_base=24, depth_rope_base=14, layer_scale=.1))
+        for field in ("representation_layers", "dynamics_layers", "prediction_layers", "latent_tokens",
+                      "value_hidden_dim", "encoder_layers", "decoder_layers"):
+            with self.subTest(field=field):
+                cfg = settings()
+                cfg["model"][field] = 0
+                self.check_invalid(cfg, "model." + field)
 
     def check_invalid(self, config, *fragments):
         reply = subprocess.run([os.environ.get("XIAQI_ENGINE", DEFAULT_ENGINE), "--check", json.dumps(config)],
@@ -179,6 +207,8 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
                                                      on_event=events.append, **select))
                 self.assertFalse(events)
                 self.assertEqual((report["board_size"], report["root_backups"]), (n, 2 * budget))
+                self.assertEqual(report["probe_backups"], [budget, budget])
+                self.assertEqual(report["encoder_cache"]["fixed"]["actual"], "branch_a" if n == 9 else "full_prefix")
                 forwards = report["forwards"]
                 batching = report["batching"]
                 self.assertEqual(batching["encoder_trigger"], 1 if n == 19 else 2)
@@ -207,7 +237,8 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_physical_batch_sizes_and_waits_account_for_every_encoded_row(self):
         cfg = settings()
-        cfg["selfplay"].update(max_moves=2, max_depth=1, budget_mode="mixed", fast_budget=1,
+        # 限深 1 时慢盘也可能只算一个叶，其余访问复用该叶，无法让另一盘排队八轮。
+        cfg["selfplay"].update(max_moves=2, max_depth=0, budget_mode="mixed", fast_budget=1,
                                slow_budget=32, slow_probability=0.5, profile_search=True)
         async with open_engine(self.root, cfg, lambda *_: None) as engine:
             report = result(await engine.request("selfplay", games=4, collection_id=1))

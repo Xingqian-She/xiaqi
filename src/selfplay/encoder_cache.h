@@ -24,7 +24,7 @@ using Anchor = std::shared_ptr<const EncoderInput>;
 
 struct EncoderCacheOptions {
     int64_t bytes = 256LL << 20;  ///< 非负字节上限，含所有盘真实根。按需分配，零关闭。
-    int64_t forward_reserve_bytes = 1LL << 30;  ///< 非负。模型和 KV 驻留后，CUDA 再扣除此值与 2 GiB 运行余量。
+    int64_t forward_reserve_bytes = kDefaultForwardReserve;  ///< 非负。CUDA 在固定池分配前后均留出此值与 2 GiB 余量。
     bool across_moves = false, lru = false, trace = false;
     /// 任一字节数为负时抛 invalid_argument。
     void validate() const;
@@ -32,11 +32,8 @@ struct EncoderCacheOptions {
     int64_t cuda_limit(int64_t free_bytes) const;
 };
 
-/// 模型和分支 KV 就位后，同一 CUDA 设备的瞬时值，单位为字节。保留量包含已分配量。
-struct CacheMemory {
-    int64_t free, allocated, reserved;
-};
 struct EncoderCacheStats {
+    CacheBudget fixed;  ///< 本任务的固定池预算及实际模式，先于 H₀ 分配。
     int slots = 0;
     int64_t configured_bytes = 0, row_bytes = 0, rows_per_slot = 0;
     std::optional<CacheMemory> before_release, after_release;  ///< 仅启用 CUDA 缓存时测量，未回收则无后值。

@@ -31,9 +31,9 @@ inline void check_recovery_paths(torch::Device device) {
         trainer->train_step(fast,2);
     }
     auto history = baseline.optimizer_snapshot();
-    REQUIRE(history.moments.at("policy.q.weight").step == 1);
-    REQUIRE(history.moments.at("policy.k.weight").step == 1);
-    REQUIRE(history.moments.at("policy.gain_raw").step == 1);
+    REQUIRE(history.moments.at("policy.point.weight").step == 1);
+    REQUIRE(history.moments.at("policy.pass.weight").step == 1);
+    REQUIRE(history.moments.at("dynamics.input.identities").step == 2);
     REQUIRE(history.moments.at("value.first.weight").step == 2);
     auto expected = infer(baseline,mixed);
     staged.stage_optimizer_cpu();

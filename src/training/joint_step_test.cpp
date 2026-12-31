@@ -47,7 +47,8 @@ TEST_CASE("two board sizes use full-step denominators and clip and update only o
     {
         torch::NoGradGuard guard;
         auto params = zero.model().named_parameters();
-        params["policy.gain_raw"].fill_(-1000);
+        params["policy.point.weight"].zero_();
+        params["policy.pass.weight"].zero_();
         params["value.second.weight"].zero_();
     }
     const auto hand = backward_batches(zero.model(), chunks);
@@ -208,7 +209,7 @@ TEST_CASE("a policy label in either pool supervises the head and a fully masked 
     const auto last = trainer.sample_and_train(pools,only_second);
     CHECK(last.heads[Policy].full.count == 2);
     CHECK(last.learning_rate == 2e-4 * .75);
-    CHECK(trainer.optimizer_snapshot().moments.at("policy.q.weight").step == 2);
+    CHECK(trainer.optimizer_snapshot().moments.at("policy.point.weight").step == 2);
 }
 
 TEST_CASE("invalid or undersupplied plans leave the sampler and progress untouched") {
@@ -243,15 +244,15 @@ TEST_CASE("failure before backward on the second pool discards the first gradien
     int backwards = 0;
     auto params = trainer.model().named_parameters();
     params["value.second.weight"].register_hook([&](const torch::Tensor&) { ++backwards; });
-    // 首池仅胜负有效。临时破坏策略增益，只有第二池第一次使用策略监督时才会触发非有限损失。
-    auto gain = params["policy.gain_raw"].detach();
-    auto saved = gain.clone();
-    gain.fill_(std::numeric_limits<float>::quiet_NaN());
+    // 首池仅胜负有效。临时破坏 pass 权重，只有第二池第一次使用策略监督时才会触发非有限损失。
+    auto pass_weight = params["policy.pass.weight"].detach();
+    auto saved = pass_weight.clone();
+    pass_weight.fill_(std::numeric_limits<float>::quiet_NaN());
     const TrainingProgress next{7,2};
     CHECK_THROWS_AS(trainer.sample_and_train(pools,retry,next), std::runtime_error);
     REQUIRE(backwards == 1);
-    CHECK(std::isnan(gain.item<float>()));
-    gain.copy_(saved);
+    CHECK(pass_weight.isnan().all().item<bool>());
+    pass_weight.copy_(saved);
     CHECK(trainer.origin() == origin);
     CHECK(trainer.sampler() == rng);
     for (auto& p : trainer.model().parameters()) CHECK_FALSE(p.grad().defined());

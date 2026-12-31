@@ -7,7 +7,8 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
     // 将默认尺寸放在两池之间，核对配置与声明顺序无关。只解析，不创建模型或启动采棋。
     const auto settings = read_settings(Json::parse(R"({
         "engine": {"device":"cpu", "seed":42},
-        "model": {"width":32, "heads":4, "ffn_width":64, "encoder_layers":2, "decoder_layers":2},
+        "model": {"width":32, "heads":4, "ffn_width":64, "representation_layers":2, "dynamics_layers":2,
+                  "prediction_layers":2, "latent_tokens":2, "value_hidden_dim":16},
         "optimizer": {},
         "training": {"batch_size":4, "mini_batch_size":2, "unroll":2},
         "pools": [

@@ -19,10 +19,10 @@ RotaryAngles board_angles(int64_t board_size, int pairs_per_axis, double base, t
 /// 用同设备的 int64 根记忆索引 [B,L]（0..N²）选相位，返回 [B,1,L,2*pairs_per_axis]。
 RotaryAngles select_angles(const RotaryAngles& board, const torch::Tensor& memory_indices);
 
-/// 完整前缀的 [B,1,L,d/2] 相位，顺序为列、行、深度。d 和基数满足 ModelConfig 契约。
-/// ROOT、pass 和填充的空间索引均为 0，深度轴按该位置在前缀中的序号旋转。N 同 board_angles。
-RotaryAngles prefix_angles_3d(int64_t board_size, const torch::Tensor& memory_indices,
-                             int head_dim, double board_base, double depth_base);
+/// 三维相位表 [T,1+N²,d/2]，先列后行再深度。T 是含 ROOT 的组数，独立于组内向量数。
+/// 第 0 列供 CLS、ROOT 和 pass 共用，空间相位固定为 π。d 和基数满足 ModelConfig 契约。
+RotaryAngles board_depth_angles(int64_t board_size, int64_t groups, int head_dim,
+                               double board_base, double depth_base, torch::Device device);
 
 /// 沿末维旋转相邻通道，x 与相位在同设备，前导维遵循广播规则。
 torch::Tensor rotate_pairs(const torch::Tensor& x, const RotaryAngles& angles);

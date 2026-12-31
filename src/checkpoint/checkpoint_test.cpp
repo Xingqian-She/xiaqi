@@ -46,6 +46,20 @@ TEST_CASE("weights are independently readable while resume verifies the training
     CHECK_THROWS(read_checkpoint(path,model.config(),torch::kCPU,LoadMode::Weights));
 }
 
+TEST_CASE("each latent model dimension belongs to the identity of full and exported checkpoints") {
+    test_checkpoint::Directory directory;
+    PolicyValueModel model(test_model::small());
+    auto full = write_checkpoint(directory.path/"full.pt",model,0,initial_record(model));
+    auto weights = write_weights(directory.path/"weights.pt",model,0,{});
+    for (auto field : {&ModelConfig::representation_layers, &ModelConfig::dynamics_layers,
+                       &ModelConfig::prediction_layers, &ModelConfig::latent_tokens, &ModelConfig::value_hidden_dim}) {
+        auto other = model.config();
+        ++(other.*field);
+        CHECK_THROWS_AS(read_checkpoint(full.path,other,torch::kCPU),std::runtime_error);
+        CHECK_THROWS_AS(read_checkpoint(weights.path,other,torch::kCPU,LoadMode::Weights),std::runtime_error);
+    }
+}
+
 TEST_CASE("reusing a disk recovery point also checks its weights and version metadata") {
     test_checkpoint::Directory directory;
     auto path = directory.path / "latest.pt";

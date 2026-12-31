@@ -88,6 +88,10 @@ public:
     size_t queued_encodings() const { return batches_.queued(); }
     const InferenceStats& inference_stats() const { return inference_.stats(); }
     const std::vector<int64_t>& backup_depths() const { return backup_depths_; }
+    /// 固定局面探测时按输入顺序逐根记录已完成的回传数，常规采棋为空。
+    const std::vector<int64_t>& probe_backups() const { return probe_backups_; }
+    /// 整树深度 -> 实际送交模型的新叶数，不含真实根、棋规终局和重复回传。
+    const std::map<int64_t,int64_t>& new_leaves() const { return new_leaves_; }
     const RuleTiming& rule_timing() const { return rule_timing_; }
     std::vector<uint64_t> active_ids() const;
 private:
@@ -128,6 +132,8 @@ private:
     std::vector<std::optional<Game>> games_;
     std::vector<GoEnv> probe_roots_;
     std::vector<int64_t> backup_depths_;
+    std::vector<int64_t> probe_backups_;
+    std::map<int64_t,int64_t> new_leaves_;
     RuleTiming rule_timing_;
     std::optional<TrialReport> report_;
 };

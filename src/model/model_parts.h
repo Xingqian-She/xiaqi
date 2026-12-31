@@ -1,6 +1,7 @@
 #pragma once
 
 #include "model/attention.h"
+#include "model/prefix.h"
 #include <torch/nn/modules/conv.h>
 
 namespace xiaqi {
@@ -28,67 +29,64 @@ private:
     std::vector<std::shared_ptr<TransformerLayer>> layers_;
 };
 
-/// 有效动作 ID -> 根记忆索引。points=N²，落点取 1+a，pass 取 0。
-torch::Tensor action_memory_indices(const torch::Tensor& actions, int64_t points);
-
-struct ActionSequence {
-    torch::Tensor inputs;          ///< [B,K+1,D]，填充向量为零。
-    torch::Tensor memory_indices;  ///< [B,K+1]，ROOT、pass 与右填充取空间特殊索引 0。
-};
-
+/// 一个局面对应 M 个不同的可学习身份，所有手与棋盘尺寸共享。
 class ActionInput : public torch::nn::Module {
 public:
-    explicit ActionInput(int width);
-    /// memory 已通过 prepare_root 校验。仅投影各行有效动作对应的根位置。
-    ActionSequence forward(const torch::Tensor& memory, const torch::Tensor& actions, const torch::Tensor& lengths);
-    /// 返回 [B,1,D]。ROOT 广播学习向量，动作行按各自的根记忆索引读取并投影。
-    torch::Tensor token(const torch::Tensor& memory, const torch::Tensor& rows, const torch::Tensor& slots, bool root);
+    ActionInput(int width, int tokens);
+    /// 对齐有效动作与 ROOT，返回 [B,T,M,D]。只有有效位置参与后续读出。
+    torch::Tensor forward(const torch::Tensor& memory, const Prefix& prefix);
+    /// 给每行生成 ROOT 或末个动作的输入 [B,M,D]。slots 是当前组的记忆下标 [B]。
+    torch::Tensor group(const torch::Tensor& memory, const torch::Tensor& rows, const torch::Tensor& slots, bool root);
 private:
-    torch::Tensor root_;
+    torch::Tensor root_, identities_;
     torch::nn::Linear projection_;
 };
 
-struct DecodedPrefix {
-    torch::Tensor hidden;
-    RotaryAngles query_angles;  ///< 和交叉注意力共用的二维 query 相位。
-};
-
-class CausalDecoder : public torch::nn::Module {
+/// 先读同段的组历史，再读 H₀。positions、prefix、memory 以及可选的 cross 必须来自同一行序。
+class Dynamics : public torch::nn::Module {
 public:
-    explicit CausalDecoder(const ModelConfig& config);
-    DecodedPrefix forward(const torch::Tensor& memory, int64_t board_size, const RotaryAngles& board,
-                          const torch::Tensor& actions, const torch::Tensor& lengths);
-    /// 返回各层交叉 K/V[B,层,2,H,N²+1,d]，仅在当前根及权重下有效。
+    explicit Dynamics(const ModelConfig& config);
+    /// H₀[B,A,D] -> 各层读根 K/V [B,G,2,H,A,d]，与当前各层权重绑定。
     torch::Tensor root_kv(const torch::Tensor& memory, const RotaryAngles& board);
-    /// 单 token 前向。对 window[B,T,层,2,H,d] 原位写入各行当前深度，返回 [B,1,D]。
-    torch::Tensor incremental(const torch::Tensor& memory, const torch::Tensor& slots, bool root,
-                              const RotaryAngles& self_angles, const RotaryAngles& spatial, const torch::Tensor& cross,
-                              torch::Tensor window, const torch::Tensor& rows, const torch::Tensor& depths,
-                              const torch::Tensor& visible);
+    /// 整段计算 Z[B,T,M,D]。训练时保留计算图，latent 是每组按自身坐标旋转的三维相位。
+    torch::Tensor forward(const torch::Tensor& memory, const Prefix& prefix, const PositionTable& positions,
+                          const RotaryAngles& latent, const torch::Tensor& cross = {});
+    /// 当前一组 Z[B,M,D]。临时 window[B,T,G,2,H,M,d] 已按各自段内路径收集，
+    /// 原位填各行新组。只用于无梯度推理；每批同为起段或同为动作。
+    torch::Tensor append(const torch::Tensor& memory, const Prefix& prefix, const PositionTable& positions,
+                         const RotaryAngles& latent, const torch::Tensor& cross, torch::Tensor window,
+                         const torch::Tensor& rows, const torch::Tensor& visible);
 private:
-    ModelConfig config_;
     std::shared_ptr<ActionInput> input_;
     std::vector<std::shared_ptr<TransformerLayer>> layers_;
 };
 
-class SpatialPolicyHead : public torch::nn::Module {
+/// 每层先读取可见的潜向量，再独立更新每张棋盘。输出只供双头读取，不写回 Z。
+class Prediction : public torch::nn::Module {
 public:
-    explicit SpatialPolicyHead(const ModelConfig& config);
-    /// 根记忆 -> [B,N²+1,D]，各头 K 已归一化、旋转并乘增益，按动作 ID 排列。
-    torch::Tensor prepare_keys(const torch::Tensor& memory, const RotaryAngles& board);
-    /// 整段 hidden 和二维 Q 相位 -> 原始 logits。keys 与 prepare_keys 的根和权重一致。
-    torch::Tensor forward(const DecodedPrefix& prefix, const torch::Tensor& keys);
+    explicit Prediction(const ModelConfig& config);
+    /// 从同一份 H₀[B,A,D] 读取 Z[B,T,M,D]。queries 按手分组，[1,1,T*A,d/2] 是整窗，
+    /// [B,1,A,d/2] 只读末位。visible 与查询行对齐，返回 [B,读出手数,A,D]。
+    torch::Tensor forward(const torch::Tensor& memory, const torch::Tensor& z, const RotaryAngles& board,
+                          const RotaryAngles& queries, const RotaryAngles& latent, const torch::Tensor& visible);
 private:
-    int heads_;
-    torch::nn::Linear q_, k_;
-    torch::Tensor gain_raw_;
+    std::vector<std::shared_ptr<TransformerLayer>> layers_;
+};
+
+class PolicyHead : public torch::nn::Module {
+public:
+    explicit PolicyHead(int width);
+    /// [B,T,A,D] -> [B,T,A]，落点共享打分，CLS 单独给出末位 pass。
+    torch::Tensor forward(const torch::Tensor& boards);
+private:
+    torch::nn::Linear point_, pass_;
 };
 
 class ValueHead : public torch::nn::Module {
 public:
-    explicit ValueHead(int width);
-    /// Decoder 的 FP32 隐状态 [B,L,D] -> 各位置执子方的胜负价值 [B,L]，范围 [-1,1]。
-    torch::Tensor forward(const torch::Tensor& hidden);
+    ValueHead(int width, int hidden);
+    /// 同一批棋盘的 CLS[B,T,D] -> 执子方胜负价值 [B,T]。
+    torch::Tensor forward(const torch::Tensor& cls);
 private:
     torch::nn::Linear first_, second_;
 };

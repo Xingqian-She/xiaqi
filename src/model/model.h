@@ -6,84 +6,76 @@
 namespace xiaqi {
 
 struct ModelConfig {
-    int width = 768;
-    int heads = 12;
-    int ffn_width = 2112;
-    int encoder_layers = 32;
-    int decoder_layers = 4;
+    int width = 512;
+    int heads = 8;
+    int ffn_width = 1408;
+    int representation_layers = 12;
+    int dynamics_layers = 6;
+    int prediction_layers = 2;
+    int latent_tokens = 4;
+    int value_hidden_dim = 256;
     double board_rope_base = 24;
     double depth_rope_base = 14;
     double layer_scale = 0.1;
 
-    /// 各宽度与层数为正，width 可均分为 heads 个头，每头维度至少 8 且为 4 的倍数。
+    /// 各宽度、层数和组长为正，width 可均分为 heads 个头，每头至少 8 维且为 4 的倍数。
     /// RoPE 基数须有限且为正，LayerScale 初值须有限。非法时抛 invalid_argument。
     void validate() const;
     bool operator==(const ModelConfig&) const = default;
 };
 
-/// FP32，L=K+1 包含 ROOT。每行只使用 ROOT 至该行有效动作长度的输出。
+/// FP32。整窗 T=K+1 含 ROOT，叶推理 T=1。训练只使用各行有效位置。
 struct ModelOutput {
-    torch::Tensor logits;  ///< [B,L,N²+1]，落点行优先，末项为 pass。尚未应用合法掩码或 softmax。
-    torch::Tensor v;       ///< [B,L]，对应位置轮到一方的胜负价值，范围 [-1,1]。
+    torch::Tensor logits;  ///< [B,T,N²+1]，行优先落点和末位 pass，未做合法掩码或 softmax。
+    torch::Tensor v;       ///< [B,T]，每个位置轮到一方的胜负价值，范围 [-1,1]。
 };
 
-struct DecodedPrefix;
 class RootEncoder;
-class CausalDecoder;
+class Dynamics;
+class Prediction;
+class PolicyHead;
 class ValueHead;
-class SpatialPolicyHead;
 
-/// 持有一批同尺寸的根记忆、二维相位及已融合策略增益的 K。复制只读上下文共享张量。
-/// 调用方保持根记忆、模型权重及设备稳定，换根、更新或加载权重后须重新准备。
-class PreparedRoot {
-public:
-    int64_t board_size() const { return board_size_; }
-private:
-    friend class PolicyValueModel;
-    friend class SearchInference;
-    PreparedRoot() = default;
-    int64_t board_size_;
-    torch::Tensor memory_, policy_keys_;
-    RotaryAngles board_angles_;
-    std::weak_ptr<SpatialPolicyHead> owner_;
-};
-
-/// 从根观测和动作前缀预测策略与胜负价值。模型使用 FP32。训练、迁移设备和推理由调用方串行组织。
+/// 表征、动力学、预测及双头。调用方串行组织训练、推理及设备迁移，所有张量在模型设备上。
+/// 训练保留至根记忆的计算图。推理时由调用方使用 InferenceMode，更新或加载后重新编码。
 class PolicyValueModel : public torch::nn::Module {
 public:
     explicit PolicyValueModel(ModelConfig config = {});
     const ModelConfig& config() const { return config_; }
     torch::Device device() const;
 
-    /// 根执子方视角 FP32 [B,18,N,N] -> 同设备 [B,1+N²,D]。0 是 CLS，1+a 是落点 a。
-    /// B>0，N 为正奇数，输入与模型同设备。形状、类型或设备错误抛 invalid_argument。
+    /// 根执子方视角 FP32 [B,18,N,N] -> H₀[B,1+N²,D]。0 是 CLS，1+a 是落点 a。
+    /// B>0，N 是正奇数，形状、类型或设备错误抛 invalid_argument。
     torch::Tensor encode(const torch::Tensor& observation);
 
-    /// 从本模型的 FP32 根记忆准备可供多个前缀复用的策略 K。形状、类型或设备错误抛
-    /// invalid_argument。训练保留计算图，多个前缀的损失可一起反传。搜索在推理模式下准备。
-    PreparedRoot prepare_root(const torch::Tensor& memory);
-
-    /// 同一根、同一版权重的 memory，int64 actions[B,K]、lengths[B] 均与模型同设备。
-    /// 0<=length<=K，仅前 length 手为有效 ID 0..N²，N² 为 pass，K=0 时只预测 ROOT。
-    /// 返回值持有张量，训练时保留至根记忆的梯度。无效输入抛 invalid_argument。
+    /// 使用同一权重的 H₀、int64 actions[B,K] 与有效手数 action_lengths[B] 预测整窗。
+    /// 0<=length<=K，有效 ID 为 0..N²，N² 为 pass。右填充任意，K=0 仅预测 ROOT。
+    /// 无效输入抛 invalid_argument。返回张量持有结果，输入只在调用期间借用。
     ModelOutput decode(const torch::Tensor& memory, const torch::Tensor& actions,
                        const torch::Tensor& action_lengths);
 
-    /// 复用本模型 prepare_root 的结果，同上面的动作与返回契约。异模型或异设备抛 invalid_argument。
-    ModelOutput decode(const PreparedRoot& root, const torch::Tensor& actions,
-                       const torch::Tensor& action_lengths);
+    /// 与 decode 同一输入契约。完整重算本段动力学，每行只读末个有效位置，T=1。
+    ModelOutput predict_leaf(const torch::Tensor& memory, const torch::Tensor& actions,
+                             const torch::Tensor& action_lengths);
 
-    /// 等价于 decode(encode(observation), actions, action_lengths)，输入只在调用期间借用。
+    /// 等价于 decode(encode(observation), actions, action_lengths)。
     ModelOutput forward(const torch::Tensor& observation, const torch::Tensor& actions,
                         const torch::Tensor& action_lengths);
 
 private:
     friend class SearchInference;
-    ModelOutput readout(const DecodedPrefix& prefix, const torch::Tensor& keys);
+    enum class ReadPositions { Window, Leaf };
+    ModelOutput full_prefix(const torch::Tensor& memory, const torch::Tensor& actions,
+                            const torch::Tensor& lengths, ReadPositions positions);
+    int64_t check_memory(const torch::Tensor& memory) const;
+    ModelOutput readout(const torch::Tensor& memory, const torch::Tensor& z,
+                        const RotaryAngles& board, const RotaryAngles& queries,
+                        const RotaryAngles& latent, const torch::Tensor& visible);
     ModelConfig config_;
-    std::shared_ptr<RootEncoder> encoder_;
-    std::shared_ptr<CausalDecoder> decoder_;
-    std::shared_ptr<SpatialPolicyHead> policy_;
+    std::shared_ptr<RootEncoder> representation_;
+    std::shared_ptr<Dynamics> dynamics_;
+    std::shared_ptr<Prediction> prediction_;
+    std::shared_ptr<PolicyHead> policy_;
     std::shared_ptr<ValueHead> value_;
 };
 

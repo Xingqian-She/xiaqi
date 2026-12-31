@@ -15,23 +15,31 @@ TEST_CASE("stem normalizes channels independently and root memory follows board 
     c.layer_scale = 0;  // Encoder 的残差分支关闭，直接读到 stem 的输出。
     PolicyValueModel model(c);
     auto p = model.named_parameters();
-    auto conv = p["encoder.stem.input.weight"];
+    auto conv = p["representation.stem.input.weight"];
     conv.zero_();
     for (int i = 0; i < c.width; ++i) conv[i][0][1][1] = i + 1;
-    auto residual = p["encoder.stem.conv_0.weight"];
+    auto residual = p["representation.stem.conv_0.weight"];
     residual.zero_();
     for (int i = 0; i < c.width; ++i) residual[i][i][1][1] = 1;
-    p["encoder.stem.conv_1.weight"].zero_();
+    p["representation.stem.conv_1.weight"].zero_();
     auto obs = torch::zeros({2,kObservationChannels,9,9});
     obs[0][0][0][0] = 2;
     obs[1][0][6][3] = -3;
     auto board = obs.select(1,0).unsqueeze(-1) * torch::arange(1, c.width + 1);
-    auto centered = board - board.mean(-1,true);
-    auto expected = board + torch::silu(centered / (centered.square().mean(-1,true) + 1e-5).sqrt());
+    auto normalize = [](const torch::Tensor& x) {
+        auto centered = x - x.mean(-1,true);
+        return centered / (centered.square().mean(-1,true) + 1e-5).sqrt();
+    };
+    auto expected = torch::silu(board);
     auto h = model.encode(obs);
     REQUIRE(h.sizes().vec() == std::vector<int64_t>{2,82,c.width});
     CHECK(torch::allclose(h.narrow(1,1,81), expected.flatten(1,2), 1e-4, 1e-5));
-    CHECK(torch::equal(h.select(1,0), p["encoder.cls"].expand({2,-1})));
+    CHECK(torch::equal(h.select(1,0), p["representation.cls"].expand({2,-1})));
+    auto second = p["representation.stem.conv_1.weight"];
+    for (int i=0; i<c.width; ++i) second[i][i][1][1] = -2;
+    auto branch = normalize(-2*torch::silu(normalize(board)));
+    auto nonzero = torch::silu(board + branch);
+    CHECK(torch::allclose(model.encode(obs).narrow(1,1,81),nonzero.flatten(1,2),1e-4,1e-5));
     CHECK_THROWS_AS(model.encode(obs.to(torch::kFloat64)), std::invalid_argument);
     CHECK_THROWS_AS(model.encode(obs.select(0,0)), std::invalid_argument);
     CHECK_THROWS_AS(model.encode(torch::zeros({1,18,8,8})), std::invalid_argument);
@@ -62,25 +70,22 @@ TEST_CASE("axial RoPE rotates every CLS plane by pi and places tengen at the ori
     }
 }
 
-TEST_CASE("first training configuration has exactly the six registered parameter subtotals") {
+TEST_CASE("first training configuration has three independently specified parameter subtotals") {
     PolicyValueModel model;
-    std::array<int64_t,6> totals{};
+    std::array<int64_t,3> totals{};
     for (const auto& p : model.named_parameters()) {
         const auto& name = p.key();
         REQUIRE(p.value().requires_grad());
         REQUIRE_FALSE(name.ends_with(".bias"));
-        if (name.starts_with("encoder.stem.")) totals[0] += p.value().numel();
-        else if (name.starts_with("encoder.layer_")) totals[1] += p.value().numel();
-        else if (name.starts_with("decoder.layer_")) totals[2] += p.value().numel();
-        else if (name == "encoder.cls" || name == "decoder.input.root") totals[3] += p.value().numel();
-        else if (name == "decoder.input.projection.weight") totals[4] += p.value().numel();
+        if (name.starts_with("representation.")) totals[0] += p.value().numel();
+        else if (name.starts_with("dynamics.")) totals[1] += p.value().numel();
         else {
-            REQUIRE((name.starts_with("policy.") || name.starts_with("value.")));
-            totals[5] += p.value().numel();
+            REQUIRE((name.starts_with("policy.") || name.starts_with("value.") || name.starts_with("prediction.")));
+            totals[2] += p.value().numel();
         }
     }
-    CHECK(totals == std::array<int64_t,6>{10742784,231309312,38356992,1536,589824,1770241});
-    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 282770689);
+    CHECK(totals == std::array<int64_t,3>{43362816,25842176,8658176});
+    CHECK(std::accumulate(totals.begin(), totals.end(), int64_t{0}) == 77863168);
 }
 
 }  // namespace

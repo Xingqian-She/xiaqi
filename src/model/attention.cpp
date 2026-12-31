@@ -30,8 +30,9 @@ Attention::Attention(int width, int heads)
       out_(register_module("out", linear_without_bias(width, width))) {}
 
 torch::Tensor Attention::forward(const torch::Tensor& query, const torch::Tensor& source,
-                                 const RotaryAngles& query_angles, const RotaryAngles& key_angles, bool causal) {
-    return attend(query, query_angles, project_kv(source, key_angles), causal);
+                                 const RotaryAngles& query_angles, const RotaryAngles& key_angles,
+                                 const std::optional<torch::Tensor>& visible) {
+    return attend(query, query_angles, project_kv(source, key_angles), visible);
 }
 
 AttentionKV Attention::project_kv(const torch::Tensor& source, const RotaryAngles& angles) {
@@ -39,13 +40,13 @@ AttentionKV Attention::project_kv(const torch::Tensor& source, const RotaryAngle
 }
 
 torch::Tensor Attention::attend(const torch::Tensor& query, const RotaryAngles& angles, const AttentionKV& kv,
-                                bool causal, const std::optional<torch::Tensor>& visible) {
+                                const std::optional<torch::Tensor>& visible) {
     auto q = normalized_rotary_heads(q_->forward(query), heads_, angles);
-    auto values = at::scaled_dot_product_attention(q, kv.k, kv.v, visible, 0., causal);
+    auto values = at::scaled_dot_product_attention(q, kv.k, kv.v, visible, 0., false);
     return out_->forward(values.transpose(1, 2).flatten(2));
 }
 
-TransformerLayer::TransformerLayer(const ModelConfig& c, bool decoder)
+TransformerLayer::TransformerLayer(const ModelConfig& c, bool with_cross)
     : self_(register_module("self", std::make_shared<Attention>(c.width, c.heads))),
       gate_(register_module("gate", linear_without_bias(c.width, c.ffn_width))),
       up_(register_module("up", linear_without_bias(c.width, c.ffn_width))),
@@ -55,7 +56,7 @@ TransformerLayer::TransformerLayer(const ModelConfig& c, bool decoder)
     };
     self_norm_ = gain("self_norm", 1);
     self_scale_ = gain("self_scale", c.layer_scale);
-    if (decoder) {
+    if (with_cross) {
         cross_ = register_module("cross", std::make_shared<Attention>(c.width, c.heads));
         cross_norm_ = gain("cross_norm", 1);
         cross_scale_ = gain("cross_scale", c.layer_scale);
@@ -64,38 +65,37 @@ TransformerLayer::TransformerLayer(const ModelConfig& c, bool decoder)
     ffn_scale_ = gain("ffn_scale", c.layer_scale);
 }
 
-torch::Tensor TransformerLayer::forward(torch::Tensor x, const RotaryAngles& self_angles,
-                                        const std::optional<RootAttention>& root) {
+torch::Tensor TransformerLayer::self_attention(const torch::Tensor& x, const RotaryAngles& angles,
+                                               const std::optional<torch::Tensor>& visible) {
     auto normalized = rms(x) * self_norm_;
-    x = x + self_scale_ * self_->forward(normalized, normalized, self_angles, self_angles, cross_ != nullptr);
-    if (cross_) {
-        const auto& source = root.value();
-        x = x + cross_scale_ * cross_->forward(rms(x) * cross_norm_, source.memory,
-                                               source.query_angles, source.key_angles, false);
-    }
-    return feed_forward(x);
+    return x + self_scale_ * self_->forward(normalized, normalized, angles, angles, visible);
 }
 
-torch::Tensor TransformerLayer::feed_forward(torch::Tensor x) {
+AttentionKV TransformerLayer::project_context(const torch::Tensor& source, const RotaryAngles& angles) {
+    return cross_->project_kv(source, angles);
+}
+
+torch::Tensor TransformerLayer::cross_attention(const torch::Tensor& x, const RotaryAngles& angles,
+                                                const AttentionKV& context,
+                                                const std::optional<torch::Tensor>& visible) {
+    return x + cross_scale_ * cross_->attend(rms(x) * cross_norm_, angles, context, visible);
+}
+
+torch::Tensor TransformerLayer::append_group(const torch::Tensor& x, const RotaryAngles& angles,
+                                             torch::Tensor window, const torch::Tensor& rows,
+                                             const torch::Tensor& depths, const torch::Tensor& visible) {
+    auto normalized = rms(x) * self_norm_;
+    auto kv = self_->project_kv(normalized, angles);
+    window.index_put_({rows,depths}, torch::stack({kv.k,kv.v},1));
+    auto history = [&](int part) {
+        return window.select(2,part).transpose(1,2).flatten(2,3);
+    };
+    return x + self_scale_ * self_->attend(normalized,angles,{history(0),history(1)},visible);
+}
+
+torch::Tensor TransformerLayer::feed_forward(const torch::Tensor& x) {
     auto normalized = rms(x) * ffn_norm_;
     return x + ffn_scale_ * down_->forward(torch::silu(gate_->forward(normalized)) * up_->forward(normalized));
-}
-
-torch::Tensor TransformerLayer::root_kv(const torch::Tensor& memory, const RotaryAngles& board) {
-    auto kv = cross_->project_kv(memory, board);
-    return torch::stack({kv.k,kv.v},1);
-}
-
-torch::Tensor TransformerLayer::incremental(torch::Tensor x, const RotaryAngles& self_angles, const RotaryAngles& spatial,
-                                            const torch::Tensor& cross, torch::Tensor window, const torch::Tensor& rows,
-                                            const torch::Tensor& depths, const torch::Tensor& visible) {
-    auto normalized = rms(x) * self_norm_;
-    auto kv = self_->project_kv(normalized,self_angles);
-    window.index_put_({rows,depths}, torch::stack({kv.k.squeeze(2),kv.v.squeeze(2)},1));
-    AttentionKV history{window.select(2,0).transpose(1,2), window.select(2,1).transpose(1,2)};
-    x = x + self_scale_ * self_->attend(normalized,self_angles,history,false,visible);
-    x = x + cross_scale_ * cross_->attend(rms(x) * cross_norm_,spatial,{cross.select(1,0),cross.select(1,1)},false);
-    return feed_forward(x);
 }
 
 }  // namespace xiaqi

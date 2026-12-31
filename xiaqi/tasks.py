@@ -18,12 +18,19 @@ from .viewer.archive import RoundPublisher
 
 
 def cache_warning(cache: Message) -> str | None:
-    """解释已启用但一行也放不下的实际预算。主动关闭及部分可用时不告警。"""
-    if not cache["configured_bytes"] or cache["rows_per_slot"]:
-        return None
-    if not cache["limit_bytes"]:
-        return "扣除安全余量后 Encoder 缓存可用额度为零"
-    return f"Encoder 缓存上限 {cache['limit_bytes']} B 分给 {cache['slots']} 盘后，每盘不足一行 {cache['row_bytes']} B"
+    """列出固定池回退和启用 H₀ 后每盘不足一行的原因。主动关闭不告警。"""
+    problems = []
+    fixed = cache["fixed"]
+    if fixed["fallback_reason"]:
+        reason = {"insufficient_free_memory": "扣除预留后显存不足",
+                  "fixed_pool_allocation_failed": "显存分配失败"}[fixed["fallback_reason"]]
+        problems.append(f"分支缓存需 {fixed['required_bytes']} B，{reason}，已退回完整前缀")
+    if cache["configured_bytes"] and not cache["rows_per_slot"]:
+        if not cache["limit_bytes"]:
+            problems.append("扣除安全余量后 Encoder 缓存可用额度为零")
+        else:
+            problems.append(f"Encoder 缓存上限 {cache['limit_bytes']} B 分给 {cache['slots']} 盘后，每盘不足一行 {cache['row_bytes']} B")
+    return "，".join(problems) or None
 
 
 class Tasks:

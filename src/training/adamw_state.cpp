@@ -16,7 +16,7 @@ AdamWSnapshot initial_adamw(const PolicyValueModel& model, AdamWSettings options
     options.validate();
     AdamWSnapshot result{{{options, {}}, {options, {}}}, {}};
     result.groups[1].options.weight_decay = 0;
-    // Linear 和 Conv2d 注册 weight。特殊向量、归一化、LayerScale 和策略增益属于零衰减组。
+    // Linear 和 Conv2d 注册 weight。CLS、ROOT、组内身份向量、归一化和 LayerScale 属于零衰减组。
     for (const auto& p : model.named_parameters()) {
         auto& group = result.groups[p.key().ends_with(".weight") ? 0 : 1];
         group.names.push_back(p.key());

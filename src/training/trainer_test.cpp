@@ -107,7 +107,7 @@ TEST_CASE("a fully masked head pauses AdamW decay steps and both moments and res
     }
     auto p = trainer.model().named_parameters();
     CHECK(p["value.second.weight"].grad().norm().item<float>() > 0);
-    CHECK(p["encoder.stem.input.weight"].grad().norm().item<float>() > 0);
+    CHECK(p["representation.stem.input.weight"].grad().norm().item<float>() > 0);
     trainer.train_step(mixed,2);
     for (auto& [name,m] : trainer.optimizer_snapshot().moments)
         CHECK(m.step == paused.moments.at(name).step + 1);

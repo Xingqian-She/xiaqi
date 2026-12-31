@@ -32,16 +32,15 @@ RotaryAngles select_angles(const RotaryAngles& board, const torch::Tensor& memor
             board.sine.index({memory_indices}).unsqueeze(1)};
 }
 
-RotaryAngles prefix_angles_3d(int64_t board_size, const torch::Tensor& memory_indices,
-                             int head_dim, double board_base, double depth_base) {
+RotaryAngles board_depth_angles(int64_t board_size, int64_t groups, int head_dim,
+                               double board_base, double depth_base, torch::Device device) {
     const int pairs = head_dim / 2;
     const int spatial_pairs = 3LL * pairs / 8;
-    auto board = board_angles(board_size, spatial_pairs, board_base, memory_indices.device());
-    auto spatial = select_angles(board, memory_indices);
-    auto frequency = frequencies(pairs - 2 * spatial_pairs, depth_base, memory_indices.device());
-    auto depth = torch::outer(torch::arange(memory_indices.size(1), frequency.options()), frequency);
+    auto spatial = board_angles(board_size, spatial_pairs, board_base, device);
+    auto frequency = frequencies(pairs - 2 * spatial_pairs, depth_base, device);
+    auto depth = torch::outer(torch::arange(groups, frequency.options()), frequency);
     auto append = [&](const torch::Tensor& xy, const torch::Tensor& t) {
-        return torch::cat({xy, t.expand({memory_indices.size(0), 1, -1, -1})}, -1);
+        return torch::cat({xy.expand({groups,-1,-1}), t.unsqueeze(1).expand({-1,xy.size(0),-1})}, -1);
     };
     return {append(spatial.cosine, depth.cos()), append(spatial.sine, depth.sin())};
 }

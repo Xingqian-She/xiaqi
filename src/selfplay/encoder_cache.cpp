@@ -11,14 +11,7 @@ void EncoderCacheOptions::validate() const {
 }
 
 int64_t EncoderCacheOptions::cuda_limit(int64_t free_bytes) const {
-    const auto usable = std::max<int64_t>(0,free_bytes - (2LL << 30));
-    return std::min(bytes,std::max<int64_t>(0,usable - forward_reserve_bytes));
-}
-
-static CacheMemory cache_memory(torch::Device device) {
-    const auto free = at::accelerator::getMemoryInfo(device.index()).first;
-    const auto stats = at::accelerator::getDeviceStats(device.index());
-    return {static_cast<int64_t>(free),stats.allocated_bytes[0].current,stats.reserved_bytes[0].current};
+    return std::min(bytes,cache_allowance(free_bytes,forward_reserve_bytes));
 }
 
 EncoderInput::EncoderInput(const torch::Tensor& obs) {
@@ -32,6 +25,7 @@ EncoderCache::EncoderCache(SearchInference& inference, torch::Device device, int
     options.validate();
     if (games < 1) throw std::invalid_argument("invalid game count");
     games_.resize(games);
+    stats_.fixed = inference.cache_budget();
     stats_.slots = games;
     stats_.configured_bytes = options.bytes;
     stats_.row_bytes = inference.encoded_row_bytes();

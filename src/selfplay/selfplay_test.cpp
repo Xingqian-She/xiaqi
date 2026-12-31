@@ -12,17 +12,14 @@
 namespace xiaqi {
 namespace {
 
-// CLS 与 ROOT 共线，普通点为零。真实策略头令 pass 排在第一位。
+// 只有 CLS 含非零特征，真实策略头令 pass 排在第一位。
 void prefer_pass(PolicyValueModel& model) {
     torch::NoGradGuard guard;
     for (auto& p : model.parameters()) p.zero_();
     auto p = model.named_parameters();
-    p["encoder.cls"].fill_(1);
-    p["decoder.input.root"].fill_(1);
-    auto identity = torch::eye(model.config().width);
-    for (auto name : {"policy.q.weight", "policy.k.weight", "decoder.input.projection.weight",
-                      "value.first.weight"}) p[name].copy_(identity);
-    p["policy.gain_raw"].fill_(8);
+    p["representation.cls"].fill_(1);
+    p["policy.pass.weight"].fill_(.5);
+    p["value.first.weight"].fill_(.01);
     p["value.second.weight"].fill_(.01);
 }
 
@@ -110,7 +107,14 @@ TEST_CASE("equal priors split visits evenly until the value head favors one move
     prefer_pass(model);
     torch::NoGradGuard guard;
     auto parameters = model.named_parameters();
-    parameters["policy.q.weight"].zero_();
+    // 让 CLS 的第 0 维仅经 pass 的 Z 到达预测 CLS 的第 1 维，Q、K 为零时各组等权。
+    for (auto& p : model.parameters()) p.zero_();
+    parameters["representation.cls"][0].fill_(1);
+    parameters["dynamics.input.projection.weight"][1][0].fill_(1);
+    parameters["prediction.layer_0.cross.v.weight"][1][1].fill_(1);
+    parameters["prediction.layer_0.cross.out.weight"][1][1].fill_(1);
+    parameters["prediction.layer_0.cross_scale"].fill_(1);
+    parameters["value.first.weight"].select(1,1).fill_(1);
     const auto obs = root_observation(GoEnv({kBoard9}));
     for (float weight : {0.f, .1f, -.1f}) {
         CAPTURE(weight);
@@ -215,7 +219,7 @@ TEST_CASE("loading distinct weights at the same step invalidates old handles and
         trainer.load_checkpoint(file.path, LoadMode::Weights);
         c10::InferenceMode guard;
         auto& model = trainer.model();
-        SearchInference arena(model,9,1,4,3,true);
+        SearchInference arena(model,9,1,4,3,CacheMode::Branch);
         EncoderCache memo(arena,model.device(),1,{.across_moves=true});
         REQUIRE_FALSE(memo.lookup(0,std::make_shared<EncoderInput>(obs[0]),EncoderUse::NewMove).defined());
         auto memory = memo.encode_pending(slot);
@@ -385,7 +389,7 @@ TEST_CASE("encoder cache compares full inputs, isolates games and keeps live sto
     auto config = test_model::small();
     PolicyValueModel model(config);
     const int64_t bytes = 82LL*config.width*4;
-    SearchInference inference(model,9,2,8,5,false);
+    SearchInference inference(model,9,2,8,5,CacheMode::FullPrefix);
     EncoderCache cache(inference,model.device(),2,{.bytes=4*bytes,.across_moves=true,.trace=true});
     GoEnv game({kBoard9});
     auto obs = root_observation(game);

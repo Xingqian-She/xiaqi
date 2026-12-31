@@ -25,8 +25,8 @@ namespace {
 using Tuple = c10::ivalue::Tuple;
 using Bytes = std::vector<char>;
 constexpr size_t header_size = 1024;
-constexpr const char* format = "XIAQI-6/row-major-cls-pi-root-0/mt19937_64";
-constexpr const char* weights_format = "XIAQI-6/row-major-cls-pi-root-0/weights";
+constexpr const char* format = "XIAQI-7/row-major-cls-pi-grouped-root-0/mt19937_64";
+constexpr const char* weights_format = "XIAQI-7/row-major-cls-pi-grouped-root-0/weights";
 
 struct Header {
     CheckpointInfo info;
@@ -58,7 +58,8 @@ std::string encode_header(const Header& h) {
     out.imbue(std::locale::classic());
     out << std::setprecision(std::numeric_limits<double>::max_digits10) << (h.info.weights_only ? weights_format : format) << ' ' << h.info.snapshot_id
         << ' ' << h.info.model_step << ' ' << c.width << ' ' << c.heads << ' ' << c.ffn_width
-        << ' ' << c.encoder_layers << ' ' << c.decoder_layers << ' ' << c.board_rope_base << ' ' << c.depth_rope_base
+        << ' ' << c.representation_layers << ' ' << c.dynamics_layers << ' ' << c.prediction_layers
+        << ' ' << c.latent_tokens << ' ' << c.value_hidden_dim << ' ' << c.board_rope_base << ' ' << c.depth_rope_base
         << ' ' << c.layer_scale << ' ' << h.weights_size << ' ' << h.weights_crc
         << ' ' << h.optimizer_size << ' ' << h.optimizer_crc;
     const auto& origin = h.info.origin;
@@ -93,14 +94,17 @@ public:
         header.info.path = path;
         auto& origin = header.info.origin;
         auto& p = origin.progress;
-        if (!(fields >> version >> header.info.snapshot_id >> header.info.model_step >> c.width >> c.heads
-                     >> c.ffn_width >> c.encoder_layers >> c.decoder_layers >> c.board_rope_base
+        if (!(fields >> version) || (version != format && version != weights_format))
+            throw std::runtime_error("incompatible checkpoint format: expected XIAQI-7, got " + version);
+        if (!(fields >> header.info.snapshot_id >> header.info.model_step >> c.width >> c.heads
+                     >> c.ffn_width >> c.representation_layers >> c.dynamics_layers >> c.prediction_layers
+                     >> c.latent_tokens >> c.value_hidden_dim >> c.board_rope_base
                      >> c.depth_rope_base >> c.layer_scale >> header.weights_size >> header.weights_crc
                      >> header.optimizer_size >> header.optimizer_crc
                      >> origin.experiment >> origin.config >> origin.version >> p.game_id >> p.plan_steps)
             || fields >> extra || origin.version.size() != 32 || p.game_id < 0 || p.plan_steps < 0 ||
             p.plan_steps > header.info.model_step || (version == weights_format) != (header.optimizer_size == 0) ||
-            (version != format && version != weights_format) || header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
+            header.info.snapshot_id.size() != 32 || header.info.model_step < 0 ||
             c != expected || header.weights_size > size - header_size ||
             header.optimizer_size != size - header_size - header.weights_size) {
             throw std::runtime_error("incompatible checkpoint header, model configuration or file size");

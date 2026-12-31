@@ -8,12 +8,14 @@ import subprocess
 import tempfile
 import tomllib
 import unittest
+import zlib
 from pathlib import Path
 
 from xiaqi.benchmark import probe_roots
 from xiaqi.database.store_test import TWO_PASSES
 from xiaqi.engine_client import DEFAULT_ENGINE, open_engine, result
 from xiaqi.evaluate import summarize
+from xiaqi.replay import replay
 
 
 def settings(minimum=4):
@@ -283,6 +285,68 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
                     values = (await engine.request("value_probe", game=record))["result"]["rows"]
                     self.assertEqual([r["target"] for r in values], [1, -1, 1])
                     await engine.request("save_and_quit")
+
+    async def test_legacy_checkpoint_headers_fail_before_changing_live_model_or_optimizer(self):
+        async with self.engine() as engine:
+            result(await engine.request("add_games", games=[game(1), game(2)]))
+            result(await engine.request("train", steps=1))
+            saved = result(await engine.request("save"))
+            exported = result(await engine.request("export_weights"))
+            before = result(await engine.request("status"))
+            self.assertEqual(before["settings"]["model"], settings()["model"])
+            expected = result(await engine.request("eval_move", prefix=[0], budget=2))
+            for source, suffix in [(saved, "mt19937_64"), (exported, "weights")]:
+                # 构造旧格式标记及对应的正确 CRC，确保错误来自版本检查。
+                data = (self.root / source["path"]).read_bytes()
+                self.assertTrue(data.startswith(b"XIAQI-7/"))
+                fields = data[:1016].split()
+                fields[0] = f"XIAQI-6/row-major-cls-pi-root-0/{suffix}".encode()
+                del fields[8:11]  # 旧规格只有 encoder_layers 和 decoder_layers
+                header = b" ".join(fields).ljust(1016)
+                path = self.root / "legacy.pt"
+                path.write_bytes(header + f"{zlib.crc32(header):08x}".encode() + data[1024:])
+                for mode in ("resume", "weights"):
+                    reply = await engine.request("load_checkpoint", path=path.name, mode=mode)
+                    self.assertFalse(reply["ok"])
+                    self.assertIn("XIAQI-6/", str(reply["error"]))
+                    self.assertEqual(result(await engine.request("status")), before)
+                    self.assertEqual(result(await engine.request("eval_move", prefix=[0], budget=2)), expected)
+            self.assertEqual(result(await engine.request("train", steps=1))["model_step"], 2)
+            result(await engine.request("save_and_quit"))
+
+    async def test_updated_export_alone_finishes_a_game_in_a_fresh_process(self):
+        async with self.engine() as engine:
+            result(await engine.request("add_games", games=[game(1), game(2)]))
+            result(await engine.request("train", steps=1))
+            exported = result(await engine.request("export_weights"))
+            self.assertTrue(exported["path"].startswith("weights/"))
+            result(await engine.request("save_and_quit"))
+        async with self.engine() as engine:
+            loaded = result(await engine.request("load_checkpoint", path=exported["path"], mode="weights",
+                                                 snapshot_id=exported["snapshot_id"]))
+            self.assertEqual(loaded, dict(exported, mode="weights"))
+            status = result(await engine.request("status"))
+            self.assertEqual((status["model_step"], status["model_version"]), (1, exported["model_version"]))
+            self.assertEqual(status["optimizer_location"], "weights_only")
+            self.assertFalse(status["pool_allocated"])
+            self.assertEqual((await engine.request("train", steps=1))["error"]["code"], "training_state_required")
+            rules = status["settings"]["by_size"]["9"]
+            prefix = [20, 60]  # C3、G7
+            while len(prefix) < rules["max_moves"]:
+                move = result(await engine.request("eval_move", prefix=prefix, budget=3))
+                prefix.append(move["action"])
+                if move["terminal"]:
+                    break
+            self.assertTrue(move["terminal"])
+            self.assertFalse(result(await engine.request("save_and_quit"))["saved"])
+        ending = "two_passes" if prefix[-2:] == [81, 81] else "move_limit"
+        record = dict(game_id=1, model_step=loaded["model_step"], board_size=9, komi=rules["komi"],
+                      ko_rule=rules["ko_rule"], max_moves=rules["max_moves"], move_count=len(prefix),
+                      black_result=move["black_result"], end_reason=ending, record_text="\n".join(map(str, prefix)))
+        frame, = replay([record])
+        self.assertEqual([m["id"] for m in frame["moves"]], prefix)
+        self.assertEqual(frame["black_margin"], move["black_margin"])
+        self.assertEqual(frame["black_result"], move["black_result"])
 
     async def test_eval_move_is_deterministic_and_uses_the_actual_rules(self):
         async with self.engine() as engine:

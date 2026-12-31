@@ -1,13 +1,11 @@
 #pragma once
 
-#include "model/model.h"
+#include "model/cache_budget.h"
+#include "model/prefix.h"
 #include <map>
 #include <span>
 
 namespace xiaqi {
-
-/// int64 depths[B] -> 同设备 bool[B,1,1,T]。有效深度 0..T-1，true 表示该行可读的键。
-torch::Tensor visible_prefix_keys(const torch::Tensor& depths, int64_t T);
 
 struct InferenceRoot {
     uint64_t task, generation;
@@ -26,6 +24,11 @@ struct InferenceRoots {
     ModelOutput predictions;
 };
 
+struct CachedGroup {
+    torch::Tensor self_kv;  ///< [动力学层,2,头,M,d]，K 已旋转。
+    torch::Tensor z;        ///< [M,D]，最终动力学状态。
+};
+
 struct ForwardCounts {
     int64_t batches = 0, samples = 0;
     std::map<int64_t,int64_t> batch_sizes;  ///< 实际行数 -> 物理前向次数，只记录出现过的批量。
@@ -33,6 +36,10 @@ struct ForwardCounts {
 };
 struct InferenceStats {
     ForwardCounts encoder, preparation, root_decoder, prefix_decoder;
+    ForwardCounts dynamics, prediction, gather, write;
+    int64_t dynamics_groups = 0, padded_groups = 0, history_padding = 0;
+    int64_t root_reuses = 0, segment_roots = 0;
+    std::map<int64_t,int64_t> leaf_depths;  ///< 段内深度 -> 实际读出的棋盘数，含真实根和段根。
 };
 
 /// 一次采集任务独占模型的推理上下文。调用方保持模型、设备、权重稳定，所有方法串行。
@@ -41,9 +48,10 @@ struct InferenceStats {
 class SearchInference {
 public:
     /// board_size 为正奇数，槽数、预算和单段动作上限 max_prefix_length 均为正，非法时抛
-    /// std::invalid_argument。整树可跨越任意多个段。
-    SearchInference(PolicyValueModel& model, int board_size, int slots, int max_budget, int max_prefix_length, bool cached,
-                    bool profile = false);
+    /// std::invalid_argument。整树可跨越任意多个段。CUDA 在固定池分配前检查前向和运行余量，
+    /// 放不下则按 cache_budget() 记录的原因退回完整前缀。profile 仅用于分项计时。
+    SearchInference(PolicyValueModel& model, int board_size, int slots, int max_budget, int max_prefix_length,
+                    CacheMode mode, bool profile = false, int64_t forward_reserve_bytes = kDefaultForwardReserve);
     SearchInference(const SearchInference&) = delete;
     SearchInference& operator=(const SearchInference&) = delete;
 
@@ -62,16 +70,22 @@ public:
     /// 编号可跳过棋规终局。过期句柄、同槽多行、祖先链或已缓存动作不符、重复编号在解码前抛 invalid_argument。
     ModelOutput evaluate_segment(std::span<const BranchInput> leaves, const torch::Tensor& memory);
     const InferenceStats& stats() const { return stats_; }
+    /// 独立核对用。复制当前根的已写入节点至 CPU，不改变命中或计数。
+    /// 完整重算、失效句柄、终局空号或未写入的节点均抛 invalid_argument。
+    CachedGroup snapshot(InferenceRoot root, int64_t node) const;
     /// 实走或弃局时使该根失效，保留物理槽位供下一个根使用。
     void release(InferenceRoot root);
     int64_t prepared_roots() const { return prepared_; }
-    int64_t cache_bytes() const;  ///< 两个 KV 池净字节数；完整前缀模式为零。
+    const CacheBudget& cache_budget() const { return budget_; }
+    int64_t cache_bytes() const { return budget_.allocated(); }
 private:
     void check(InferenceRoot root) const;
     ModelOutput decode_batch(std::span<const int> slots, std::span<const BranchInput> leaves,
-                             const PreparedRoot& root, const torch::Tensor& cross);
-    PreparedRoot real_context(std::span<const int> slots, const torch::Tensor& ids, const torch::Tensor& memory);
-    torch::Tensor real_cross(std::span<const int> slots, const torch::Tensor& ids) const;
+                             const torch::Tensor& memory, const torch::Tensor& cross);
+    torch::Tensor project(const torch::Tensor& memory);
+    torch::Tensor append(std::span<const int> slots, std::span<const BranchInput> leaves,
+                         const torch::Tensor& memory, const torch::Tensor& cross, const Prefix& prefix,
+                         const RotaryAngles& latent, const torch::Tensor& visible);
     PolicyValueModel& model_;
     int side_, slots_, depth_;
     int64_t capacity_;
@@ -79,9 +93,9 @@ private:
     std::vector<uint64_t> generations_;
     std::vector<int64_t> next_;
     int64_t prepared_ = 0;
-    PreparedRoot bank_;
-    torch::Tensor self_kv_, cross_kv_;
-    RotaryAngles phases3_;
+    PositionTable positions_;
+    CacheBudget budget_;
+    torch::Tensor self_kv_, z_, cross_kv_;
     bool profile_;
     InferenceStats stats_;
     // 节点号至多为 int 类型的预算。段根指向自身，未写入的位置不能作为祖先。

@@ -102,15 +102,29 @@ async def probe_roots(engine: EngineClient, prefixes: list[list[int]]) -> Messag
     """
     result = _result(await engine.request("search_probe", prefixes=prefixes))
     check_cache(result)
+    backups = result["probe_backups"]
+    if len(backups) != len(prefixes) or min(backups) < 1 or sum(backups) != result["root_backups"]:
+        raise RuntimeError("固定局面逐根回传数与总数不符")
     return result
 
 
 def check_cache(result: Message) -> None:
-    """Encoder 每次未命中恰好计算一行。允许在字节上限内淘汰。"""
+    """核对完整请求已执行的编码行、读出次数、动力学组数及固定池净字节。"""
     cache = result["encoder_cache"]
     if (result["forwards"]["encoder"]["samples"] != cache["requests"] - cache["hits"]
             or cache["peak_bytes"] > cache["limit_bytes"]):
         raise RuntimeError("Encoder 前向行数或缓存字节计数不符")
+    fixed = cache["fixed"]
+    branch = fixed["actual"] == "branch_a"
+    if (sum(fixed[key] for key in ("self_kv_bytes", "z_bytes", "root_kv_bytes")) != result["cache_bytes"]
+            or bool(fixed["fallback_reason"]) != (fixed["requested"] != fixed["actual"])):
+        raise RuntimeError("推理缓存实际模式或字节计数不符")
+    detail = result["inference"]
+    boards = result["prepared_roots"] + sum(detail["new_leaves"].values())
+    groups = sum((int(depth) + 1) * count for depth, count in detail["local_depths"].items())
+    if (boards != result["forwards"]["prediction"]["samples"] or boards != sum(detail["local_depths"].values())
+            or detail["dynamics_groups"] != (boards if branch else groups)):
+        raise RuntimeError("预测棋盘或动力学有效组计数不符")
 
 
 def measured_config(original: str, measurement: Message, *, budget_mode: str) -> str:
@@ -124,17 +138,18 @@ def measured_config(original: str, measurement: Message, *, budget_mode: str) ->
 
 
 def sample_counts(frames: list[Message], threshold: int, unroll: int) -> dict[str, int]:
-    """对复盘帧统计每个起点各展开一次时的有效标签数。终局仅有价值，低访问数仅屏蔽策略。"""
-    visits = policy = value = 0
+    """统计达到策略门槛的实走手数，及每个起点各展开一次时的有效标签数。终局仅有价值。"""
+    visits = qualified = policy = value = 0
     for game in frames:
         moves = game["moves"]
         for i, move in enumerate(moves):
             count = move["total"]
             visits += count
             if count >= threshold:
+                qualified += 1
                 policy += min(i + 1, unroll + 1)
             value += min(unroll + 1, len(moves) - i + 1)
-    return dict(visits=visits, policy_labels=policy, value_labels=value)
+    return dict(visits=visits, qualified_moves=qualified, policy_labels=policy, value_labels=value)
 
 
 async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int = 3) -> None:
@@ -168,9 +183,11 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                     delivery = GameDelivery(store, status["model_step"], log.write, turn, serial,
                                             options=search, version=status["model_version"])
                     traces = []
+                    commit_times = []
 
                     def receive(event: Message) -> None:
                         delivery.receive(event)
+                        commit_times.append(monotonic())
                         if "encoder_trace" in event:
                             traces.append(event["encoder_trace"])
 
@@ -180,7 +197,8 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                         trial_resign=True, on_event=receive,
                     )
                     delivery.finish(reply)
-                    elapsed = monotonic() - start
+                    end = monotonic()
+                    elapsed = end - start
                     info = _result(reply)
                     if info["completed_games"] != n or len(delivery.committed) != n:
                         raise RuntimeError("未完成整组采棋")
@@ -204,7 +222,10 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
                     slow += delivery.slow_moves
                     count += 1
                     report("timed_games", group=count, collection_id=serial, round_id=turn.id,
-                           seconds=elapsed, windows=moves, **counts,
+                           seconds=elapsed, windows=moves, windows_per_second=moves / elapsed,
+                           qualified_moves_per_second=counts["qualified_moves"] / elapsed, **counts,
+                           last_four_seconds=end - (commit_times[-5] if n > 4 else start),
+                           last_game_seconds=end - (commit_times[-2] if n > 1 else start),
                            slow_moves=delivery.slow_moves, fast_moves=delivery.fast_moves,
                            backups_per_second=info["root_backups"] / elapsed, **info)
                     if updates and count >= groups and not moves and windows < cfg.required_windows:

@@ -22,6 +22,76 @@ Anchor opening(int action) {
     return std::make_shared<EncoderInput>(opening_observation(action));
 }
 
+TEST_CASE("corner and tengen stay paired with their own D4 query across hits misses and reversed rows") {
+    c10::InferenceMode guard;
+    torch::manual_seed(61);
+    PolicyValueModel model(test_model::small());
+    model.eval();
+    auto obs = torch::stack({opening_observation(0),opening_observation(40)});
+    std::array<torch::Tensor,2> expected;
+    std::array<ModelOutput,2> reference;
+    std::array<int,1> d4{kBoard9.parse_gtp_vertex("D4").value()};
+    std::array<int64_t,1> parent{0};
+    for (int s : {0,1}) {
+        auto input = obs.narrow(0,s,1);
+        expected[s] = model.encode(input)[0];
+        reference[s] = model.forward(input,torch::tensor({{30}},torch::kInt64),torch::ones({1},torch::kInt64));
+    }
+    REQUIRE_FALSE(torch::allclose(expected[0],expected[1]));
+    REQUIRE_FALSE(torch::allclose(reference[0].logits,reference[1].logits));
+    for (auto mode : {CacheMode::FullPrefix,CacheMode::Branch}) {
+        for (bool reverse : {false,true}) {
+            SearchInference inference(model,9,2,5,5,mode);
+            EncoderCache cache(inference,model.device(),2,{});
+            InferenceBatches queue(cache,{});
+            auto roots = inference.prepare_encoded(std::array{0,1},inference.encode(obs));
+            REQUIRE_FALSE(cache.lookup(0,opening(0),EncoderUse::NewMove).defined());
+            cache.encode_pending(std::array{0});
+            auto order = reverse ? std::array{1,0} : std::array{0,1};
+            for (int s : order) queue.submit(s,Kind::RealPrefix,opening(s ? 40 : 0));
+            REQUIRE(queue.queued() == 1);
+            REQUIRE(cache.stats().hits == 1);
+            int returned = 0;
+            queue.dispatch([&](Kind kind, std::span<const int> slots, const torch::Tensor& rows) {
+                REQUIRE(kind == Kind::RealPrefix);
+                REQUIRE(slots.size() == 2);
+                // 只在测试中用原棋局编码检查回填。故意只换 H₀ 必须在调用树的回传前被发现。
+                auto paired = [&](const torch::Tensor& h) {
+                    return torch::allclose(h[0],expected[order[0]],1e-4,1e-5)
+                        && torch::allclose(h[1],expected[order[1]],1e-4,1e-5);
+                };
+                auto memory = slots[0] == order[0] ? rows : rows.flip({0});
+                CHECK_FALSE(paired(memory.flip({0})));
+                REQUIRE(paired(memory));
+                std::array requests{BranchInput{roots.handles[order[0]],d4,parent,1},
+                                    BranchInput{roots.handles[order[1]],d4,parent,1}};
+                auto out = inference.evaluate_segment(requests,memory);
+                for (int b : {0,1}) {
+                    int s = order[b];
+                    auto logits = reference[s].logits[0][1];
+                    REQUIRE(torch::allclose(out.logits[b][0],logits,1e-4,1e-5));
+                    REQUIRE(torch::allclose(out.v[b][0],reference[s].v[0][1],1e-4,1e-5));
+                    GoEnv env({kBoard9});
+                    REQUIRE(env.play(s ? 40 : 0));
+                    REQUIRE(env.play(d4.front()));
+                    auto legal = env.legal_actions();
+                    auto raw = out.logits[b][0].softmax(-1);
+                    SearchPrediction row(kBoard9,out.v[b][0].item<float>());
+                    std::copy_n(raw.const_data_ptr<float>(),82,row.priors.begin());
+                    auto edges = SearchTree(kBoard9,legal,row,{1,1}).root_edges();
+                    // 独立参考只对合法点和 pass 的双精度分数归一，本例没有下溢。
+                    double sum = 0;
+                    for (auto a : legal) sum += std::exp(logits[a].item<double>());
+                    REQUIRE(edges.size() == legal.size());
+                    for (auto e : edges) CHECK(std::abs(e.prior-std::exp(logits[e.action].item<double>())/sum) < 1e-6);
+                    ++returned;
+                }
+            });
+            CHECK(returned == 2);
+        }
+    }
+}
+
 TEST_CASE("all distinct opening rows are encoded before the first decoder even with unequal caps") {
     c10::InferenceMode guard;
     torch::manual_seed(24);
@@ -41,7 +111,7 @@ TEST_CASE("all distinct opening rows are encoded before the first decoder even w
         const Histogram twos{{2,2},{1,1}}, threes{{3,1},{2,1}};
         const auto& enc = cap == 2 ? twos : threes;
         const auto& dec = decoder_cap == 2 ? twos : threes;
-        SearchInference inference(model,9,5,4,2,true);
+        SearchInference inference(model,9,5,4,2,CacheMode::Branch);
         EncoderCache cache(inference,model.device(),5,{});
         BatchingOptions limits{.encoder_batch_size=cap,.decoder_batch_size=decoder_cap};
         InferenceBatches batches(cache,limits);
@@ -80,7 +150,7 @@ TEST_CASE("all distinct opening rows are encoded before the first decoder even w
 TEST_CASE("encoder waits at most eight productive rounds and does not look up a miss twice") {
     c10::InferenceMode guard;
     PolicyValueModel model(test_model::small());
-    SearchInference inference(model,9,3,16,2,true);
+    SearchInference inference(model,9,3,16,2,CacheMode::Branch);
     EncoderCache cache(inference,model.device(),3,{.trace=true});
     InferenceBatches batches(cache,{});
     const auto root = opening(0);
@@ -139,7 +209,7 @@ TEST_CASE("full encoder dispatches across sources and a lone tail never stalls")
     PolicyValueModel model(test_model::small());
     for (int cap : {1,2,5}) {
         CAPTURE(cap);
-        SearchInference inference(model,9,5,4,2,true);
+        SearchInference inference(model,9,5,4,2,CacheMode::Branch);
         EncoderCache cache(inference,model.device(),5,{});
         InferenceBatches batches(cache,{.encoder_batch_size=cap});
         const auto root = opening(3);
@@ -291,5 +361,55 @@ TEST_CASE("waiting and immediate mixed searches agree per opening through replac
     options.use_kv_cache = false;
     run(false);
 }
+TEST_CASE("return to an evicted segment after two boundaries and reuse only its branch history") {
+    c10::InferenceMode guard;
+    torch::manual_seed(151);
+    PolicyValueModel model(test_model::small());
+    model.eval();
+    GoEnv env({kBoard9});
+    auto initial = root_observation(env);
+    for (int a : {0,1,2,3,4}) REQUIRE(env.play(a));
+    auto fifth = root_observation(env);
+    for (int a : {5,6,7,8,9}) REQUIRE(env.play(a));
+    auto tenth = root_observation(env);
+    for (auto mode : {CacheMode::FullPrefix,CacheMode::Branch}) {
+        SearchInference arena(model,9,1,12,5,mode);
+        // 只容纳真实根和一个段起点。第五手与第十手必须相互淘汰。
+        EncoderCache cache(arena,model.device(),1,{.bytes=2*82*32*4});
+        REQUIRE(cache.stats().rows_per_slot == 2);
+        auto miss = [&](const torch::Tensor& obs, EncoderUse use) {
+            REQUIRE_FALSE(cache.lookup(0,std::make_shared<EncoderInput>(obs),use).defined());
+            return cache.encode_pending(std::array{0});
+        };
+        auto root = arena.prepare_encoded(std::array{0},miss(initial,EncoderUse::NewMove)).handles.at(0);
+        auto check = [&](const torch::Tensor& obs, const BranchInput& leaf, const torch::Tensor& row) {
+            auto out = arena.evaluate_segment(std::array{leaf},row);
+            std::vector<int64_t> moves(leaf.actions.begin(),leaf.actions.end());
+            auto ids = torch::tensor(moves,torch::kInt64).unsqueeze(0);
+            auto ref = model.forward(obs.unsqueeze(0),ids,torch::full({1},ids.size(1),ids.options()));
+            for (auto field : {&ModelOutput::logits,&ModelOutput::v})
+                CHECK(torch::allclose((out.*field)[0][0],(ref.*field)[0][-1],1e-4,1e-5));
+        };
+        std::array one{5};
+        std::array two{5,6};
+        std::array<int64_t,1> start{5};
+        std::array<int64_t,2> chain{5,6};
+        {
+            auto h = miss(fifth,EncoderUse::Segment);
+            check(fifth,{root,{},{},5},h);
+            check(fifth,{root,one,start,6},h);
+        }
+        check(tenth,{root,{},{},10},miss(tenth,EncoderUse::Segment));
+        CHECK(cache.stats().evictions == 1);
+        check(fifth,{root,two,chain,11},miss(fifth,EncoderUse::Segment));
+        CHECK(cache.stats().evictions == 2);
+        CHECK(cache.lookup(0,std::make_shared<EncoderInput>(initial),EncoderUse::RealPrefix).defined());
+        CHECK(arena.stats().encoder.samples == 4);
+        arena.release(root);
+        cache.end_move(0);
+        CHECK(cache.stats().live == 0);
+    }
+}
+
 }  // namespace
 }  // namespace xiaqi

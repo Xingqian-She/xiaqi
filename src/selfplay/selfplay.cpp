@@ -34,12 +34,12 @@ RootEvaluator model_root_evaluator(PolicyValueModel& model) {
         const auto size = observation_board_size(obs);
         c10::InferenceMode guard;
         model.eval();
-        auto root = model.prepare_root(model.encode(obs.unsqueeze(0).to(model.device())));
+        auto root = model.encode(obs.unsqueeze(0).to(model.device()));
         auto evaluate = [&model,root,size](std::span<const ActionId> prefix) {
             c10::InferenceMode guard;
             auto opts = torch::TensorOptions().dtype(torch::kInt64).device(model.device());
             auto actions = torch::tensor(std::vector<int64_t>(prefix.begin(), prefix.end()), torch::kInt64).to(model.device());
-            auto out = model.decode(root, actions.unsqueeze(0), torch::full({1}, actions.numel(), opts));
+            auto out = model.predict_leaf(root,actions.unsqueeze(0),torch::full({1},actions.numel(),opts));
             return predictions(out, size).front();
         };
         return RootEvaluation{evaluate({}), evaluate};
@@ -63,12 +63,14 @@ SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, 
                    uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots)
     : options_(options), requested_(games), step_(step), first_id_(first_id), seeds_(seeds),
       inference_(model,options.rules.board_size.side(),std::min(options.parallel_games,games),options.search.maximum_budget(),
-                 options.search.segment_length,options.use_kv_cache,options.profile),
+                 options.search.segment_length,options.use_kv_cache ? CacheMode::Branch : CacheMode::FullPrefix,
+                 options.profile,options.encoder_cache.forward_reserve_bytes),
       cache_(inference_,model.device(),std::min(options.parallel_games,games),options.encoder_cache),
       batches_(cache_,options.batching,options.profile),
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
       backup_depths_(SearchLimits{options.search.maximum_budget(),options.search.max_depth}.depth_bins()) {
     options_.validate();
+    probe_backups_.resize(probe_roots_.size());
     if (auto& allowed = options_.resign_allowed) {
         std::ranges::sort(*allowed);
         if ((!allowed->empty() && (allowed->front() < 0 || allowed->back() >= games)) ||
@@ -109,6 +111,7 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     }
     auto depths = g.tree->backup_depths();
     for (size_t d = 1; d < depths.size(); ++d) backup_depths_[d] += depths[d];
+    if (!probe_roots_.empty()) probe_backups_.at(g.id-first_id_) = g.tree->completed_simulations();
     const auto player = g.env.to_play();
     const double mean = g.tree->search_value();
     if (report_) g.trials.observe(player,mean,g.env.move_count()+1,options_.resignation.turns);
@@ -212,6 +215,7 @@ void SelfPlay::leaves(std::span<const int> slots, const torch::Tensor& memory, c
     auto rows = predictions(inference_.evaluate_segment(inputs,memory),options_.rules.board_size);
     for (size_t b = 0; b < slots.size(); ++b) {
         auto& g = *games_[slots[b]];
+        ++new_leaves_[g.pending->size()];
         g.tree->complete_leaf(g.pending,rows[b],g.leaf.legal);
         select_or_play(slots[b],on_game);
     }

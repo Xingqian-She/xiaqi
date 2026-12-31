@@ -15,8 +15,8 @@ TEST_CASE("each registered parameter has the specified decoupled shrinkage with 
     for (auto& g : config.groups) {
         for (auto& name : g.names) {
             REQUIRE(members.insert(name).second);
-            // 矩阵和卷积核衰减，特殊向量、逐通道增益和策略标量零衰减。
-            bool matrix = params[name].dim() >= 2;
+            // S 按组装成矩阵，仍和 ROOT、CLS 一样零衰减。
+            bool matrix = params[name].dim() >= 2 && name != "dynamics.input.identities";
             CHECK(g.options.weight_decay == (matrix ? .2 : 0.));
         }
     }
@@ -31,7 +31,7 @@ TEST_CASE("each registered parameter has the specified decoupled shrinkage with 
     opt->step();
     for (auto& p : params) {
         CAPTURE(p.key());
-        auto expected = p.value().dim() >= 2 ? 2*(1-.1*.2) : 2.;
+        auto expected = p.value().dim() >= 2 && p.key() != "dynamics.input.identities" ? 2*(1-.1*.2) : 2.;
         CHECK(torch::allclose(p.value(),torch::full_like(p.value(),expected)));
     }
     auto snapshot = snapshot_adamw(model,*opt);
@@ -47,6 +47,25 @@ TEST_CASE("each registered parameter has the specified decoupled shrinkage with 
     for (auto& [name,m] : snapshot.moments) m.first.fill_(++i);
     auto restored = restore_adamw(model,snapshot,1);
     same_history(snapshot,snapshot_adamw(model,*restored));
+}
+
+TEST_CASE("every zero-decay group identity learns and resumes with its own moments") {
+    PolicyValueModel model(test_model::small());
+    auto optimizer = restore_adamw(model,initial_adamw(model,{.lr=.1,.weight_decay=.2}),0);
+    const std::string name = "dynamics.input.identities";
+    auto s = model.named_parameters()[name];
+    auto before = s.detach().clone();
+    s.mutable_grad() = torch::ones_like(s);
+    s.mutable_grad()[1].mul_(-1);
+    optimizer->step();
+    CHECK(torch::allclose(s,before-.1*s.grad(),1e-5,1e-6));
+    const auto snapshot = snapshot_adamw(model,*optimizer);
+    REQUIRE(snapshot.moments.size() == 1);
+    CHECK(snapshot.moments.at(name).step == 1);
+    CHECK(snapshot.moments.at(name).first[0].min().item<float>() > 0);
+    CHECK(snapshot.moments.at(name).first[1].max().item<float>() < 0);
+    auto resumed = restore_adamw(model,snapshot,1);
+    same_history(snapshot,snapshot_adamw(model,*resumed));
 }
 
 TEST_CASE("global norm clips a pair of gradients once and preserves a sub-limit pair exactly") {

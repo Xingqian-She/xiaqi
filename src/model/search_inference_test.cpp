@@ -19,8 +19,8 @@ void same_last(const ModelOutput& out, int row, const ModelOutput& reference) {
 }
 
 void check_mask(torch::Device device) {
-    auto depths = torch::tensor({1,5},torch::kInt64).to(device);
-    auto visible = visible_prefix_keys(depths,6);
+    auto depths = torch::tensor({0,2},torch::kInt64).to(device);
+    auto visible = leaf_mask({torch::zeros({2,3},depths.options()),depths},2);
     auto q = torch::ones({2,1,1,8}).to(device);
     auto k = torch::zeros({2,1,6,8}).to(device);
     auto v = torch::arange(1.,12.,2.).to(device).view({1,1,6,1}).expand({2,1,6,8}).clone();
@@ -42,8 +42,9 @@ void check_branches(PolicyValueModel& model, BoardSize size) {
         auto ids = torch::tensor(std::vector<int64_t>(actions.begin(),actions.end()),torch::kInt64).to(device);
         return model.forward(obs[slot].unsqueeze(0),ids.unsqueeze(0),torch::full({1},ids.numel(),ids.options()));
     };
-    for (bool cached : {false,true}) {
-        SearchInference arena(model,n,2,10,5,cached);
+    for (auto mode : {CacheMode::FullPrefix,CacheMode::RootProjection,CacheMode::Branch}) {
+        SearchInference arena(model,n,2,10,5,mode);
+        REQUIRE(arena.cache_budget().actual == mode);
         for (bool reverse : {false,true}) {
             auto memory = arena.encode(obs);
             auto roots = arena.prepare_encoded(std::array{0,1},memory);
@@ -91,7 +92,9 @@ void check_branches(PolicyValueModel& model, BoardSize size) {
             arena.release(b);
         }
         REQUIRE(arena.prepared_roots() == 6);
-        REQUIRE(arena.cache_bytes() == (cached ? 2LL*(11+size.action_count())*2*2*32*4 : 0));
+        const auto real = mode == CacheMode::FullPrefix ? 0 : 2LL*size.action_count()*2*2*32*4;
+        const auto nodes = mode == CacheMode::Branch ? 2LL*11*2*32*4*(2*2+1) : 0;
+        REQUIRE(arena.cache_bytes() == real+nodes);
     }
 }
 
@@ -109,8 +112,9 @@ void check_segments(PolicyValueModel& model, BoardSize size) {
     };
     for (auto a : {12,13,14,15,16}) REQUIRE(white.play(a));
     auto next_boundary = root_observation(white).unsqueeze(0).to(model.device());
-    for (bool cached : {false,true}) {
-        SearchInference arena(model,size.side(),2,20,5,cached);
+    for (auto mode : {CacheMode::FullPrefix,CacheMode::RootProjection,CacheMode::Branch}) {
+        SearchInference arena(model,size.side(),2,20,5,mode);
+        REQUIRE(arena.cache_budget().actual == mode);
         auto roots = arena.prepare_encoded(std::array{0,1},arena.encode(initial));
         auto a = roots.handles[0], b = roots.handles[1];
         auto h = arena.encode(boundary);
@@ -146,6 +150,66 @@ void check_segments(PolicyValueModel& model, BoardSize size) {
     }
 }
 
+TEST_CASE("D4 F6 and D4 C6 share their parent and read exactly four boards") {
+    c10::InferenceMode guard;
+    torch::manual_seed(313);
+    PolicyValueModel model(test_model::small());
+    auto obs = root_observation(GoEnv({kBoard9})).unsqueeze(0);
+    for (auto mode : {CacheMode::FullPrefix,CacheMode::RootProjection,CacheMode::Branch}) {
+        SearchInference arena(model,9,1,5,5,mode);
+        auto memory = arena.encode(obs);
+        auto roots = arena.prepare_encoded(std::array{0},memory);
+        auto root = roots.handles.front();
+        const int first = kBoard9.parse_gtp_vertex("D4").value();
+        std::array d4{first};
+        std::array f6{first,kBoard9.parse_gtp_vertex("F6").value()};
+        std::array c6{first,kBoard9.parse_gtp_vertex("C6").value()};
+        std::array<int64_t,1> start{0};
+        std::array<int64_t,2> path{0,1}, gap{0,2};
+        auto leaf = [&](auto actions, auto parents, int node) {
+            return arena.evaluate_segment(std::array{BranchInput{root,actions,parents,node}},memory);
+        };
+        leaf(d4,start,1);
+        // 2 号是规则终局，没有可读的状态。越界、重复或跳错父链都不能影响下一次合法写入。
+        auto left = leaf(f6,path,3);
+        CHECK_THROWS_AS(leaf(c6,gap,4),std::invalid_argument);
+        CHECK_THROWS_AS(leaf(c6,path,3),std::invalid_argument);
+        CHECK_THROWS_AS(leaf(c6,path,6),std::invalid_argument);
+        CHECK_THROWS_AS(arena.snapshot(root,2),std::invalid_argument);
+        CHECK_THROWS_AS(arena.snapshot(root,4),std::invalid_argument);
+        if (mode == CacheMode::Branch) {
+            auto snapshot = arena.snapshot(root,1);
+            snapshot.self_kv.zero_();
+            snapshot.z.zero_();
+            REQUIRE(arena.snapshot(root,1).z.abs().max().item<float>() > 0);
+        } else {
+            CHECK_THROWS_AS(arena.snapshot(root,1),std::invalid_argument);
+        }
+        auto right = leaf(c6,path,4);
+        auto expected = model.forward(obs,torch::tensor({{30,47}},torch::kInt64),torch::tensor({2},torch::kInt64));
+        same_last(right,0,expected);
+        REQUIRE_FALSE(torch::allclose(left.logits,right.logits));
+        const auto& stats = arena.stats();
+        CHECK(stats.dynamics_groups == (mode == CacheMode::Branch ? 4 : 9));
+        CHECK(stats.prediction.samples == 4);
+        CHECK(stats.padded_groups == 0);
+        CHECK(stats.root_reuses == (mode == CacheMode::FullPrefix ? 0 : 3));
+        CHECK(stats.preparation.samples + stats.root_reuses == 4);
+        CHECK(stats.write.samples == (mode == CacheMode::Branch ? 4 : 0));
+        arena.release(root);
+        CHECK_THROWS_AS(arena.snapshot(root,1),std::invalid_argument);
+    }
+}
+
+TEST_CASE("the full fixed pool budget includes every group and exactly one projection per slot") {
+    auto budget = plan_cache({},82,32,601,CacheMode::Branch,torch::kCPU,1LL<<30);
+    CHECK(budget.self_kv == 19232LL*96*1024);
+    CHECK(budget.z == 19232LL*8*1024);
+    CHECK(budget.root_kv == 32LL*1968*1024);
+    CHECK(budget.allocated() == budget.required);
+    CHECK_THROWS_AS(plan_cache({},82,INT32_MAX,INT32_MAX,CacheMode::Branch,torch::kCPU,0),std::overflow_error);
+}
+
 TEST_CASE("mixed length branches and fresh segments match full prefixes on every CPU board") {
     c10::InferenceMode guard;
     torch::manual_seed(73);
@@ -167,7 +231,7 @@ TEST_CASE("mixed length slots and sibling appends match complete prefixes on CUD
     check_mask(torch::kCUDA);
 }
 
-TEST_CASE("fresh 32-4 segment ROOT and mixed-length siblings agree with full CUDA forwards") {
+TEST_CASE("fresh 12-6-2 segment ROOT and mixed-length siblings agree with full CUDA forwards") {
     c10::InferenceMode guard;
     torch::manual_seed(42);
     PolicyValueModel model;

@@ -153,6 +153,8 @@ Json Session::end_selfplay() {
         result["peak_allocated_bytes"] = stats.allocated_bytes[0].peak;
         result["peak_reserved_bytes"] = stats.reserved_bytes[0].peak;
         result["allocated_after_release"] = stats.allocated_bytes[0].current;
+        result["reserved_after_release"] = stats.reserved_bytes[0].current;
+        result["free_after_release"] = at::accelerator::getMemoryInfo(device.index()).first;
     }
     return result;
 }

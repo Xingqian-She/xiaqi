@@ -129,6 +129,12 @@ decoder_batch_size = 1
 
 [引擎请求示例](../src/engine/README.md#按请求选择采棋尺寸)展示如何在同一进程切换尺寸。[TOML 读取](experiment.py)仅合并显式字段。调度、复盘和基准从引擎的 [status.settings](../src/engine/协议.md#状态查询) 读取各尺寸实际规则、预算模式和并发盘数。基准和换色对弈使用默认尺寸，离线估值可跨尺寸。所有尺寸的配置都参与实验身份核对。
 
+## 潜空间模型
+
+[`first_train.toml`](configs/first_train.toml) 使用宽度 512、8 头、前馈宽度 1408。表征、动力学和预测层数由 `representation_layers`、`dynamics_layers`、`prediction_layers` 分别指定为 12、6、2。`latent_tokens=4` 指每一手和 ROOT 各占四个向量。`value_hidden_dim=256` 是价值头的隐藏宽度。启动预检和 `status.settings.model` 回显全部规格。完整档和纯权重均使用 `XIAQI-7`。新模型请另建实验，旧实验保留原目录和对应版本。[模型架构](../docs/模型架构.md) · [验收记录](../docs/潜空间模型验收.md)
+
+训练的 `unroll=5` 会读出 ROOT 加五手。搜索的 `segment_length=5` 在第五手非终局时重新看盘，从新的 ROOT 开始。两者分别配置。`training.unroll` 为必填项，`selfplay.segment_length` 默认 5。
+
 ## 自对弈推理合批
 
 在 `[selfplay]` 里设置下表中的参数，也可以在 `[selfplay.by_size."19"]` 等表中单独覆盖。一次采棋请求下多少盘由 `run.games_per_task` 决定，`parallel_games` 控制同时进行的盘数。推理批量只约束一次前向的行数，搜索预算和训练批量各自独立。
@@ -136,7 +142,7 @@ decoder_batch_size = 1
 | 字段 | 默认值 | 用途 |
 | --- | ---: | --- |
 | `encoder_batch_size` | 32 | 每次最多编码多少个未命中的局面 |
-| `decoder_batch_size` | 32 | 每次最多解码多少项已就绪的同类请求 |
+| `decoder_batch_size` | 32 | 每次动力学与预测合批最多处理多少项已就绪的同类请求 |
 | `encoder_batch_threshold` | 4 | 编码队列达到多少项就发出，实际取该值和编码上限的较小值 |
 | `encoder_max_wait_rounds` | 8 | 为凑批最多让其他盘先推进几轮，0 表示当轮处理 |
 
@@ -221,7 +227,9 @@ docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]plan$' -
 
 ## 采棋告警和计时
 
-**缓存。** 正式调度在每次采棋时请求[首轮前的 Encoder 预算](../src/engine/协议.md#采集与导入)。在 `events.jsonl` 按 `run_id`、`request_id` 找 `event="encoder_cache"`，查看回收前后的设备空闲量、每槽容量及生效上限。若配置已开启，但额度为零或均分后每槽放不下一行，终端立即告警，并在 `kind="encoder_cache_warning"` 中记录原因。本批继续直接推理。主动配置 `encoder_cache_bytes = 0` 不触发该告警。
+**缓存。** `use_kv_cache=true` 请求方案 A，按节点保留动力学自注意力 K/V 和最终 Z，每盘只常驻真实根的读根投影。`false` 以完整前缀重算，两个模式均可另配 H₀ 缓存。显存不足以容纳固定池时会告警并退回完整前缀。在 `encoder_cache.fixed` 查看 `requested`、`actual` 和 `fallback_reason`。[显存预检](../src/model/cache_budget.cpp)
+
+正式调度在每次采棋时请求[首轮前的 Encoder 预算](../src/engine/协议.md#采集与导入)。在 `events.jsonl` 按 `run_id`、`request_id` 找 `event="encoder_cache"`，查看回收前后的设备空闲量、每槽容量及生效上限。若配置已开启，但额度为零或均分后每槽放不下一行，终端立即告警，并在 `kind="encoder_cache_warning"` 中记录原因。本批继续直接推理。主动配置 `encoder_cache_bytes = 0` 不触发该告警。
 
 有完局提交时，`collection_health` 记录缓存上限、命中率、每秒实走手数和实际认输率。同尺寸的完整批次达到并发数后，若缓存可用且请求数至少一万次、命中率低于 50%，或吞吐低于上个完整批次的一半，也会告警。补采和中断产生的短批不更新吞吐基准。上述告警都不改变搜索预算。
 
@@ -294,6 +302,8 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 | [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
 
 [整盘基准](benchmark.py) 按默认尺寸的并发盘数建独立批次，每次请求都在数据库保留新序号，后续 `resume` 从下一个序号开始。带 `measured.toml` 的整盘基准若有未登记请求号的棋谱，拒绝继续采集或混合运行，保留原库和快照。基准按引擎配置计时，不运行调度器的自动认输校准。更新使用默认训练批量，记录全库水位，计划步数保持 0。需要训练但整组无可抽起点时停止补采并报错。`--updates 0` 只采集，保存第 0 步。只测根的 [search_benchmark](search_benchmark.py) 不建棋谱库。
+
+每组 `timed_games.seconds` 从发出请求起算，包含完局入库与整组收尾，独立复盘另做。`last_four_seconds`、`last_game_seconds` 分别从尚余四盘、一盘时的完局提交计到整组结束，整组盘数不足时从请求开始计。以上均用单调时钟。`windows` 是实走手数，`qualified_moves` 是其中达到策略门槛的手数，对应的每秒速率均以整组耗时为分母。`policy_labels` 和 `value_labels` 还计入滑动窗口的重复覆盖。
 
 ## 离线评估与换色对弈
 

@@ -37,15 +37,15 @@ int main() {
 
 ## 接入真实模型
 
-`RootEvaluator` 每个真实根及首次建立的分段起点各调用一次，输入是独立的 CPU `float32 [18,N,N]` 张量，该引用只借给本次调用。自对弈模块的 `model_root_evaluator` 在推理模式下准备一次本手根上下文，叶回调按值持有它。[接口与借用期限](search_move.h) · [模型与根上下文](../model/README.md)
+`RootEvaluator` 每个真实根及首次建立的分段起点各调用一次，输入是独立的 CPU `float32 [18,N,N]` 张量，该引用只借给本次调用。自对弈模块的 `model_root_evaluator` 在推理模式下编码一次该段起点，叶回调按值持有 H₀。[接口与借用期限](search_move.h) · [模型与根上下文](../model/README.md)
 
 ```text
 根回调(观测)
     size = observation_board_size(观测)
-    root = model.prepare_root(model.encode(加批次维并送到模型设备的观测))
+    root = model.encode(加批次维并送到模型设备的观测)
     定义 评估(动作前缀)，按值捕获 root
         actions, lengths = 在模型设备上生成 int64 [1,K] 的前缀和 [1] 的有效手数
-        输出 = model.decode(root, actions, lengths)
+        输出 = model.predict_leaf(root, actions, lengths)
         priors = softmax(输出.logits 的末位, 动作轴)
         value = 输出.v 的末位（已含 tanh）
         创建 SearchPrediction{size, value}，将 priors 按编号写入后返回
