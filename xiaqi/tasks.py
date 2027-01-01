@@ -24,7 +24,8 @@ def cache_warning(cache: Message) -> str | None:
     if fixed["fallback_reason"]:
         reason = {"insufficient_free_memory": "扣除预留后显存不足",
                   "fixed_pool_allocation_failed": "显存分配失败"}[fixed["fallback_reason"]]
-        problems.append(f"分支缓存需 {fixed['required_bytes']} B，{reason}，已退回完整前缀")
+        label = "根投影缓存" if fixed["requested"] == "root_projection" else "分支缓存"
+        problems.append(f"{label}需 {fixed['required_bytes']} B，{reason}，已退回完整前缀")
     if cache["configured_bytes"] and not cache["rows_per_slot"]:
         if not cache["limit_bytes"]:
             problems.append("扣除安全余量后 Encoder 缓存可用额度为零")
@@ -170,6 +171,10 @@ class Tasks:
         full = len(delivery.committed) == turn.target >= options["parallel_games"]
         problems = []
         unavailable = cache_warning(cache)
+        if reason := stats["graph"]["fallback_reason"]:
+            detail = {"not_cuda": "当前设备是 CPU", "no_root_projection": "没有可复用的根投影",
+                      "no_real_prefix": "段长为 1", "insufficient_graph_memory": "录图显存不足"}
+            problems.append(f"CUDA Graph 已回退到普通前向（{detail.get(reason, reason)}）")
         if cache["rows_per_slot"] and full and cache["requests"] >= 10000 and hits < .5:
             problems.append("Encoder 命中率低于 50%")
         if full and rate < .5 * self._previous_rate.get(turn.board_size, 0):

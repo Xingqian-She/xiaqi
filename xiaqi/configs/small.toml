@@ -25,11 +25,15 @@ unroll = 2
 
 [selfplay]
 board_size = 9
+komi = 7.0
+board_impl = "reference"   # reference / fast
+mcts_selection = "full"    # full / ranked_root
+inference_cache = "branch_a"  # full_prefix / root_projection / branch_a
+cuda_graphs = false  # CPU 使用普通前向
 max_depth = 3
 parallel_games = 2
 fixed_budget = 4
 max_moves = 6
-use_kv_cache = true
 
 [pool]
 target_windows = 8

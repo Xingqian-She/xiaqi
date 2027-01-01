@@ -1,0 +1,403 @@
+{
+  "audit0a": {
+    "source_sha256": "a26e312eddded476815f10e5fb1d8d0a39f284a5591ebd22938a1acd0d5e1822",
+    "model_step": 0,
+    "serial": 1,
+    "seed": "42",
+    "paired_with": [
+      "base-12a",
+      "speed-b1"
+    ],
+    "games": 160,
+    "visits": 3124200,
+    "by_round": {
+      "before_change_logits": 3.129243850708008e-07,
+      "before_change_rows": 59307,
+      "before_change_v": 1.1175870895385742e-07,
+      "compared_edges": 6398820,
+      "different_decoder_batch": 0,
+      "different_encoder_batch": 0,
+      "different_h0": 0,
+      "differing_edge_choices": 50,
+      "finishedA": 160,
+      "finishedB": 160,
+      "first_bad": 0,
+      "first_change": 1864,
+      "graph_rows": 2993017,
+      "h0_peak": 0.0,
+      "matched": 3028305,
+      "matched_anchors": 31984,
+      "max_logit": 4.76837158203125e-07,
+      "max_v": 1.4901161193847656e-07,
+      "outside_tolerance": 0,
+      "round": 114960,
+      "same_h0_excess": 0,
+      "same_records": true,
+      "segments": 21281,
+      "unmatched": 50
+    },
+    "by_path": {
+      "left": 3028355,
+      "logit_peak": 4.76837158203125e-07,
+      "matching_paths": 3028355,
+      "orphan": 0,
+      "path_anchors": 31984,
+      "path_h0_changed": 0,
+      "right": 3028355,
+      "turns": 14057,
+      "turns_with_unpaired_paths": 0,
+      "value_peak": 1.4901161193847656e-07,
+      "violations": 0
+    },
+    "recomputed": [],
+    "changed_targets": []
+  },
+  "audit0b": {
+    "source_sha256": "a26e312eddded476815f10e5fb1d8d0a39f284a5591ebd22938a1acd0d5e1822",
+    "model_step": 0,
+    "serial": 2,
+    "seed": "11400714819323198527",
+    "paired_with": [
+      "base-12a",
+      "speed-b1"
+    ],
+    "games": 160,
+    "visits": 2910000,
+    "by_round": {
+      "before_change_logits": 2.8312206268310547e-07,
+      "before_change_rows": 45682,
+      "before_change_v": 1.1175870895385742e-07,
+      "compared_edges": 5954697,
+      "different_decoder_batch": 0,
+      "different_encoder_batch": 0,
+      "different_h0": 0,
+      "differing_edge_choices": 28,
+      "finishedA": 160,
+      "finishedB": 160,
+      "first_bad": 0,
+      "first_change": 1433,
+      "graph_rows": 2787351,
+      "h0_peak": 0.0,
+      "matched": 2816972,
+      "matched_anchors": 27208,
+      "max_logit": 4.76837158203125e-07,
+      "max_v": 1.564621925354004e-07,
+      "outside_tolerance": 0,
+      "round": 114874,
+      "same_h0_excess": 0,
+      "same_records": false,
+      "segments": 16849,
+      "unmatched": 28
+    },
+    "by_path": {
+      "left": 2817000,
+      "logit_peak": 4.76837158203125e-07,
+      "matching_paths": 2816999,
+      "orphan": 0,
+      "path_anchors": 27208,
+      "path_h0_changed": 0,
+      "right": 2817000,
+      "turns": 12800,
+      "turns_with_unpaired_paths": 1,
+      "value_peak": 1.564621925354004e-07,
+      "violations": 0
+    },
+    "recomputed": [
+      {
+        "max_logit": 1.564621925354004e-07,
+        "max_v": 7.450580596923828e-09,
+        "opening": 2,
+        "segment_actions": [
+          48,
+          66
+        ],
+        "side": 0,
+        "single_path": [
+          48,
+          66
+        ],
+        "turn": 13,
+        "violations": 0
+      },
+      {
+        "max_logit": 1.7881393432617188e-07,
+        "max_v": 5.960464477539063e-08,
+        "opening": 2,
+        "segment_actions": [
+          65,
+          5
+        ],
+        "side": 1,
+        "single_path": [
+          65,
+          5
+        ],
+        "turn": 13,
+        "violations": 0
+      }
+    ],
+    "changed_targets": [
+      {
+        "opening": 2,
+        "turn": 13,
+        "played": 68,
+        "changes": [
+          [
+            48,
+            17,
+            16
+          ],
+          [
+            65,
+            10,
+            11
+          ]
+        ]
+      }
+    ]
+  },
+  "all6a": {
+    "source_sha256": "40e5b84b11c193c20943b9355ea049d6323eb9a58cdd9fa2c59486bd7f5fd6a2",
+    "model_step": 6,
+    "serial": 3,
+    "seed": "4354685564936845396",
+    "paired_with": [
+      "controlA/ref",
+      "controlA/af"
+    ],
+    "games": 160,
+    "visits": 3008600,
+    "by_round": {
+      "before_change_logits": 9.5367431640625e-07,
+      "before_change_rows": 565384,
+      "before_change_v": 1.0803341865539551e-07,
+      "compared_edges": 7091559,
+      "different_decoder_batch": 0,
+      "different_encoder_batch": 0,
+      "different_h0": 0,
+      "differing_edge_choices": 8,
+      "finishedA": 160,
+      "finishedB": 160,
+      "first_bad": 0,
+      "first_change": 18204,
+      "graph_rows": 2485200,
+      "h0_peak": 0.0,
+      "matched": 2534597,
+      "matched_anchors": 38737,
+      "max_logit": 1.1920928955078125e-06,
+      "max_v": 1.564621925354004e-07,
+      "outside_tolerance": 0,
+      "round": 97201,
+      "same_h0_excess": 0,
+      "same_records": true,
+      "segments": 36144,
+      "unmatched": 8
+    },
+    "by_path": {
+      "left": 2534605,
+      "logit_peak": 1.1920928955078125e-06,
+      "matching_paths": 2534605,
+      "orphan": 0,
+      "path_anchors": 38737,
+      "path_h0_changed": 0,
+      "right": 2534605,
+      "turns": 13261,
+      "turns_with_unpaired_paths": 0,
+      "value_peak": 1.564621925354004e-07,
+      "violations": 0
+    },
+    "recomputed": [],
+    "changed_targets": []
+  },
+  "all6b": {
+    "source_sha256": "0c4ece475d999780243a894df51faf61c8afc5466e28dfe61258d1be9dd4af66",
+    "model_step": 6,
+    "serial": 3,
+    "seed": "4354685564936845396",
+    "paired_with": [
+      "controlB/ref",
+      "controlB/af"
+    ],
+    "games": 160,
+    "visits": 3010200,
+    "by_round": {
+      "before_change_logits": 9.5367431640625e-07,
+      "before_change_rows": 510492,
+      "before_change_v": 1.2293457984924316e-07,
+      "compared_edges": 7092487,
+      "different_decoder_batch": 0,
+      "different_encoder_batch": 0,
+      "different_h0": 0,
+      "differing_edge_choices": 51,
+      "finishedA": 160,
+      "finishedB": 160,
+      "first_bad": 0,
+      "first_change": 16401,
+      "graph_rows": 2489064,
+      "h0_peak": 0.0,
+      "matched": 2537866,
+      "matched_anchors": 38421,
+      "max_logit": 1.1920928955078125e-06,
+      "max_v": 1.564621925354004e-07,
+      "outside_tolerance": 0,
+      "round": 97137,
+      "same_h0_excess": 0,
+      "same_records": false,
+      "segments": 35578,
+      "unmatched": 53
+    },
+    "by_path": {
+      "left": 2537919,
+      "logit_peak": 1.1920928955078125e-06,
+      "matching_paths": 2537917,
+      "orphan": 0,
+      "path_anchors": 38421,
+      "path_h0_changed": 0,
+      "right": 2537919,
+      "turns": 13277,
+      "turns_with_unpaired_paths": 2,
+      "value_peak": 1.564621925354004e-07,
+      "violations": 0
+    },
+    "recomputed": [
+      {
+        "max_logit": 7.152557373046875e-07,
+        "max_v": 1.862645149230957e-08,
+        "opening": 81,
+        "segment_actions": [
+          39,
+          57
+        ],
+        "side": 0,
+        "single_path": [
+          39,
+          57
+        ],
+        "turn": 24,
+        "violations": 0
+      },
+      {
+        "max_logit": 4.76837158203125e-07,
+        "max_v": 0.0,
+        "opening": 81,
+        "segment_actions": [
+          39,
+          66
+        ],
+        "side": 1,
+        "single_path": [
+          39,
+          66
+        ],
+        "turn": 24,
+        "violations": 0
+      },
+      {
+        "max_logit": 4.76837158203125e-07,
+        "max_v": 6.705522537231445e-08,
+        "opening": 140,
+        "segment_actions": [
+          73,
+          27,
+          81
+        ],
+        "side": 0,
+        "single_path": [
+          73,
+          27,
+          81
+        ],
+        "turn": 27,
+        "violations": 0
+      },
+      {
+        "max_logit": 4.76837158203125e-07,
+        "max_v": 5.21540641784668e-08,
+        "opening": 140,
+        "segment_actions": [
+          31,
+          52
+        ],
+        "side": 1,
+        "single_path": [
+          31,
+          52
+        ],
+        "turn": 27,
+        "violations": 0
+      }
+    ],
+    "changed_targets": [
+      {
+        "opening": 140,
+        "turn": 27,
+        "played": 73,
+        "changes": [
+          [
+            31,
+            32,
+            33
+          ],
+          [
+            73,
+            195,
+            194
+          ]
+        ]
+      }
+    ]
+  },
+  "audit12": {
+    "source_sha256": "53976e9f2b241feada80f564f937317d9823e110e3ce48aabec84d5f0c136966",
+    "model_step": 12,
+    "serial": 1,
+    "seed": "42",
+    "paired_with": [
+      "weight6a/base",
+      "weight6a/af"
+    ],
+    "games": 32,
+    "visits": 490000,
+    "by_round": {
+      "before_change_logits": 9.5367431640625e-07,
+      "before_change_rows": 10062,
+      "before_change_v": 1.0058283805847168e-07,
+      "compared_edges": 1011026,
+      "different_decoder_batch": 0,
+      "different_encoder_batch": 0,
+      "different_h0": 0,
+      "differing_edge_choices": 35,
+      "finishedA": 32,
+      "finishedB": 32,
+      "first_bad": 0,
+      "first_change": 326,
+      "graph_rows": 459277,
+      "h0_peak": 0.0,
+      "matched": 465675,
+      "matched_anchors": 5291,
+      "max_logit": 1.9073486328125e-06,
+      "max_v": 1.5273690223693848e-07,
+      "outside_tolerance": 0,
+      "round": 30279,
+      "same_h0_excess": 0,
+      "same_records": true,
+      "segments": 4203,
+      "unmatched": 35
+    },
+    "by_path": {
+      "left": 465710,
+      "logit_peak": 1.9073486328125e-06,
+      "matching_paths": 465710,
+      "orphan": 0,
+      "path_anchors": 5291,
+      "path_h0_changed": 0,
+      "right": 465710,
+      "turns": 2230,
+      "turns_with_unpaired_paths": 0,
+      "value_peak": 1.5273690223693848e-07,
+      "violations": 0
+    },
+    "recomputed": [],
+    "changed_targets": []
+  }
+}

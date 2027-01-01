@@ -59,6 +59,7 @@ Json effective_settings(const Settings& settings) {
             {"encoder_cache_bytes",options.encoder_cache.bytes},{"trace_encoder",options.encoder_cache.trace},
             {"resign_turns",options.resignation.turns}
         };
+        by_size[std::to_string(n)].update(implementation_fields(options));
     }
     const auto& m = settings.model;
     Json model{{"width",m.width},{"heads",m.heads},{"ffn_width",m.ffn_width},
@@ -129,15 +130,7 @@ Json encoder_budget_fields(const EncoderCacheStats& cache) {
     if (cache.before_release) result["before_release"] = memory(*cache.before_release);
     if (cache.after_release) result["after_release"] = memory(*cache.after_release);
     const auto& b = cache.fixed;
-    auto mode = [](CacheMode m) {
-        switch (m) {
-            case CacheMode::FullPrefix: return "full_prefix";
-            case CacheMode::RootProjection: return "root_projection";
-            case CacheMode::Branch: return "branch_a";
-        }
-        throw std::logic_error("unknown cache mode");
-    };
-    Json fixed{{"requested",mode(b.requested)},{"actual",mode(b.actual)},{"fallback_reason",b.fallback_reason},
+    Json fixed{{"requested",cache_mode_name(b.requested)},{"actual",cache_mode_name(b.actual)},{"fallback_reason",b.fallback_reason},
                {"required_bytes",b.required},{"forward_reserve_bytes",b.forward_reserve},
                {"self_kv_bytes",b.self_kv},{"z_bytes",b.z},{"root_kv_bytes",b.root_kv}};
     if (b.before_release) fixed["before_release"] = memory(*b.before_release);
@@ -147,13 +140,16 @@ Json encoder_budget_fields(const EncoderCacheStats& cache) {
 }
 
 Json collection_fields(const SelfPlay& collection) {
-    Json result;
     const auto& options = collection.options();
+    Json result = implementation_fields(options);
     result["board_size"] = options.rules.board_size.side();
     result["completed_games"] = collection.completed();
     result["started_games"] = collection.started();
     if (const auto& report = collection.trial_report())
         result["resignation"] = trial_fields(*report,options.resignation);
+    result["budget_mode"] = options.search.budget_mode == SearchBudgetMode::Mixed ? "mixed" : "fixed";
+    result["fixed_budget"] = options.search.fixed_budget;
+    result["fast_budget"] = options.search.fast_budget;
     result["slow_budget"] = options.search.slow_budget;
     result["simulations"] = collection.simulations();
     result["prepared_roots"] = collection.prepared_roots();
@@ -174,8 +170,14 @@ Json collection_fields(const SelfPlay& collection) {
         {"gather",forward(stats.gather)},{"write",forward(stats.write)}};
     result["inference"] = {{"dynamics_groups",stats.dynamics_groups},{"padded_groups",stats.padded_groups},
         {"history_padding",stats.history_padding},{"root_reuses",stats.root_reuses},
+        {"slot_views",stats.slot_views},{"slot_gathers",stats.slot_gathers},
         {"segment_roots",stats.segment_roots},{"local_depths",histogram(stats.leaf_depths)},
         {"new_leaves",histogram(collection.new_leaves())}};
+    result["graph"] = {{"batches",stats.graph_batches},{"rows",stats.graph_rows},{"padding",stats.graph_padding},
+                       {"encoder_rows",stats.graph_encoded},{"root_rows",stats.graph_roots},
+                       {"segment_prefix_rows",stats.graph_segment_prefixes},{"max_exact_rows",stats.graph_exact_rows},
+                       {"max_rows",stats.graph_max_rows},{"max_groups",stats.graph_max_groups},
+                       {"setup_ms",stats.graph_setup_ms},{"fallback_reason",stats.graph_fallback}};
     if (!collection.probe_backups().empty()) result["probe_backups"] = collection.probe_backups();
     const auto& b = collection.batching_stats();
     const auto& limits = options.batching;
@@ -186,9 +188,21 @@ Json collection_fields(const SelfPlay& collection) {
         {"pending",collection.queued_encodings()},{"wait_rounds",histogram(b.wait_rounds)},{"wait_ms",b.wait_ms},
         {"triggers",{{"initial",b.initial},{"threshold",b.threshold},{"max_wait",b.max_wait},{"no_ready",b.no_ready}}}
     };
-    const auto& rules = collection.rule_timing();
+    const auto& timing = collection.timing();
+    const auto& rules = timing.rules;
     result["rules_ms"] = rules.copy_ms + rules.play_ms + rules.legal_ms + rules.observation_ms;
     result["rule_timing_ms"] = {{"copy",rules.copy_ms},{"play",rules.play_ms},{"legal",rules.legal_ms},{"observation",rules.observation_ms}};
+    if (options.profile) {
+        auto counts = [](const LegalStats& c) {
+            return Json{{"reference",c.reference},{"fast",c.fast},{"empty_points",c.empty_points},{"shortcuts",c.shortcuts}};
+        };
+        result["legal_calls"] = {{"root",counts(timing.root_actions)},{"leaf",counts(rules.leaf_actions)}};
+        auto plays = [](const PlayCounts& c) { return Json{{"reference",c.reference},{"fast",c.fast}}; };
+        result["play_calls"] = {{"root",plays(timing.root_plays)},{"leaf",plays(rules.leaf_plays)}};
+        result["search_cpu_ms"] = {{"select",timing.select_ms},{"replay",timing.replay_ms},
+                                   {"complete",timing.complete_ms},{"root_legal",timing.root_legal_ms},
+                                   {"finish",timing.finish_ms}};
+    }
     auto depths = collection.backup_depths();
     while (depths.size() > 1 && depths.back() == 0) depths.pop_back();
     result["backup_depths"] = depths;

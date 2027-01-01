@@ -71,7 +71,7 @@ class EventLog:
             warn(f"事件日志无法启动：{exc}")
 
     def write(self, kind: str, data: dict[str, Any]) -> None:
-        """同步登记时间后交给后台线程。调用后不得修改嵌套数据。"""
+        """同步登记时间后交给后台线程。monotonic 只在同一 run_id 内相减。调用后不得修改嵌套数据。"""
         if not self.disabled:
             try:
                 self._queue.put_nowait(
@@ -79,6 +79,7 @@ class EventLog:
                         **data,
                         "kind": kind,
                         "run_id": self.run_id,
+                        "monotonic": monotonic(),
                         "time": datetime.now(timezone.utc).isoformat(),
                     }
                 )

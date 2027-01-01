@@ -52,8 +52,9 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
     }
     std::map<int64_t,RootEvaluation> anchors;
     anchors.emplace(0, std::move(root));
+    LeafReplay replay;
     while (auto request = tree.next_leaf()) {
-        auto leaf = replay_search_leaf(env, *request, limits.max_depth, options.segment_length);
+        auto leaf = replay.evaluate(env, *request, limits.max_depth, options.segment_length);
         if (leaf.terminal_value) {
             tree.complete_terminal(request, *leaf.terminal_value);
             continue;
@@ -76,7 +77,8 @@ SearchMoveResult play_current_root(GoEnv& env, const RootEvaluator& evaluate_roo
 
 }  // namespace
 
-RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment, RuleTiming* timing) {
+RuleLeaf LeafReplay::evaluate(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment,
+                              RuleTiming* timing) {
     if (segment <= 0 || max_depth < 0 || prefix.empty() || (max_depth && prefix.size() > size_t(max_depth)))
         throw std::invalid_argument("invalid segment or search depth");
     using Clock = std::chrono::steady_clock;
@@ -88,18 +90,20 @@ RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix,
             previous = now;
         }
     };
-    GoEnv leaf = root;
+    scratch_ = root;
+    GoEnv& leaf = *scratch_;
     record(&RuleTiming::copy_ms);
     for (auto action : prefix) {
         if (!leaf.play(action)) throw std::logic_error("search prefix violates game rules");
     }
+    if (timing) timing->leaf_plays.add(leaf,prefix.size());
     record(&RuleTiming::play_ms);
     if (auto result = leaf.result()) {
         return {.terminal_value = result->outcome_for(leaf.to_play())};
     }
     const size_t depth = prefix.size();
     const size_t anchor = depth - depth % segment;
-    RuleLeaf result{.legal=leaf.legal_actions(), .anchor_depth=anchor};
+    RuleLeaf result{.legal=leaf.legal_actions(timing ? &timing->leaf_actions : nullptr), .anchor_depth=anchor};
     record(&RuleTiming::legal_ms);
     if (anchor == depth) {
         result.observation = root_observation(leaf);

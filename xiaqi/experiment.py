@@ -73,7 +73,7 @@ def game_rules(fields: dict[str, Any]) -> dict[str, Any]:
 def selfplay_fields(common: dict[str, Any], board_size: int | None = None) -> dict[str, Any]:
     """读取 TOML 的 selfplay 表，返回所选尺寸的显式字段副本，不展开引擎默认值。
 
-    省略尺寸时用公共 board_size（缺省 9）。表结构错误抛 ValueError。
+    省略尺寸时用公共 board_size（缺省 9）。分尺寸缓存设置替代公共层的新旧同义项。表结构错误抛 ValueError。
     调用方用已声明的尺寸，池归属、选项名称和取值由引擎预检。
     """
     size = common.get("board_size", 9) if board_size is None else board_size
@@ -84,6 +84,9 @@ def selfplay_fields(common: dict[str, Any], board_size: int | None = None) -> di
     selected = overrides.get(str(size), {})
     if not isinstance(selected, dict):
         raise ValueError(f"selfplay.by_size.{size} 必须是表")
+    if "inference_cache" in selected or "use_kv_cache" in selected:
+        fields.pop("inference_cache", None)
+        fields.pop("use_kv_cache", None)
     fields.update(selected)
     fields["board_size"] = size
     return fields

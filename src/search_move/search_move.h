@@ -45,15 +45,32 @@ struct RuleLeaf {
     size_t anchor_depth = 0;  ///< 该请求依赖的局部 ROOT 在整树的深度。
     torch::Tensor observation;  ///< 首次建立分段时的独立 CPU FP32 [18,N,N]，其余未定义。
 };
-struct RuleTiming {
-    double copy_ms = 0, play_ms = 0, legal_ms = 0, observation_ms = 0;
+
+/// 分别累计两种棋盘上成功落下的手数，含 pass。整条合法试走可一次登记。
+struct PlayCounts {
+    uint64_t reference = 0, fast = 0;
+    void add(const GoEnv& game, size_t moves) {
+        (game.implementation() == BoardImpl::Fast ? fast : reference) += moves;
+    }
 };
 
-/// 在真实根副本上重放完整非空前缀。终局优先，每个非终局段边界返回新观测。
-/// max_depth=0 表示不限深度；timing 非空时向其累加本次 CPU 耗时。
-/// 深度参数或前缀长度无效抛 invalid_argument，非法的树内走法抛 logic_error。
-RuleLeaf replay_search_leaf(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment_length,
-                            RuleTiming* timing = nullptr);
+struct RuleTiming {
+    double copy_ms = 0, play_ms = 0, legal_ms = 0, observation_ms = 0;
+    LegalStats leaf_actions;
+    PlayCounts leaf_plays;
+};
+
+/// 每盘独占的试走空间。每次完整复制真实根，只复用内存。没有借用根或上次分支的状态。
+class LeafReplay {
+public:
+    /// 在独立副本上重放非空前缀。终局优先，每个非终局段边界返回新观测。
+    /// max_depth=0 表示不限深度。timing 非空时累加 CPU 耗时。返回结果独立于后续调用。
+    /// 深度或前缀长度无效抛 invalid_argument，树内走法非法抛 logic_error，失败后仍可复用。
+    RuleLeaf evaluate(const GoEnv& root, std::span<const ActionId> prefix, int max_depth, int segment_length,
+                      RuleTiming* timing = nullptr);
+private:
+    std::optional<GoEnv> scratch_;
+};
 
 inline constexpr int kFastSearchBudget = 100;
 inline constexpr int kSlowSearchBudget = 600;

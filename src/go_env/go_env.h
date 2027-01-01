@@ -2,6 +2,7 @@
 
 #include "go_env/go_action.h"
 
+#include <bitset>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -10,6 +11,14 @@
 namespace xiaqi {
 
 enum class Player : std::uint8_t { Black, White };
+
+/// Reference 对每个空点完整试走。Fast 只跳过能直接证明合法的试走，实际落子和计分共用。
+enum class BoardImpl { Reference, Fast };
+
+/// 可选诊断，区分实际执行的枚举路径。候选数只计空点，不含停一手。
+struct LegalStats {
+    uint64_t reference = 0, fast = 0, empty_points = 0, shortcuts = 0;
+};
 
 /// 恰有 N² 个按 ActionId 排列的交叉点，nullopt 表示空点，不含 pass。
 using Board = std::vector<std::optional<Player>>;
@@ -39,7 +48,10 @@ struct GameResult {
 class GoEnv {
 public:
     /// 建立空盘，黑先。非法贴目或手数上限抛出 std::invalid_argument。
-    explicit GoEnv(GoRules rules);
+    explicit GoEnv(GoRules rules, BoardImpl impl = BoardImpl::Reference);
+
+    /// 复制后实现与整盘历史一起保留，不参与规则和棋谱身份。
+    BoardImpl implementation() const { return impl_; }
 
     /// 本盘的动作编号、坐标、邻接与对称变换均按此尺寸解释。
     BoardSize board_size() const { return rules_.board_size; }
@@ -63,8 +75,8 @@ public:
     /// 对局进行中 pass 总是合法。查询不推进状态。
     bool is_legal(ActionId action) const;
 
-    /// 按动作编号升序返回独立的合法动作列表。终局返回空列表。
-    std::vector<ActionId> legal_actions() const;
+    /// 按动作编号升序返回独立的合法动作列表。终局返回空列表。stats 非空时同步累加枚举计数。
+    std::vector<ActionId> legal_actions(LegalStats* stats = nullptr) const;
 
     /// 为当前执子方实走一手。成功返回 true，更新棋盘、历史、执子方和终局信息。
     /// 非法动作或已终局时返回 false，保留调用前的完整状态。
@@ -82,6 +94,9 @@ private:
     std::optional<Board> trial_board(ActionId action) const;
 
     GoRules rules_;
+    BoardImpl impl_;
+    // 只用于快速判断。提子后标记仍在，不能用模型看得到的最近几帧代替。
+    std::array<std::bitset<kBoardSides.back() * kBoardSides.back()>, 2> ever_{};
     Player to_play_ = Player::Black;
     std::vector<Board> history_;
     bool last_was_pass_ = false;

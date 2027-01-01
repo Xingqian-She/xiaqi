@@ -91,7 +91,9 @@ GameResult score_area(const Board& board, GoRules rules, EndReason reason) {
 
 }  // namespace
 
-GoEnv::GoEnv(GoRules rules) : rules_(rules) {
+GoEnv::GoEnv(GoRules rules, BoardImpl impl) : rules_(rules), impl_(impl) {
+    if (impl != BoardImpl::Reference && impl != BoardImpl::Fast)
+        throw std::invalid_argument("invalid board implementation");
     if (!std::isfinite(rules.komi)) throw std::invalid_argument("komi must be finite");
     if (rules.max_moves <= 0) throw std::invalid_argument("max_moves must be positive");
     history_.emplace_back(board_size().points());
@@ -128,13 +130,33 @@ bool GoEnv::is_legal(ActionId action) const {
     return trial_board(action).has_value();
 }
 
-std::vector<ActionId> GoEnv::legal_actions() const {
+std::vector<ActionId> GoEnv::legal_actions(LegalStats* stats) const {
     std::vector<ActionId> legal;
-    for (ActionId action = 0; action < board_size().action_count(); ++action) {
-        if (is_legal(action)) {
+    if (result_) return legal;
+    const auto size = board_size();
+    legal.reserve(size.action_count());
+    if (impl_ == BoardImpl::Reference) {
+        if (stats) ++stats->reference;
+        for (ActionId action = 0; action < size.action_count(); ++action) {
+            if (is_legal(action)) legal.push_back(action);
+        }
+        return legal;
+    }
+    if (stats) ++stats->fast;
+    const auto& occupied = ever_[static_cast<size_t>(to_play_)];
+    const auto empty = [&](ActionId p) { return !board()[p]; };
+    for (ActionId action = 0; action < size.points(); ++action) {
+        if (!empty(action)) continue;
+        if (stats) ++stats->empty_points;
+        // 相邻空点保证落子有气。此方从未占过该点，任何历史盘面都不可能与落子后相同。
+        if (!occupied[action] && std::ranges::any_of(size.neighbors(action),empty)) {
+            if (stats) ++stats->shortcuts;
+            legal.push_back(action);
+        } else if (is_legal(action)) {
             legal.push_back(action);
         }
     }
+    legal.push_back(size.pass());
     return legal;
 }
 
@@ -153,6 +175,7 @@ bool GoEnv::play(ActionId action) {
     }
 
     history_.push_back(std::move(*next));
+    if (impl_ == BoardImpl::Fast && !is_pass) ever_[static_cast<size_t>(to_play_)].set(action);
     to_play_ = opponent(to_play_);
     last_was_pass_ = is_pass;
     result_ = next_result;

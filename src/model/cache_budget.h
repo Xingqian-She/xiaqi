@@ -6,7 +6,7 @@
 
 namespace xiaqi {
 
-/// FullPrefix 完整重算，RootProjection 只保留真实根投影作测速对照，Branch 还保留逐节点 K/V 与 Z。
+/// FullPrefix 完整重算，RootProjection 只复用真实根投影，Branch 还保留逐节点 K/V 与 Z。
 enum class CacheMode { FullPrefix, RootProjection, Branch };
 inline constexpr int64_t kDefaultForwardReserve = 1LL << 30;
 

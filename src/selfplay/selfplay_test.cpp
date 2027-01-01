@@ -73,8 +73,11 @@ TEST_CASE("serial model and batched selfplay yield replayable area-scored games 
             }
             REQUIRE(env.result()->black_margin == -7);
             REQUIRE(env.result()->reason == (max_moves == 1 ? EndReason::MoveLimit : EndReason::TwoPasses));
-            for (bool cached : {false, true}) {
-                options.use_kv_cache = cached;
+            for (auto mode : {CacheMode::FullPrefix, CacheMode::RootProjection, CacheMode::Branch}) {
+                options.inference_cache = mode;
+                const bool fast = mode == CacheMode::RootProjection;
+                options.board_impl = fast ? BoardImpl::Fast : BoardImpl::Reference;
+                options.mcts_selection = fast ? MctsSelection::RankedRoot : MctsSelection::Full;
                 std::mt19937_64 seeds(9);
                 SelfPlay task(model, options, 5, 12, 40, seeds);
                 std::set<uint64_t> ids;

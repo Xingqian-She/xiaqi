@@ -358,7 +358,7 @@ TEST_CASE("waiting and immediate mixed searches agree per opening through replac
     run(false);
     options.encoder_cache.bytes = 0;
     run(false);  // 保持分支 KV 开启，单独对照 Encoder 直算。
-    options.use_kv_cache = false;
+    options.inference_cache = CacheMode::FullPrefix;
     run(false);
 }
 TEST_CASE("return to an evicted segment after two boundaries and reuse only its branch history") {

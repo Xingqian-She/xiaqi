@@ -26,12 +26,16 @@ unroll = 2
 
 [selfplay]
 board_size = 9
+komi = 7.0
+board_impl = "reference"
+mcts_selection = "full"
+inference_cache = "branch_a"
+cuda_graphs = false
 max_depth = 3
 parallel_games = 1
 fixed_budget = 4
 max_moves = 2
 resign_enabled = false
-use_kv_cache = true
 
 [selfplay.by_size."19"]
 budget_mode = "mixed"

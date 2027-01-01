@@ -1,6 +1,7 @@
 #include "mcts/search_tree.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -19,9 +20,14 @@ size_t SearchLimits::depth_bins() const {
     return 1 + size_t(max_depth ? std::min(max_depth, budget) : budget);
 }
 
-SearchTree::SearchTree(BoardSize size, std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits)
-    : size_(size), limits_(limits) {
+SearchTree::SearchTree(BoardSize size, std::span<const ActionId> legal_actions, const SearchPrediction& root,
+                       SearchLimits limits, MctsSelection selection)
+    : size_(size), limits_(limits), selection_(selection) {
+    if (selection != MctsSelection::Full && selection != MctsSelection::RankedRoot)
+        throw std::invalid_argument("invalid MCTS selection");
     backup_depths_.resize(limits.depth_bins());
+    // 每次回传最多新建一个节点。极大预算也不应在浅树第一次选边前分配整棵树。
+    nodes_.reserve(1 + std::min(limits.budget,1024));
     nodes_.push_back(make_node(root, legal_actions, false));
 }
 
@@ -57,7 +63,7 @@ void SearchTree::mix_root_noise(double fraction, double concentration, std::mt19
 VisitedAction SearchTree::visited_action(ActionId action) const {
     for (const auto& edge : nodes_.front().edges) {
         if (edge.stats.action == action && edge.child) {
-            const auto& child = nodes_[*edge.child];
+            const auto& child = nodes_[edge.child];
             return {edge.stats, child.initial_value, child.terminal};
         }
     }
@@ -74,7 +80,7 @@ SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, std::
     if (prediction.priors.size() != size_t(size_.action_count()))
         throw std::invalid_argument("prior width does not match board_size");
     if (legal.empty()) throw std::invalid_argument("nonterminal node requires legal actions");
-    std::vector<bool> candidates(size_.action_count());
+    std::array<bool,BoardSize(kBoardSides.back()).action_count()> candidates{};
     for (auto a : legal) {
         if (!size_.valid_action(a) || candidates[a]) throw std::invalid_argument("invalid or duplicate legal action");
         candidates[a] = true;
@@ -107,10 +113,16 @@ SearchTree::Node SearchTree::make_node(const SearchPrediction& prediction, std::
     for (ActionId action = 0; action < size_.action_count(); ++action) {
         if (candidates[action]) {
             const double prior = candidate_mass > 0 ? prediction.priors[action] / candidate_mass : 1.0 / count;
-            node.edges.push_back({{action, prior, 0}, std::nullopt});
+            node.edges.push_back({{action, prior, 0}});
         }
     }
     return node;
+}
+
+void SearchTree::rank_root() {
+    std::ranges::sort(nodes_.front().edges,[](const SearchEdgeStats& a, const SearchEdgeStats& b) {
+        return a.prior == b.prior ? a.action < b.action : a.prior > b.prior;
+    }, &Edge::stats);
 }
 
 std::size_t SearchTree::select_edge(const Node& node) const {
@@ -119,17 +131,22 @@ std::size_t SearchTree::select_edge(const Node& node) const {
     const double exploration = std::sqrt(node.visits) * (c_init + std::log1p((node.visits + 1.0) / c_base));
     // 真实根按访问过的先验质量估计未访问价值。内部节点保持零初值，避免早期偏置逐层放大。
     double fpu = 0;
+    auto count = node.edges.size();
     if (&node == &nodes_.front()) {
         const double mass = std::clamp(root_visited_mass_, 0., 1.);
         fpu = std::lerp(double(node.initial_value), root_mean_, mass * mass);
+        // 未访问边共用 FPU 和非负探索系数。首次访问总是选中先验最高的未访问边，
+        // 因此已访问边始终是前缀，即使探索系数为零或舍入后同分也成立。
+        if (selection_ == MctsSelection::RankedRoot) count = std::min(count,visited_root_edges_+1);
     }
     double best_score = -std::numeric_limits<double>::infinity();
     std::size_t best = 0;
-    for (std::size_t i = 0; i < node.edges.size(); ++i) {
+    for (std::size_t i = 0; i < count; ++i) {
         const auto& edge = node.edges[i].stats;
         const double score = (edge.visits ? edge.mean_value : fpu) + exploration * edge.prior / (1.0 + edge.visits);
-        // 边按动作编号升序，同分同先验时保留最先遇到的边。
-        if (score > best_score || (score == best_score && edge.prior > node.edges[best].stats.prior)) {
+        const auto& old = node.edges[best].stats;
+        if (score > best_score || (score == best_score &&
+            (edge.prior > old.prior || (edge.prior == old.prior && edge.action < old.action)))) {
             best = i;
             best_score = score;
         }
@@ -141,6 +158,7 @@ LeafRequest SearchTree::next_leaf() {
     if (pending_) {
         throw std::logic_error("complete the pending leaf before selecting another");
     }
+    if (selection_ == MctsSelection::RankedRoot && !completed_simulations()) rank_root();
     while (completed_simulations() < limits_.budget) {
         path_.clear();
         std::size_t node = 0;
@@ -157,7 +175,7 @@ LeafRequest SearchTree::next_leaf() {
                 pending_ = std::make_shared<const std::vector<ActionId>>(std::move(prefix));
                 return pending_;
             }
-            node = *child;
+            node = child;
         }
         backup(nodes_[node].initial_value);
     }
@@ -167,6 +185,7 @@ LeafRequest SearchTree::next_leaf() {
 LeafNodes SearchTree::pending_nodes(const LeafRequest& request) const {
     check_pending(request);
     LeafNodes result{.child = static_cast<int64_t>(nodes_.size())};
+    result.ancestors.reserve(path_.size());
     for (const auto& edge : path_) result.ancestors.push_back(static_cast<int64_t>(edge.parent));
     return result;
 }
@@ -206,7 +225,10 @@ void SearchTree::backup(double value) {
         auto& parent = nodes_[it->parent];
         auto& edge = parent.edges[it->edge].stats;
         ++parent.visits;
-        if (it->parent == 0 && !edge.visits) root_visited_mass_ += edge.prior;
+        if (it->parent == 0 && !edge.visits) {
+            root_visited_mass_ += edge.prior;
+            ++visited_root_edges_;
+        }
         ++edge.visits;
         edge.mean_value += (value - edge.mean_value) / edge.visits;
     }
@@ -219,6 +241,8 @@ std::vector<SearchEdgeStats> SearchTree::root_edges() const {
     for (const auto& edge : nodes_.front().edges) {
         result.push_back(edge.stats);
     }
+    // 温度抽样和棋谱都按原始动作顺序读快照。
+    if (selection_ == MctsSelection::RankedRoot) std::ranges::sort(result,{},&SearchEdgeStats::action);
     return result;
 }
 

@@ -57,6 +57,7 @@ docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]board_si
 ```toml
 [[pools]]
 board_size = 9
+komi = 7.0
 target_windows = 8
 min_train_windows = 4
 
@@ -99,7 +100,9 @@ decoder_batch_size = 2
 encoder_batch_threshold = 4
 encoder_max_wait_rounds = 8
 fixed_budget = 4
-use_kv_cache = true
+board_impl = "reference"
+mcts_selection = "full"
+inference_cache = "branch_a"
 
 [selfplay.by_size."13"]
 segment_length = 2
@@ -227,13 +230,31 @@ docker compose run --rm -T dev ctest --test-dir build -R '^collection[.]plan$' -
 
 ## 采棋告警和计时
 
-**缓存。** `use_kv_cache=true` 请求方案 A，按节点保留动力学自注意力 K/V 和最终 Z，每盘只常驻真实根的读根投影。`false` 以完整前缀重算，两个模式均可另配 H₀ 缓存。显存不足以容纳固定池时会告警并退回完整前缀。在 `encoder_cache.fixed` 查看 `requested`、`actual` 和 `fallback_reason`。[显存预检](../src/model/cache_budget.cpp)
+**正式训练。** [first_train.toml](configs/first_train.toml) 用快速棋盘、全量选边、分支缓存 A 和 CUDA Graph，仍为 32 盘并发。新建实验时直接用这份模板即可。想和原来的设置对照，在副本里改成 `board_impl = "reference"` 和 `cuda_graphs = false`。[各组合的适用场景与成绩](../docs/自博弈加速验收.md#选择实现)
+
+**三项独立选择。** 在 `[selfplay]` 统一指定，在 `[selfplay.by_size."13"]` 等表中单独覆盖。下表列出省略字段时的行为。[small.toml](configs/small.toml) 和 [plan_demo.toml](configs/plan_demo.toml) 使用这些设置。贴目用 `komi = 7.0`，省略 `max_moves` 时按尺寸取 `2N² + 1`。更改贴目或上限会改变训练数据，做速度对照时保持一致。
+
+| 配置项 | 对照和加速方式 | 省略时 |
+| --- | --- | --- |
+| `board_impl` | `reference` 逐点试走，`fast` 跳过已证明合法的试走。实走、计分和位置超级劫规则相同 | `reference` |
+| `mcts_selection` | `full` 逐边打分，`ranked_root` 在真实根只比较已访问边和最优未访问边，保留全部着法 | `full` |
+| `inference_cache` | `full_prefix` 完整重算，`root_projection` 仅复用真实根投影，`branch_a` 另按节点保留动力学自注意力 K/V 和最终 Z | `branch_a` |
+
+三种模式均可另配 H₀ 缓存。旧配置中 `use_kv_cache` 的 `true`、`false` 分别对应 `branch_a`、`full_prefix`，同一张表内只能写一个缓存字段。旧实验按原配置续训。核对缓存实际使用时，查看 `encoder_cache.fixed` 的 `requested`、`actual` 和 `fallback_reason`。显存不足以容纳固定池时会告警并退回完整前缀。[显存预检](../src/model/cache_budget.cpp)
+
+`cuda_graphs = true` 可与 `root_projection` 或 `branch_a` 搭配，省略时关闭。它将同一段网络前向录好后重复执行，单次请求开始时需准备工作区。搭配 `full_prefix` 时应关闭。CPU 或显存不足时按实际可用方式运行。`graph.rows` 是真实根后缀的重放行数，其他小批量另计。查看 `graph.fallback_reason` 了解回退原因。[适用批量和释放边界](../src/model/README.md#用-cuda-graph-重放网络前向)
 
 正式调度在每次采棋时请求[首轮前的 Encoder 预算](../src/engine/协议.md#采集与导入)。在 `events.jsonl` 按 `run_id`、`request_id` 找 `event="encoder_cache"`，查看回收前后的设备空闲量、每槽容量及生效上限。若配置已开启，但额度为零或均分后每槽放不下一行，终端立即告警，并在 `kind="encoder_cache_warning"` 中记录原因。本批继续直接推理。主动配置 `encoder_cache_bytes = 0` 不触发该告警。
 
-有完局提交时，`collection_health` 记录缓存上限、命中率、每秒实走手数和实际认输率。同尺寸的完整批次达到并发数后，若缓存可用且请求数至少一万次、命中率低于 50%，或吞吐低于上个完整批次的一半，也会告警。补采和中断产生的短批不更新吞吐基准。上述告警都不改变搜索预算。
+有完局提交时，`collection_health` 记录缓存上限、命中率、每秒实走手数和实际认输率。请求了 CUDA Graph 却整批退回普通前向时，批末的终端和 `warnings` 会说明原因。单次输入超出已录制尺寸时只对该次使用普通前向。同尺寸的完整批次达到并发数后，若缓存可用且请求数至少一万次、命中率低于 50%，或吞吐低于上个完整批次的一半，也会告警。补采和中断产生的短批不更新吞吐基准。上述告警都不改变搜索预算。
 
 **计时。** 每次采棋的 `collection` 及整次运行的 `finish` 或 `failure` 在原计时边界同时记录单调耗时 `seconds` 和系统时间差 `wall_seconds`。`clock_delta_seconds` 等于前者减后者，正值表示单调计时更长。系统结束时间早于开始时间，或差值绝对值超过 5 秒与单调耗时的 0.1% 中较大者时，终端提示偏差。系统时间不可用时仅保留单调计时。
+
+**连续采棋与训练。** 在仓库根目录运行 `python -m xiaqi.throughput runs/实验名/events.jsonl`。只读日志，无需打开数据库或启动引擎。每条 `collection` 以单次请求为单位，包含最后一盘提交。`last_four_seconds`、`last_one_seconds` 从倒数第五、第二盘提交算到本批结束。`drain_seconds` 是收到引擎最终回复后至提交工作者排空的时间。这些区间互相重叠。
+
+只合并相同条件下 `status=complete` 的记录，用实走总手数或达标总手数除以总秒数。达标按该尺寸采棋默认门槛计算，另行指定的训练批次门槛须从棋谱重新统计。`slots` 是实际并发槽数。`backups_per_move` 只取实走，`root_backups` 还包含认输前最后一次搜索。核对正式吞吐时关闭 `profile_search`。`fallback` 表示回退，`incomplete_or_other_size` 包括补缺、提交不全和盘数与 `games_per_task` 不同的请求。[计时条件和复测方法](../docs/自博弈加速验收.md)
+
+`first_update` 从本次日志 `start` 计至首次更新的 `plan_update`，包含建库或恢复，起点在新配置预检之后。`cycle` 是同一进程中相邻两个计划末步之间的区间，列出期间的采棋状态。另列保存请求数 `save_requests` 和权重导出请求数 `export_requests`。核对保存条件和更新数后再比较。没有单调时间的旧运行标为 `unavailable`。
 
 时限、周期保存和吞吐都沿用单调时钟。整次运行从进入调度函数计到关库，终端总耗时还含排空日志。采棋从创建交付对象计到提交队列排空。起止对照不能确定哪种时钟更准，也可能漏掉区间内相互抵消的跳时。[测量实现](events.py) · [模拟时钟](schedule_test.py) · [采棋、中断和恢复测试](collection_test.py)
 
@@ -299,7 +320,7 @@ LibTorch 用 `engine.seed` 初始化模型，`Trainer` 独立持有同种子起�
 | [生命周期](run.py) · [时间与数量](schedule.py) · [任务边界](tasks.py) | [时钟、回填与保存](schedule_test.py) · [前台中断与故障](run_test.py) |
 | [选档和发布](checkpoints.py) · [离线维护](maintenance.py) · [事件日志](events.py) | [真实恢复与磁盘故障](run_test.py) · [协议故障](../src/engine/protocol_test.py) |
 | [通信](engine_client.py) · [提交](collection.py) · [回填](pool.py) | [三池回填](pool_test.py) · [混合闭环](collection_test.py) · [六种尺寸与换色](board_size_test.py) · [复盘](viewer/viewer_test.py) · [曲线](metrics/writer_test.py) |
-| [独立计时入口](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
+| [连续采训计时](throughput.py) · [固定根](search_benchmark.py) · [基准配置](benchmark.py) | [实验记录与复现](../docs/实验记录.md#复现命令) |
 
 [整盘基准](benchmark.py) 按默认尺寸的并发盘数建独立批次，每次请求都在数据库保留新序号，后续 `resume` 从下一个序号开始。带 `measured.toml` 的整盘基准若有未登记请求号的棋谱，拒绝继续采集或混合运行，保留原库和快照。基准按引擎配置计时，不运行调度器的自动认输校准。更新使用默认训练批量，记录全库水位，计划步数保持 0。需要训练但整组无可抽起点时停止补采并报错。`--updates 0` 只采集，保存第 0 步。只测根的 [search_benchmark](search_benchmark.py) 不建棋谱库。
 

@@ -26,6 +26,14 @@
 | `GoEnv`、`play`、`is_legal`、`legal_actions`、`resign`、`result` | [棋规与结果](go_env.h) | [落子、提子、超级劫和面积计分](go_env.cpp) | [从空盘实走的棋规用例](go_env_test.cpp) |
 | `board`、`board_history`、`to_play` | [盘面与借用期限](go_env.h) | [历史的提交](go_env.cpp) | [根观测使用方](../go_observation/README.md) |
 
+## 两种合法着枚举
+
+`GoEnv(rules)` 默认用 `BoardImpl::Reference`，对每个动作独立调用 `is_legal`。传入 `BoardImpl::Fast` 时，只替换 `legal_actions` 对空点的判断。两版仍按动作编号输出，停一手排在最后。
+
+例如轮到黑棋，D4 为空，旁边有空点，黑棋从未占过 D4。落下后至少有一口气，且历史上没有任何盘面在 D4 有黑子，可以直接收录。只在非终局使用这个充分条件。被提的点保留曾占标记，停一手不改标记。不满足条件时仍按原版试走、提子、判断自杀并逐盘核对位置超级劫。
+
+标记在落子成功后更新，随整个棋局复制。真实落子、计分、单点查询和独立复盘继续走完整规则。[六尺寸逐手对照](go_env_test.cpp) · [跨八帧的分支回提](../search_move/search_move_test.cpp)
+
 ## 走一盘五手棋
 
 ```cpp

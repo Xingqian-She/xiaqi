@@ -10,7 +10,10 @@ struct SelfPlayOptions {
     SelfPlaySearchOptions search;
     GoRules rules{kBoard9};  ///< 一次任务共用一套规则。更换尺寸时整体构造 GoRules 以取得对应的默认手数上限。
     int parallel_games = 32;
-    bool use_kv_cache = true;
+    BoardImpl board_impl = BoardImpl::Reference;
+    MctsSelection mcts_selection = MctsSelection::Full;
+    CacheMode inference_cache = CacheMode::Branch;  ///< 申请模式，实际分配和回退见 encoder_stats().fixed。
+    bool cuda_graphs = false;  ///< 复用真实根投影时可选。只重放前向，CPU 自动使用普通前向。
     BatchingOptions batching;
     bool profile = false;
     EncoderCacheOptions encoder_cache;
@@ -59,11 +62,19 @@ struct FinishedGame {
 
 using OnFinishedGame = std::function<void(FinishedGame)>;
 
+/// 仅 profile=true 时累计 CPU 毫秒。replay 包含规则分项、试走副本重置和叶结果交接。
+struct SearchTiming {
+    RuleTiming rules;
+    LegalStats root_actions;
+    PlayCounts root_plays;
+    double root_legal_ms = 0, select_ms = 0, replay_ms = 0, complete_ms = 0, finish_ms = 0;
+};
+
 /// 一次固定权重的采集。模型、随机种子源均由执行线程独占至析构。
 /// first_id 起的 games 个进程内编号由调用者预留。每槽每批至多一个根或叶。
 class SelfPlay {
 public:
-    /// 可选 probe_roots 为每盘提供与 options.rules 同尺寸的非终局起点，盘数、尺寸或终局状态不符抛 invalid_argument。
+    /// 可选 probe_roots 为每盘提供与 options 同尺寸、同棋盘实现的非终局起点。不符或盘数错误抛 invalid_argument。
     /// 各搜一手即完成，只计量、无完局交付。
     SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t model_step,
              uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots = {});
@@ -92,12 +103,13 @@ public:
     const std::vector<int64_t>& probe_backups() const { return probe_backups_; }
     /// 整树深度 -> 实际送交模型的新叶数，不含真实根、棋规终局和重复回传。
     const std::map<int64_t,int64_t>& new_leaves() const { return new_leaves_; }
-    const RuleTiming& rule_timing() const { return rule_timing_; }
+    const SearchTiming& timing() const { return timing_; }
     std::vector<uint64_t> active_ids() const;
 private:
     struct Game {
         Game(GoEnv start, uint64_t id, uint64_t seed, ResignOptions resign, std::optional<bool> eligible);
         GoEnv env;
+        LeafReplay replay;
         uint64_t id;
         std::mt19937_64 budget_rng, move_rng, noise_seeds;
         Resignation resignation;
@@ -134,7 +146,7 @@ private:
     std::vector<int64_t> backup_depths_;
     std::vector<int64_t> probe_backups_;
     std::map<int64_t,int64_t> new_leaves_;
-    RuleTiming rule_timing_;
+    SearchTiming timing_;
     std::optional<TrialReport> report_;
 };
 

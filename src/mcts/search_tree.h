@@ -12,6 +12,9 @@
 
 namespace xiaqi {
 
+/// Full 按编号扫描所有边。RankedRoot 在真实根只比较已访问边和先验最高的未访问边。
+enum class MctsSelection { Full, RankedRoot };
+
 struct SearchPrediction {
     /// 给 size 的每个动作分配一个零权重。交给搜索树前须至少设置一个正权重。
     explicit SearchPrediction(BoardSize size, float value = 0) : priors(size.action_count()), value(value) {}
@@ -63,7 +66,9 @@ public:
     /// 合法动作集须非空、无重复且编号有效，接受任意顺序。
     /// 根先验在合法边上归一化，若正权重全在非法点上则合法边均分。所有边从 N=Q=0 开始。
     /// 无效动作集、预测或限制抛 std::invalid_argument。
-    SearchTree(BoardSize size, std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits);
+    /// selection 只改变打分顺序。同分先看先验，再取较小动作编号。
+    SearchTree(BoardSize size, std::span<const ActionId> legal_actions, const SearchPrediction& root, SearchLimits limits,
+               MctsSelection selection = MctsSelection::Full);
     SearchTree(const SearchTree&) = delete;
     SearchTree& operator=(const SearchTree&) = delete;
 
@@ -107,7 +112,7 @@ public:
 private:
     struct Edge {
         SearchEdgeStats stats;
-        std::optional<std::size_t> child;
+        std::size_t child = 0;  // 0 是根编号，不可能成为子节点，表示尚未展开。
     };
     struct Node {
         float initial_value;  // 此节点执子方的模型预测或终局胜负。
@@ -123,12 +128,15 @@ private:
     Node make_node(const SearchPrediction&, std::span<const ActionId> legal,
                    bool at_depth_limit) const;
     std::size_t select_edge(const Node& node) const;
+    void rank_root();
     void backup(double value);
     void check_pending(const LeafRequest& request) const;
     void attach(Node node);
 
     BoardSize size_;
     SearchLimits limits_;
+    MctsSelection selection_;
+    std::size_t visited_root_edges_ = 0;  // RankedRoot 中已访问边恰为这个长度的前缀。
     double root_mean_ = 0;
     double root_visited_mass_ = 0;
     std::vector<Node> nodes_;  // 子节点及路径都用下标，扩容后仍有效。

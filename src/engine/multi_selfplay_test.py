@@ -39,12 +39,13 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
         self.root = Path(directory.name)
 
     async def test_nonconstant_model_matches_full_prefix_with_eviction_and_slot_reuse(self):
-        async def collect(cached, wait, *, encoder=True):
+        async def collect(mode, wait, *, encoder=True, fast=False, profile=False):
             cfg = settings()
             cfg["selfplay"].update(
-                max_depth=0, parallel_games=3, segment_length=2, budget_mode="mixed",
+                max_depth=0, parallel_games=3, segment_length=2, budget_mode="mixed", profile_search=profile,
                 fast_budget=2, slow_budget=96, slow_probability=.5, root_noise_fraction=.8,
-                root_noise_concentration=1., use_kv_cache=cached, encoder_batch_size=3,
+                root_noise_concentration=1., inference_cache=mode, encoder_batch_size=3,
+                board_impl="fast" if fast else "reference", mcts_selection="ranked_root" if fast else "full",
                 decoder_batch_size=2, encoder_batch_threshold=3, encoder_max_wait_rounds=wait,
                 encoder_cache_bytes=2 * 82 * 32 * 4 * 3 if encoder else 0,
             )
@@ -53,6 +54,12 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
                 stats = result(await engine.request("selfplay", games=7, collection_id=1,
                                                      review_games=list(range(6)), on_event=events.append))
                 result(await engine.request("save_and_quit"))
+            self.assertEqual(stats["encoder_cache"]["fixed"]["actual"], mode)
+            self.assertEqual(stats["board_impl"], cfg["selfplay"]["board_impl"])
+            self.assertEqual(stats["mcts_selection"], cfg["selfplay"]["mcts_selection"])
+            self.assertEqual("legal_calls" in stats, profile)
+            self.assertEqual("play_calls" in stats, profile)
+            self.assertEqual("search_cpu_ms" in stats, profile)
             if encoder:
                 self.assertGreater(stats["encoder_cache"]["evictions"], 0)
             else:
@@ -69,15 +76,49 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
             return rows, stats["root_backups"], scores
 
         # 同权重、同开局随机流，按开局序号对齐，允许物理分批和完局顺序改变。
-        reference, backups, expected = await collect(False, 0)
+        reference, backups, expected = await collect("full_prefix", 0)
         self.assertEqual(len(replay(reference)), 7)
-        for wait, encoder in ((0, True), (8, True), (8, False)):
-            rows, visits, actual = await collect(True, wait, encoder=encoder)
+        for mode, wait, encoder, fast in (("branch_a", 0, True, False), ("branch_a", 8, True, True),
+                                         ("branch_a", 8, False, False), ("root_projection", 8, True, True),
+                                         ("full_prefix", 0, True, True)):
+            rows, visits, actual = await collect(mode, wait, encoder=encoder, fast=fast)
+            if (mode, wait, encoder) == ("branch_a", 8, True):
+                self.assertEqual(await collect(mode, wait, fast=fast, profile=True), (rows, visits, actual))
             self.assertEqual(rows, reference)
             self.assertEqual(visits, backups)
             for index, (a, b) in enumerate(zip(actual, expected, strict=True)):
                 for x, y in zip(a, b, strict=True):
                     self.assertAlmostEqual(x, y, delta=1e-5, msg=f"wait={wait}, encoder={encoder}, turn={index}")
+
+    async def test_profile_identifies_the_real_and_copied_board_and_cache_mode_by_size(self):
+        cfg = two_sizes()
+        cfg["selfplay"].update(profile_search=True, board_impl="fast", mcts_selection="ranked_root")
+        cfg["selfplay"]["by_size"]["9"]["inference_cache"] = "root_projection"
+        cfg["selfplay"]["by_size"]["19"].update(board_impl="reference", mcts_selection="full")
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            selected = result(await engine.request("status"))["settings"]["by_size"]
+            for n, impl, selection, cache in [(9, "fast", "ranked_root", "root_projection"),
+                                               (19, "reference", "full", "full_prefix")]:
+                for cmd, args in [("search_probe", dict(prefixes=[[], [0]])), ("selfplay", dict(games=3))]:
+                    report = result(await engine.request(cmd, board_size=n, **args))
+                    for key, value in [("board_impl", impl), ("mcts_selection", selection), ("inference_cache", cache)]:
+                        self.assertEqual(selected[str(n)][key], value)
+                        self.assertEqual(report[key], value)
+                    self.assertEqual(report["encoder_cache"]["fixed"]["actual"], cache)
+                    self.assertEqual(report["legal_calls"]["root"][impl], report["prepared_roots"])
+                    self.assertEqual(report["play_calls"]["root"][impl], report["prepared_roots"])
+                    self.assertGreaterEqual(report["play_calls"]["leaf"][impl], report["legal_calls"]["leaf"][impl])
+                    for counts in report["play_calls"].values():
+                        self.assertEqual(counts["reference" if impl == "fast" else "fast"], 0)
+                    for counts in report["legal_calls"].values():
+                        self.assertGreater(counts[impl], 0)
+                        self.assertEqual(counts["reference" if impl == "fast" else "fast"], 0)
+                        self.assertEqual(counts["shortcuts"] > 0, impl == "fast")
+                    self.assertGreaterEqual(report["search_cpu_ms"]["replay"], report["rules_ms"])
+                    if cache == "root_projection":
+                        self.assertGreater(report["inference"]["root_reuses"], 0)
+                        self.assertEqual(report["encoder_cache"]["fixed"]["self_kv_bytes"], 0)
+            result(await engine.request("save_and_quit"))
 
     async def test_opt_in_encoder_budget_precedes_games_and_uses_active_slots(self):
         cfg = two_sizes()
@@ -129,6 +170,53 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stats["encoder_cache"]["requests"], stats["forwards"]["encoder"]["samples"])
             result(await engine.request("save_and_quit"))
 
+    async def test_cuda_graph_task_uses_updated_weights_and_reports_a_missing_projection(self):
+        cfg = settings()
+        cfg["engine"]["device"] = "cuda"
+        cfg["selfplay"].update(inference_cache="branch_a", cuda_graphs=True,
+                               board_impl="fast", mcts_selection="ranked_root")
+
+        async def play(engine, serial):
+            events = []
+            stats = result(await engine.request("selfplay", games=3, collection_id=serial,
+                                                review_games=[0], on_event=events.append))
+            events.sort(key=lambda e: e["opening_index"])
+            games = [dict(game_id=i+1, **e["game"]) for i,e in enumerate(events)]
+            return stats, games, events[0]["review"]["turns"][0]["root"]["v"]
+
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            before, games, _ = await play(engine, 1)
+            self.assertGreater(before["graph"]["rows"], 0)
+            self.assertEqual(result(await engine.request("add_games", games=games))["accepted"], [1, 2, 3])
+            self.assertEqual(result(await engine.request("train", steps=1))["completed_steps"], 1)
+            after, actual, value = await play(engine, 2)
+            self.assertNotEqual(before["model_version"], after["model_version"])
+            self.assertGreater(after["graph"]["rows"], 0)
+            self.assertFalse(after["graph"]["fallback_reason"])
+            for stats in (before, after):
+                self.assertLess(stats["allocated_after_release"], stats["peak_allocated_bytes"])
+                self.assertLess(stats["reserved_after_release"], stats["peak_reserved_bytes"])
+                self.assertGreaterEqual(stats["reserved_after_release"], stats["allocated_after_release"])
+            saved = result(await engine.request("save_and_quit"))
+
+        cfg["selfplay"].update(cuda_graphs=False, inference_cache="full_prefix")
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            result(await engine.request("load_checkpoint", mode="weights", path=saved["path"],
+                                        snapshot_id=saved["snapshot_id"]))
+            reference, expected, expected_value = await play(engine, 2)
+            self.assertEqual(reference["model_version"], after["model_version"])
+            self.assertEqual(expected, actual)
+            self.assertAlmostEqual(value, expected_value, delta=1e-5 + 1e-4 * abs(expected_value))
+            result(await engine.request("save_and_quit"))
+
+        cfg["selfplay"].update(cuda_graphs=True, inference_cache="root_projection", forward_reserve_bytes=1 << 50)
+        async with open_engine(self.root, cfg, lambda *_: None) as engine:
+            probe = result(await engine.request("search_probe", prefixes=[[]]))
+            self.assertEqual(probe["encoder_cache"]["fixed"]["actual"], "full_prefix")
+            self.assertEqual(probe["graph"]["fallback_reason"], "no_root_projection")
+            self.assertEqual(probe["graph"]["rows"], 0)
+            result(await engine.request("save_and_quit"))
+
     def test_preflight_rejects_bad_inactive_overrides(self):
         cfg = two_sizes()
         common = cfg["selfplay"]
@@ -143,6 +231,10 @@ class MultiSelfPlayTest(unittest.IsolatedAsyncioTestCase):
             ({"encoder_batch_threshold": 0}, "encoder_batch_threshold"),
             ({"encoder_max_wait_rounds": -1}, "encoder_max_wait_rounds"),
             ({"inference_batch_size": 2}, "inference_batch_size"),
+            ({"inference_cache": "branch"}, "inference_cache"),
+            ({"cuda_graphs": True, "inference_cache": "full_prefix"}, "cuda_graphs"),
+            ({"use_kv_cache": False, "inference_cache": "full_prefix"}, "use_kv_cache"),
+            ({"board_impl": "faster"}, "board_impl"), ({"mcts_selection": "top_k"}, "mcts_selection"),
             ([], "object"),
         ]:
             with self.subTest(fields=fields):

@@ -107,7 +107,9 @@ use_kv_cache = false
             other = selfplay_fields(cfg.engine_settings["selfplay"], 19)
             self.assertEqual((other["board_size"], other["parallel_games"], other["segment_length"]), (19, 2, 1))
             self.assertFalse(other["use_kv_cache"])
-            self.assertNotIn("komi", other)
+            self.assertNotIn("inference_cache", other)
+            self.assertEqual(other["komi"], 7.0)
+            self.assertEqual(cfg.selfplay["inference_cache"], "branch_a")
             other["segment_length"] = 99
             self.assertEqual(read_config(root, new=False), cfg)
             (root / "config.toml").write_bytes(source.replace(b"segment_length = 1", b"segment_length = 2"))

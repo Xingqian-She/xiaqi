@@ -8,8 +8,8 @@ namespace xiaqi::engine {
 namespace fs = std::filesystem;
 namespace {
 
-GoEnv probe_position(GoRules rules, const Json& history) {
-    GoEnv env(rules);
+GoEnv probe_position(GoRules rules, const Json& history, BoardImpl impl = BoardImpl::Reference) {
+    GoEnv env(rules,impl);
     if (!history.is_array()) throw std::invalid_argument("expected an action array");
     for (const auto& item : history) {
         if (!item.is_number_integer() || item < 0 || item >= env.board_size().action_count() || !env.play(item.get<int>()))
@@ -146,9 +146,12 @@ Json Session::end_selfplay() {
     Json result{{"completed_games",0}, {"model_step",step()}, {"model_version",version()}};
     if (!collection_) return result;
     result.update(collection_fields(*collection_));
+    const bool recorded_graphs = collection_->inference_stats().graph_max_rows > 0;
     collection_.reset();
     auto device = trainer_.model().device();
     if (device.is_cuda()) {
+        // 任务结束后图已销毁。把不同录制流留下的闲置块一次归还，不在搜索过程中清理。
+        if (recorded_graphs) at::accelerator::emptyCache();
         auto stats = at::accelerator::getDeviceStats(device.index());
         result["peak_allocated_bytes"] = stats.allocated_bytes[0].peak;
         result["peak_reserved_bytes"] = stats.reserved_bytes[0].peak;
@@ -265,7 +268,7 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         if (!args.at("prefixes").is_array()) throw std::invalid_argument("expected an array of probe histories");
         std::vector<GoEnv> roots;
         for (const auto& history : args.at("prefixes"))
-            roots.push_back(probe_position(options.rules,history));
+            roots.push_back(probe_position(options.rules,history,options.board_impl));
         int games = static_cast<int>(roots.size());
         if (!games) throw std::invalid_argument("empty probe");
         auto seed = settings_.selfplay_seed;

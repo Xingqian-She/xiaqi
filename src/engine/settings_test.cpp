@@ -18,6 +18,7 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
         ],
         "selfplay": {
             "board_size":19, "parallel_games":6, "fixed_budget":12,
+            "inference_cache":"root_projection", "board_impl":"fast",
             "encoder_batch_size":5, "decoder_batch_size":3, "encoder_batch_threshold":4, "encoder_max_wait_rounds":6,
             "temperature":1, "temperature_end":0.5, "resign_turns":4, "max_depth":7, "segment_length":3,
             "by_size": {
@@ -30,7 +31,8 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
                     "encoder_cache_bytes":8192, "forward_reserve_bytes":1024, "cache_across_moves":true,
                     "cache_lru":true, "trace_encoder":true, "profile_search":true, "use_kv_cache":false
                 },
-                "13": {"fixed_budget":14, "resign_turns":2, "encoder_batch_threshold":1, "encoder_max_wait_rounds":0}
+                "13": {"fixed_budget":14, "resign_turns":2, "encoder_batch_threshold":1, "encoder_max_wait_rounds":0,
+                       "board_impl":"reference", "mcts_selection":"ranked_root"}
             }
         }
     })"));
@@ -65,9 +67,13 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
     CHECK(large.encoder_cache.lru);
     CHECK(large.encoder_cache.trace);
     CHECK(large.profile);
-    CHECK_FALSE(large.use_kv_cache);
+    CHECK(large.inference_cache == CacheMode::FullPrefix);
+    CHECK(large.board_impl == BoardImpl::Fast);
 
     const auto& middle = settings.selfplay_for(BoardSize{13});
+    CHECK(middle.inference_cache == CacheMode::RootProjection);
+    CHECK(middle.board_impl == BoardImpl::Reference);
+    CHECK(middle.mcts_selection == MctsSelection::RankedRoot);
     CHECK(middle.batching.encoder_trigger() == 1);
     CHECK(middle.batching.encoder_max_wait_rounds == 0);
     CHECK(middle.search.fixed_budget == 14);
@@ -75,6 +81,9 @@ TEST_CASE("board overrides start from common selfplay fields even when the defau
     CHECK(middle.search.temperature_end == 0.5);
     CHECK(middle.search.segment_length == 3);
     const auto& small = settings.selfplay_for(kBoard9);
+    CHECK(small.mcts_selection == MctsSelection::Full);
+    CHECK(small.inference_cache == CacheMode::RootProjection);
+    CHECK(effective_settings(settings).at("by_size").at("13").at("inference_cache") == "root_projection");
     CHECK(small.rules.max_moves == 163);
     CHECK(small.parallel_games == 6);
     CHECK(small.batching.encoder_batch_size == 5);

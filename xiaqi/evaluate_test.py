@@ -50,7 +50,7 @@ class EvaluationTest(ExperimentCase):
         self.create()
         source = Path("xiaqi/configs/small.toml").read_text()
         path = self.runs / "draw.toml"
-        path.write_text(source.replace("max_moves = 6", "max_moves = 6\nkomi = 0")
+        path.write_text(source.replace("komi = 7.0", "komi = 0")
                         .replace("seed = 42", "seed = 42\nselfplay_seed = 43"))
         self.run_cli("new", "other", "--config", str(path), "--init-only")
         with locked_experiment("other") as exp, open_database(exp) as store:

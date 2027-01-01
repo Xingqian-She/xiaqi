@@ -18,6 +18,7 @@ from .events import EventLog
 from .experiment import DEFAULT_CONFIG, RunConfig, locked_experiment, parse_config, read_config, validate_engine
 from .pool import refill_from_database
 from .replay import replay
+from .throughput import check_cache
 
 
 async def benchmark_config(root: Path, source: Path) -> tuple[RunConfig, Message]:
@@ -106,25 +107,6 @@ async def probe_roots(engine: EngineClient, prefixes: list[list[int]]) -> Messag
     if len(backups) != len(prefixes) or min(backups) < 1 or sum(backups) != result["root_backups"]:
         raise RuntimeError("固定局面逐根回传数与总数不符")
     return result
-
-
-def check_cache(result: Message) -> None:
-    """核对完整请求已执行的编码行、读出次数、动力学组数及固定池净字节。"""
-    cache = result["encoder_cache"]
-    if (result["forwards"]["encoder"]["samples"] != cache["requests"] - cache["hits"]
-            or cache["peak_bytes"] > cache["limit_bytes"]):
-        raise RuntimeError("Encoder 前向行数或缓存字节计数不符")
-    fixed = cache["fixed"]
-    branch = fixed["actual"] == "branch_a"
-    if (sum(fixed[key] for key in ("self_kv_bytes", "z_bytes", "root_kv_bytes")) != result["cache_bytes"]
-            or bool(fixed["fallback_reason"]) != (fixed["requested"] != fixed["actual"])):
-        raise RuntimeError("推理缓存实际模式或字节计数不符")
-    detail = result["inference"]
-    boards = result["prepared_roots"] + sum(detail["new_leaves"].values())
-    groups = sum((int(depth) + 1) * count for depth, count in detail["local_depths"].items())
-    if (boards != result["forwards"]["prediction"]["samples"] or boards != sum(detail["local_depths"].values())
-            or detail["dynamics_groups"] != (boards if branch else groups)):
-        raise RuntimeError("预测棋盘或动力学有效组计数不符")
 
 
 def measured_config(original: str, measurement: Message, *, budget_mode: str) -> str:

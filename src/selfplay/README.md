@@ -30,6 +30,12 @@ while (task.completed() < 3) {
 
 调用方在任务存活期间独占模型及种子源。每盘使用独立 RNG，每手通过 `draw_search_limits` 抽预算，两条推理路径均复用 `finish_search_move`。任务内换根或新局接替时复用同一物理槽，任务结束时整池析构。完成一盘即向同步回调交付棋谱，数据库分配的 `game_id` 在 Python 确认 COMMIT 后才可用于回填。[引擎任务与回执](../engine/README.md) · [逐盘交付](../../xiaqi/collection.py)
 
+## 切换实现与计时
+
+在 [SelfPlayOptions](selfplay.h) 里分别设置 [棋盘枚举](../go_env/README.md#两种合法着枚举)、[根选边](../mcts/README.md#两种选边顺序)和[推理缓存](../model/README.md#分支推理与槽位)。自对弈和固定局面探测共用选项。手工提供探测起点时，须用相同的棋盘实现构造。独立换色评测和棋谱复盘沿用原规则和全量选边。
+
+开启 `profile_search` 后，`legal_calls.root` 和 `legal_calls.leaf` 区分实际运行的参考与快速枚举。`play_calls` 分开统计实走和试走的落子手数。快速版另计待查空点和直接收录数。主机时间 `search_cpu_ms.replay` 含试走空间重置、复制、试走、枚举、换段观测和结果交接，整盘结束时释放的工作区不在其中。它覆盖 `rule_timing_ms`，两者不能相加。正常测速关闭分项计时。[完整回执](../engine/协议.md#合批统计)
+
 ## 跨盘合批
 
 [SelfPlay](selfplay.h) 持有每盘的真实局面、搜索树和当前叶。[InferenceBatches](batching.h) 只在一次固定权重、固定尺寸的任务内调度。一次 `advance` 是一轮，可能包含多次模型前向。执行线程在轮与轮之间处理停止请求。

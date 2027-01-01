@@ -5,17 +5,16 @@ import asyncio
 import json
 from pathlib import Path
 from statistics import median
-from time import monotonic
 
 from .benchmark import benchmark_config, probe_roots
 from .checkpoints import Snapshot, publish
 from .engine_client import open_engine, result
-from .events import EventLog
+from .events import Elapsed, EventLog
 from .experiment import DEFAULT_CONFIG, locked_experiment
 
 
 async def benchmark(name: str, source: Path, prefixes: Path | None, repeats: int) -> None:
-    """新实验从第零步开始。只预热一次，记录每次计时和峰值，结束时保留完整快照。
+    """新实验从第零步开始。只预热一次，逐次记录双时钟计时和峰值，结束时保留完整快照。
 
     prefixes 为 JSON 二维动作数组，每个并发槽一个非终局起点，缺省全空盘。
     预算、深度、缓存和 profile_search 全部来自 source。非法参数、回传或缓存计数异常会报错。
@@ -33,12 +32,13 @@ async def benchmark(name: str, source: Path, prefixes: Path | None, repeats: int
                 warmup = await probe_roots(engine, roots)
                 times = []
                 for _ in range(repeats):
-                    start = monotonic()
+                    timer = Elapsed()
                     data = await probe_roots(engine, roots)
-                    times.append(monotonic() - start)
+                    interval = timer.measure("固定根搜索")
+                    times.append(interval["seconds"])
                     if data["root_backups"] != warmup["root_backups"] or data["prepared_roots"] != n:
                         raise RuntimeError("同种子根搜索预算不一致")
-                    log.write("probe", dict(seconds=times[-1], **data))
+                    log.write("probe", dict(**interval, **data))
                 seconds = median(times)
                 summary = dict(seconds=seconds, repetitions=times,
                                backups_per_second=data["root_backups"] / seconds, **data)

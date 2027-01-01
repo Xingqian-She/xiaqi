@@ -31,7 +31,7 @@ struct CachedGroup {
 
 struct ForwardCounts {
     int64_t batches = 0, samples = 0;
-    std::map<int64_t,int64_t> batch_sizes;  ///< 实际行数 -> 物理前向次数，只记录出现过的批量。
+    std::map<int64_t,int64_t> batch_sizes;  ///< 有效行数 -> 前向次数，不计图重放的额外填充行。
     double milliseconds = 0;  ///< 仅 profile 模式测量；CUDA 上使用当前流事件。
 };
 struct InferenceStats {
@@ -39,7 +39,20 @@ struct InferenceStats {
     ForwardCounts dynamics, prediction, gather, write;
     int64_t dynamics_groups = 0, padded_groups = 0, history_padding = 0;
     int64_t root_reuses = 0, segment_roots = 0;
+    int64_t slot_views = 0, slot_gathers = 0;  ///< 复用真实根投影的视图和按编号收集批数，图重放始终按编号收集。
+    int64_t graph_batches = 0, graph_rows = 0, graph_padding = 0;  ///< 真实根后缀重放批数、有效行和额外填充行。
+    int64_t graph_encoded = 0, graph_roots = 0, graph_segment_prefixes = 0;  ///< 精确行数重放的编码、起段与新段后缀行。
+    int graph_max_rows = 0, graph_max_groups = 0;  ///< 真实根后缀重放的行数和段内组数上限，未启用时为 0。
+    int graph_exact_rows = 0;  ///< 其他三类重放的行数上限。超过上限就按实际形状直接前向。
+    double graph_setup_ms = 0;  ///< 本任务录制耗时，计入请求总耗时。
+    std::string graph_fallback;  ///< 请求了重放却未启用时的原因。
     std::map<int64_t,int64_t> leaf_depths;  ///< 段内深度 -> 实际读出的棋盘数，含真实根和段根。
+};
+
+struct InferenceOptions {
+    bool profile = false;  ///< 分项计时会同步设备，只供诊断。
+    bool cuda_graphs = false;  ///< 仅复用真实根投影的模式可启用。
+    int64_t forward_reserve_bytes = kDefaultForwardReserve;  ///< 非负，固定池和图工作区外的前向预留。
 };
 
 /// 一次采集任务独占模型的推理上下文。调用方保持模型、设备、权重稳定，所有方法串行。
@@ -50,8 +63,11 @@ public:
     /// board_size 为正奇数，槽数、预算和单段动作上限 max_prefix_length 均为正，非法时抛
     /// std::invalid_argument。整树可跨越任意多个段。CUDA 在固定池分配前检查前向和运行余量，
     /// 放不下则按 cache_budget() 记录的原因退回完整前缀。profile 仅用于分项计时。
+    /// cuda_graphs 用于 RootProjection 和 Branch。任务持有录制用的固定输入、输出和工作区，析构时一并释放。
+    /// 录制期间独占设备执行。CPU 或余量不足时改用普通前向，原因记录在 stats().graph_fallback。
     SearchInference(PolicyValueModel& model, int board_size, int slots, int max_budget, int max_prefix_length,
-                    CacheMode mode, bool profile = false, int64_t forward_reserve_bytes = kDefaultForwardReserve);
+                    CacheMode mode, InferenceOptions options = {});
+    ~SearchInference();
     SearchInference(const SearchInference&) = delete;
     SearchInference& operator=(const SearchInference&) = delete;
 
@@ -79,13 +95,16 @@ public:
     const CacheBudget& cache_budget() const { return budget_; }
     int64_t cache_bytes() const { return budget_.allocated(); }
 private:
+    struct DecodeIndices;
+    struct DecodedRows;
+    struct BatchGraph;
+    void prepare_graphs();
+    DecodedRows run_network(const torch::Tensor& memory, const DecodeIndices& index, const torch::Tensor& cross,
+                            InferenceStats& stats, bool profile);
     void check(InferenceRoot root) const;
     ModelOutput decode_batch(std::span<const int> slots, std::span<const BranchInput> leaves,
-                             const torch::Tensor& memory, const torch::Tensor& cross);
+                             const torch::Tensor& memory);
     torch::Tensor project(const torch::Tensor& memory);
-    torch::Tensor append(std::span<const int> slots, std::span<const BranchInput> leaves,
-                         const torch::Tensor& memory, const torch::Tensor& cross, const Prefix& prefix,
-                         const RotaryAngles& latent, const torch::Tensor& visible);
     PolicyValueModel& model_;
     int side_, slots_, depth_;
     int64_t capacity_;
@@ -95,9 +114,10 @@ private:
     int64_t prepared_ = 0;
     PositionTable positions_;
     CacheBudget budget_;
-    torch::Tensor self_kv_, z_, cross_kv_;
+    torch::Tensor self_kv_, z_, cross_kv_, rows_;
     bool profile_;
     InferenceStats stats_;
+    std::vector<std::unique_ptr<BatchGraph>> graphs_;
     // 节点号至多为 int 类型的预算。段根指向自身，未写入的位置不能作为祖先。
     struct PrefixLink { int parent = -1, action = -1; };
     std::vector<std::vector<PrefixLink>> prefixes_;

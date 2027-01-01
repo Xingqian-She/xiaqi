@@ -17,6 +17,35 @@ void checked(const Json& object, const char* section) {
     if (!object.empty()) throw std::invalid_argument(std::string("unknown option: ") + section + "." + object.begin().key());
 }
 
+constexpr std::pair<BoardImpl,const char*> boards[] = {
+    {BoardImpl::Reference,"reference"}, {BoardImpl::Fast,"fast"}
+};
+constexpr std::pair<MctsSelection,const char*> selections[] = {
+    {MctsSelection::Full,"full"}, {MctsSelection::RankedRoot,"ranked_root"}
+};
+constexpr std::pair<CacheMode,const char*> modes[] = {
+    {CacheMode::FullPrefix,"full_prefix"}, {CacheMode::RootProjection,"root_projection"}, {CacheMode::Branch,"branch_a"}
+};
+
+template<class T, size_t N>
+void choice(Json& object, const char* key, T& value, const std::pair<T,const char*> (&names)[N]) {
+    if (!object.contains(key)) return;
+    const auto text = take<std::string>(object,key);
+    for (const auto& [mode,name] : names) {
+        if (text == name) {
+            value = mode;
+            return;
+        }
+    }
+    throw FieldError(key,"unknown implementation: " + text);
+}
+
+template<class T, size_t N>
+const char* name_of(T value, const std::pair<T,const char*> (&names)[N]) {
+    for (const auto& [mode,name] : names) if (mode == value) return name;
+    throw std::logic_error("invalid implementation");
+}
+
 ReplayBufferConfig read_pool(Json pool) {
     ReplayBufferConfig config{take<int64_t>(pool, "target_windows"), take<int64_t>(pool, "min_train_windows")};
     checked(pool, "pool");
@@ -60,7 +89,15 @@ void apply_selfplay(Json p, SelfPlayOptions& options) {
     option(p, "resign_threshold", resign.threshold);
     option(p, "resign_turns", resign.turns);
     option(p, "resign_disable_probability", resign.disable_probability);
-    option(p, "use_kv_cache", options.use_kv_cache);
+    choice(p,"board_impl",options.board_impl,boards);
+    choice(p,"mcts_selection",options.mcts_selection,selections);
+    if (p.contains("use_kv_cache")) {
+        if (p.contains("inference_cache"))
+            throw FieldError("inference_cache","cannot combine with use_kv_cache in the same table");
+        options.inference_cache = take<bool>(p,"use_kv_cache") ? CacheMode::Branch : CacheMode::FullPrefix;
+    }
+    choice(p,"inference_cache",options.inference_cache,modes);
+    option(p,"cuda_graphs",options.cuda_graphs);
     option(p, "max_moves", options.rules.max_moves);
     option(p, "komi", options.rules.komi);
     if (p.contains("temperature_end")) search.temperature_end = take<double>(p, "temperature_end");
@@ -101,6 +138,16 @@ void read_batch_sizes(Json& object, StepOptions& options) {
     options.mini_batch_size = take<int64_t>(object, "mini_batch_size");
 }
 }  // namespace
+
+const char* cache_mode_name(CacheMode mode) {
+    return name_of(mode,modes);
+}
+
+Json implementation_fields(const SelfPlayOptions& options) {
+    return {{"board_impl",name_of(options.board_impl,boards)},
+            {"mcts_selection",name_of(options.mcts_selection,selections)},
+            {"inference_cache",cache_mode_name(options.inference_cache)},{"cuda_graphs",options.cuda_graphs}};
+}
 
 const SelfPlayOptions& Settings::selfplay_for(BoardSize size) const {
     const auto it = selfplay_by_size.find(size.side());

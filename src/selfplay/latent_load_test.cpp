@@ -5,6 +5,7 @@
 #include <ATen/DeviceAccelerator.h>
 #include <c10/core/InferenceMode.h>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <torch/cuda.h>
 #include <chrono>
 #include <iostream>
@@ -153,6 +154,8 @@ void fill_encodings(EncoderCache& cache, const Roots& roots) {
 }
 
 TEST_CASE("all 19232 branch slots and the entire H0 allowance survive two transitions from training") {
+    const bool graphs = GENERATE(false,true);
+    CAPTURE(graphs);
     torch::manual_seed(42);
     Trainer trainer({},torch::kCUDA,{.warmup_steps=30},42);
     auto device = trainer.model().device();
@@ -191,8 +194,9 @@ TEST_CASE("all 19232 branch slots and the entire H0 allowance survive two transi
         at::accelerator::resetPeakStats(device.index());
         {
             c10::InferenceMode guard;
-            SearchInference arena(trainer.model(),9,games,budget,5,CacheMode::Branch);
+            SearchInference arena(trainer.model(),9,games,budget,5,CacheMode::Branch,{.cuda_graphs=graphs});
             REQUIRE(arena.cache_budget().actual == CacheMode::Branch);
+            REQUIRE(arena.stats().graph_fallback.empty());
             REQUIRE(arena.cache_budget().self_kv == nodes*96*1024);
             REQUIRE(arena.cache_budget().z == nodes*8*1024);
             REQUIRE(arena.cache_budget().root_kv == games*1968*1024);
@@ -206,9 +210,11 @@ TEST_CASE("all 19232 branch slots and the entire H0 allowance survive two transi
             REQUIRE(arena.stats().prediction.samples == nodes);
             REQUIRE(arena.stats().preparation.samples == games);
             REQUIRE(arena.stats().root_reuses == nodes-games);
+            REQUIRE(arena.stats().graph_rows == (graphs ? nodes-games : 0));
             fill_encodings(cache,roots);
+            REQUIRE(arena.stats().graph_encoded == (graphs ? 1 : 0));
             check_last(trainer.model(),arena,memory,trace,tree.back());
-            std::cout << "cycle=" << cycle << " nodes=" << arena.stats().write.samples
+            std::cout << "cycle=" << cycle << " graphs=" << graphs << " nodes=" << arena.stats().write.samples
                       << " fixed=" << arena.cache_bytes() << " encoded=" << arena.stats().encoder.samples
                       << " h0=" << cache.stats().peak << " evictions=" << cache.stats().evictions
                       << " free_before=" << before.free << " free_full=" << cache_memory(device).free;
@@ -239,15 +245,21 @@ TEST_CASE("replay identical 32 by 600 leaf requests with and without root projec
     auto tree = paths();
     auto memory = model.encode(roots.observations.to(model.device()));
     ModelOutput reference;
-    std::array modes{CacheMode::FullPrefix,CacheMode::RootProjection,CacheMode::Branch};
-    for (int round=0; round<4; ++round) {
-        for (auto mode : modes) {
-            SearchInference arena(model,9,games,budget,5,mode);
+    struct Variant { const char* name; CacheMode mode; bool graphs = false; };
+    std::array modes{Variant{"full",CacheMode::FullPrefix}, Variant{"root",CacheMode::RootProjection},
+                     Variant{"A",CacheMode::Branch}, Variant{"graph",CacheMode::RootProjection,true},
+                     Variant{"A_graph",CacheMode::Branch,true}};
+    for (size_t round=0; round<=modes.size(); ++round) {
+        for (auto [name,mode,graphs] : modes) {
+            SearchInference arena(model,9,games,budget,5,mode,{.cuda_graphs=graphs});
             REQUIRE(arena.cache_budget().actual == mode);
             auto trace = replay_tree(arena,memory,roots.slots,tree,false);
             if (!reference.logits.defined()) reference = trace.outputs;
             const auto& stats = arena.stats();
             REQUIRE(stats.prediction.samples == nodes);
+            REQUIRE(stats.graph_rows == (graphs ? nodes-games : 0));
+            REQUIRE(stats.write.samples == (mode == CacheMode::Branch ? nodes : 0));
+            if (graphs && mode == CacheMode::Branch) check_last(model,arena,memory,trace,tree.back());
             REQUIRE(stats.preparation.samples == (mode == CacheMode::FullPrefix ? nodes : games));
             REQUIRE(stats.dynamics_groups == (mode == CacheMode::Branch ? nodes : games*(1+40*(2+6+16+40))));
             auto error = [&](const auto& actual, const auto& expected) {
@@ -256,11 +268,11 @@ TEST_CASE("replay identical 32 by 600 leaf requests with and without root projec
                 REQUIRE(torch::allclose(actual,expected,1e-4,1e-5));
                 return max;
             };
-            const auto name = mode == CacheMode::Branch ? "A" : mode == CacheMode::FullPrefix ? "full" : "root";
             const auto logits = error(trace.outputs.logits,reference.logits), v = error(trace.outputs.v,reference.v);
             std::cout << "round=" << round << " mode=" << name << " groups=" << stats.dynamics_groups
                       << " boards=" << stats.prediction.samples << " projections=" << stats.preparation.samples
-                      << " seconds=" << trace.seconds << " max_logit_error=" << logits << " max_v_error=" << v << std::endl;
+                      << " graph_setup_ms=" << stats.graph_setup_ms << " seconds=" << trace.seconds
+                      << " max_logit_error=" << logits << " max_v_error=" << v << std::endl;
         }
         std::rotate(modes.begin(),modes.begin()+1,modes.end());
     }

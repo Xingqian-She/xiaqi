@@ -10,6 +10,7 @@ from .experiment import locked_experiment
 from .run import run_experiment
 from .run_test import ExperimentCase, foreground
 from .tasks import Tasks
+from .throughput import measurements
 from .viewer.archive import Archive
 
 DEMO = Path("xiaqi/configs/plan_demo.toml")
@@ -55,6 +56,41 @@ class PlanRunTest(ExperimentCase):
     def collections(self):
         return [(r["model_step"], r["board_size"], r["committed"])
                 for r in self.last_run() if r["kind"] == "collection"]
+
+    def test_throughput_uses_complete_collections_and_adjacent_training_boundaries(self):
+        self.run_cli("new", "go", "--config", "xiaqi/configs/small.toml", "--mode", "mixed", "--steps", "4")
+        events = self.last_run()
+        reports = list(measurements(events))
+        batches = [r for r in reports if r["kind"] == "collection"]
+        first, = [r for r in reports if r["kind"] == "first_update"]
+        cycle, = [r for r in reports if r["kind"] == "cycle"]
+        updates = [r["monotonic"] for r in events if r["kind"] == "plan_update"]
+        self.assertEqual(first["seconds"], updates[0] - events[0]["monotonic"])
+        self.assertEqual(cycle["seconds"], updates[3] - updates[1])
+        self.assertEqual(cycle["updates"], 2)
+        self.assertEqual((cycle["save_requests"], cycle["export_requests"]), (0, 0))
+        self.assertTrue(batches)
+        for batch in batches:
+            self.assertEqual(batch["status"], "complete")
+            self.assertEqual(batch["moves"], batch["qualified_moves"])
+            self.assertEqual(batch["moves"] * 4, batch["root_backups"])
+            self.assertEqual(batch["backups_per_move"], 4)
+            self.assertEqual(batch["resignations"], 0)
+            self.assertFalse(batch["profile_search"])
+            self.assertGreater(batch["slots"], 0)
+            self.assertLessEqual(0, batch["drain_seconds"])
+            self.assertLessEqual(batch["drain_seconds"], batch["seconds"])
+        older = [dict(kind="start", run_id="old"), dict(kind="finish", run_id="old")]
+        self.assertEqual(list(measurements(older + events)),
+                         [dict(kind="unavailable", run_id="old", reason="missing_monotonic"), *reports])
+        receipt = next(r for r in events if r["kind"] == "collection")
+        graph = receipt["graph"]
+        graph["fallback_reason"] = "not_cuda"
+        self.assertEqual(next(measurements(events))["status"], "fallback")
+        graph["fallback_reason"] = ""
+        receipt["simulations"] += 1
+        with self.assertRaisesRegex(ValueError, "回传"):
+            list(measurements(events))
 
     def test_joint_stop_after_backward_then_finish_and_cross_boundary(self):
         self.setup_plan()

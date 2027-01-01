@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <random>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -185,6 +186,72 @@ TEST_CASE("positional superko finds a three-ko cycle beyond eight frames with op
           "B1 pass Q1 B17 pass A1 pass R1", "A17", "B17");
     check(BoardSize{19}, "A2 A1 T2 T1 A19 A18 C19 C1 B18 B2 pass R1 pass S2",
           "B1 pass S1 B19 pass A1 pass T1", "A19", "B19");
+}
+
+TEST_CASE("fast enumeration agrees with independent trials through capture, pass and long histories") {
+    for (auto side : kBoardSides) {
+        CAPTURE(side);
+        BoardSize size{side};
+        GoRules rules{.board_size=size,.komi=6.5};
+        std::mt19937 rng(100 + side);
+        GoEnv reference(rules), fast(rules,BoardImpl::Fast);
+        LegalStats calls;
+        auto legal = fast.legal_actions(&calls);
+        REQUIRE(calls.shortcuts == size.points());
+        while (!reference.result()) {
+            CAPTURE(reference.move_count());
+            const auto expected = reference.legal_actions();
+            REQUIRE(legal == expected);
+            REQUIRE(std::ranges::equal(fast.board_history(),reference.board_history()));
+            REQUIRE(fast.to_play() == reference.to_play());
+            REQUIRE_FALSE(fast.result());
+            const auto move = expected.size() == 1 || reference.move_count()%37 == 12
+                ? size.pass() : expected[rng()%(expected.size()-1)];
+            REQUIRE(reference.play(move));
+            REQUIRE(fast.play(move));
+            legal = fast.legal_actions(&calls);
+        }
+        REQUIRE(fast.result());
+        CHECK(legal.empty());
+        CHECK(calls.reference == 0);
+        CHECK(calls.fast == reference.move_count());
+        CHECK(calls.shortcuts < calls.empty_points);
+        CHECK(std::ranges::equal(fast.board_history(),reference.board_history()));
+        CHECK(fast.to_play() == reference.to_play());
+        CHECK(fast.result()->reason == reference.result()->reason);
+        CHECK(fast.result()->black_margin == reference.result()->black_margin);
+        CHECK(fast.result()->black_result == reference.result()->black_result);
+    }
+}
+
+TEST_CASE("a captured point with empty neighbours is still checked against the entire history") {
+    GoEnv game({kBoard9},BoardImpl::Fast);
+    // 白 A2 提黑 A1，白再占 A1。黑 A3 提掉三颗白子，A1 和两侧都重新空出。
+    play_line(game,"A1 B1 C1 A2 B2 A1 A3 pass");
+    LegalStats calls;
+    const auto legal = game.legal_actions(&calls);
+    CHECK(legal.front() == vertex(kBoard9,"A1"));
+    CHECK(calls.empty_points == 78);
+    CHECK(calls.shortcuts == 77);
+}
+
+TEST_CASE("fast enumeration rejects suicide, immediate ko, occupied points and finished games") {
+    GoEnv env({kBoard9},BoardImpl::Fast);
+    play_line(env,"A2 A1 pass C1 pass B2 B1");
+    check_rejected(env,vertex(kBoard9,"A1"));
+    check_rejected(env,vertex(kBoard9,"B1"));
+    check_rejected(env,kBoard9.pass()+1);
+    play_line(env,"J9 H9 A1");
+    check_rejected(env,vertex(kBoard9,"B1"));
+    CHECK(env.resign());
+    CHECK(env.legal_actions().empty());
+    CHECK_FALSE(env.result()->black_margin.has_value());
+    GoEnv suicide({kBoard9},BoardImpl::Fast);
+    play_line(suicide,"A2 J9 B1");
+    check_rejected(suicide,vertex(kBoard9,"A1"));
+    GoEnv limit({.board_size=kBoard9,.max_moves=2},BoardImpl::Fast);
+    play_line(limit,"pass pass");
+    check_score(limit,EndReason::TwoPasses,-1,-7);
 }
 
 TEST_CASE("two passes on an empty board award only komi and close the game") {

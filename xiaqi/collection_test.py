@@ -13,6 +13,7 @@ from .benchmark import benchmark as benchmark_games
 from .benchmark import cache_report, measured_config, sample_counts, shadow_misses
 from .checkpoints import latest
 from .collection import GameDelivery
+from .throughput import measurements
 from .database import GameStore, Round, open_database
 from .database.store_test import TWO_PASSES
 from .engine_client import open_engine
@@ -98,8 +99,7 @@ class CollectionTest(ExperimentCase):
             self.assertEqual([r["model_step"] for r in events if r["kind"] == "after_update_probe"], [2])
 
     def test_benchmark_stops_when_refill_makes_no_progress(self):
-        source = Path(self.config({"max_moves = 6": """max_moves = 1
-komi = 82
+        source = Path(self.config({"komi = 7.0": "komi = 82", "max_moves = 6": """max_moves = 1
 resign_enabled = true
 resign_threshold = -0.95
 resign_turns = 1
@@ -127,7 +127,6 @@ resign_disable_probability = 0.0"""}))
         config = Path("xiaqi/configs/small.toml")
         # 两个实验最终手数上限都是 6。左方还覆盖默认尺寸的预算、并发盘数和缓存追踪。
         left = Path(self.config({"max_moves = 6": """max_moves = 10
-komi = 7.0
 [selfplay.by_size."9"]
 max_moves = 6
 parallel_games = 1
@@ -142,6 +141,11 @@ trace_encoder = true"""}))
             measured = tomllib.loads((self.runs / "left/measured.toml").read_text())["benchmark"]
             self.assertEqual((measured["budget_mode"], measured["games"]), ("mixed", 1))
             asyncio.run(benchmark_roots("right", config, prefixes=None, repeats=1))
+            rows = [json.loads(line) for line in (self.runs / "right/events.jsonl").read_text().splitlines()]
+            probe, = [e for e in rows if e["kind"] == "probe"]
+            summary, = [e for e in rows if e["kind"] == "probe_summary"]
+            self.assertEqual(summary["repetitions"], [probe["seconds"]])
+            self.assertAlmostEqual(probe["seconds"] - probe["wall_seconds"], probe["clock_delta_seconds"])
             before = (self.runs / "left/checkpoints/latest.json").read_bytes()
             report = asyncio.run(evaluate("left", "go", games=1))
             self.assertEqual((report["step"], report["roots"]), (0, 2))
@@ -295,6 +299,9 @@ board_size = 9"""})
                              ("resignation", -1, 0, ""))
         result = next(e for e in self.last_run() if e["kind"] == "collection")
         self.assertEqual((result["root_backups"], result["simulations"]), (8, 0))
+        report, = measurements(self.last_run())
+        self.assertEqual((report["resignations"], report["qualified_moves"]), (2, 0))
+        self.assertIsNone(report["backups_per_move"])
         archive = Archive(self.root)
         item, = archive.rounds()
         self.assertEqual(item["resignation"]["natural"]["games"], 0)
@@ -395,6 +402,19 @@ board_size = 9"""})
         health, = [r for r in self.last_run() if r["kind"] == "collection_health"]
         self.assertEqual((health["encoder_bytes"], health["warnings"]), (0, []))
 
+    def test_cpu_reports_graph_fallback_and_still_commits_games(self):
+        cfg = self.config({"cuda_graphs = false": "cuda_graphs = true"})
+        out = self.run_cli("new", "go", "--config", cfg, "--mode", "collect", "--games", "2")
+        events = self.last_run()
+        report, = measurements(events)
+        self.assertEqual((report["status"], report["fallback_reason"], report["committed"]), ("fallback", "not_cuda", 2))
+        self.assertEqual(report["actual_cache"], "branch_a")
+        health, = [r for r in events if r["kind"] == "collection_health"]
+        warning, = health["warnings"]
+        self.assertIn("CUDA Graph", warning)
+        self.assertIn("CPU", warning)
+        self.assertIn(warning, out)
+
     def test_collect_only_interrupt_drains_second_request_and_uses_no_training_resources(self):
         # 至少两手才能在下一盘的根批结束后仍有在途搜索。一手上限会在根批内直接按棋规完局。
         cfg = self.config({"parallel_games = 2": "parallel_games = 1", "max_moves = 6": "max_moves = 2"})
@@ -439,7 +459,7 @@ board_size = 9"""})
             wait("inference_started 1")
             os.write(fd, b"\x03")
             self.assertEqual(proc.wait(timeout=35), 0)
-        log = self.last_run()
+        first_log = log = self.last_run()
         first, = [r for r in log if r["kind"] == "collection"]
         self.assertEqual((first["started_games"], first["committed"], first["batching"]["pending"]), (3, 1, 1))
         cache = first["encoder_cache"]
@@ -456,6 +476,10 @@ board_size = 9"""})
         self.assertEqual(sorted(r["opening"] for r in added), [0, 2, 3])
         self.assertEqual(len(self.rows()), 4)
         self.assertEqual((self.snapshot.plan_steps, self.snapshot.model_step), (1, 1))
+
+        for events in (first_log, log):
+            item, = [r for r in measurements(events) if r["kind"] == "collection"]
+            self.assertEqual(item["status"], "incomplete_or_other_size")
 
     def test_timed_parallel_cut_resumes_only_missing_openings_and_remaining_updates(self):
         cfg = self.config({"games_per_task = 2":"games_per_task = 4", "max_moves = 6":"max_moves = 2"})

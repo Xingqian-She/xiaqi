@@ -92,13 +92,17 @@ void check_branches(PolicyValueModel& model, BoardSize size) {
             arena.release(b);
         }
         REQUIRE(arena.prepared_roots() == 6);
+        if (mode != CacheMode::FullPrefix) {
+            REQUIRE(arena.stats().slot_views > 0);
+            REQUIRE(arena.stats().slot_gathers == 2);
+        }
         const auto real = mode == CacheMode::FullPrefix ? 0 : 2LL*size.action_count()*2*2*32*4;
         const auto nodes = mode == CacheMode::Branch ? 2LL*11*2*32*4*(2*2+1) : 0;
         REQUIRE(arena.cache_bytes() == real+nodes);
     }
 }
 
-void check_segments(PolicyValueModel& model, BoardSize size) {
+void check_segments(PolicyValueModel& model, BoardSize size, bool graphs = false) {
     const int corner = size.points()-1;
     GoEnv black({size}), white({size});
     REQUIRE(white.play(size.points()/2));
@@ -113,7 +117,9 @@ void check_segments(PolicyValueModel& model, BoardSize size) {
     for (auto a : {12,13,14,15,16}) REQUIRE(white.play(a));
     auto next_boundary = root_observation(white).unsqueeze(0).to(model.device());
     for (auto mode : {CacheMode::FullPrefix,CacheMode::RootProjection,CacheMode::Branch}) {
-        SearchInference arena(model,size.side(),2,20,5,mode);
+        if (graphs && mode == CacheMode::FullPrefix) continue;
+        // 两行请求进入四槽任务，编码必须使用两行的真实形状。
+        SearchInference arena(model,size.side(),4,20,5,mode,{.cuda_graphs=graphs});
         REQUIRE(arena.cache_budget().actual == mode);
         auto roots = arena.prepare_encoded(std::array{0,1},arena.encode(initial));
         auto a = roots.handles[0], b = roots.handles[1];
@@ -145,6 +151,21 @@ void check_segments(PolicyValueModel& model, BoardSize size) {
         // 另一分段仍可按原祖先读取。
         auto older = arena.evaluate_segment(std::array{BranchInput{b,one,parent_b,15}},h.narrow(0,1,1));
         same_last(older,0,reference(boundary,1,{1}));
+        if (graphs) {
+            const auto& stats = arena.stats();
+            REQUIRE(stats.graph_fallback.empty());
+            CHECK(stats.graph_exact_rows == 4);
+            CHECK(stats.graph_encoded == 5);
+            CHECK(stats.graph_roots == 5);
+            CHECK(stats.graph_segment_prefixes == 6);
+            CHECK(torch::allclose(h,model.encode(boundary),1e-4,1e-5));
+            // 换段后仍能回到最初的真实根，不能用新段投影覆盖它。
+            std::array<int64_t,1> root_parent{0};
+            auto original = arena.encode(initial);
+            auto again = arena.evaluate_segment(std::array{BranchInput{a,pass,root_parent,11}},original.narrow(0,0,1));
+            same_last(again,0,reference(initial,0,{size.pass()}));
+            CHECK(torch::allclose(h,model.encode(boundary),1e-4,1e-5));
+        }
         arena.release(a);
         CHECK_THROWS(arena.evaluate_segment(std::array{BranchInput{a,one,parent_a,11}},h.narrow(0,0,1)));
     }
@@ -210,6 +231,87 @@ TEST_CASE("the full fixed pool budget includes every group and exactly one proje
     CHECK_THROWS_AS(plan_cache({},82,INT32_MAX,INT32_MAX,CacheMode::Branch,torch::kCPU,0),std::overflow_error);
 }
 
+TEST_CASE("graph requests report the CPU fallback and require a root projection") {
+    PolicyValueModel model(test_model::small());
+    SearchInference arena(model,9,2,10,5,CacheMode::RootProjection,{.cuda_graphs=true});
+    CHECK(arena.stats().graph_fallback == "not_cuda");
+    CHECK(arena.cache_budget().actual == CacheMode::RootProjection);
+    CHECK_THROWS_AS(SearchInference(model,9,2,10,5,CacheMode::FullPrefix,{.cuda_graphs=true}),
+                    std::invalid_argument);
+}
+
+void check_leaf_graph(CacheMode mode) {
+    c10::InferenceMode guard;
+    torch::manual_seed(42);
+    PolicyValueModel model(test_model::small());
+    model.to(torch::kCUDA);
+    const auto device = model.device();
+    SearchInference arena(model,9,4,10,5,mode,{.profile=true, .cuda_graphs=true});
+    REQUIRE(arena.stats().graph_fallback.empty());
+    CHECK(arena.stats().graph_max_rows == 4);
+    CHECK(arena.stats().graph_max_groups == 5);
+    auto obs = torch::randn({4,18,9,9}).to(device);
+    auto memory = arena.encode(obs);
+    const auto roots = arena.prepare_encoded(std::array{3,0,2,1},memory);
+    auto a = roots.handles[0], b = roots.handles[2];
+    // 物理补齐行的写入编号为零，槽 0 从不参与这些叶批次。
+    CachedGroup untouched;
+    if (mode == CacheMode::Branch) untouched = arena.snapshot(roots.handles[1],0);
+    std::array<int64_t,1> root{0};
+    std::array<int,1> pass{81}, corner{80};
+    std::array<int,2> line{80,1};
+    std::array<int64_t,2> parents{0,1};
+    auto reference = [&](int row, std::vector<int64_t> actions) {
+        auto ids = torch::tensor(actions,torch::kInt64).to(device);
+        return model.forward(obs.narrow(0,row,1),ids.unsqueeze(0),torch::full({1},ids.numel(),ids.options()));
+    };
+    auto first = arena.evaluate_segment(std::array{BranchInput{a,corner,root,1}},memory.narrow(0,0,1));
+    const auto first_logits = first.logits.clone();
+    const auto first_value = first.v.clone();
+    auto mixed = arena.evaluate_segment(std::array{BranchInput{b,pass,root,1},BranchInput{a,line,parents,2}},
+                                        torch::stack({memory[2],memory[0]}));
+    auto sibling = arena.evaluate_segment(std::array{BranchInput{a,pass,root,3},BranchInput{b,corner,root,2}},
+                                          torch::stack({memory[0],memory[2]}));
+    same_last(mixed,0,reference(2,{81}));
+    same_last(mixed,1,reference(0,{80,1}));
+    same_last(sibling,0,reference(0,{81}));
+    same_last(sibling,1,reference(2,{80}));
+    arena.release(a);
+    auto fresh = arena.prepare_encoded(std::array{3},memory.narrow(0,1,1)).handles[0];
+    CHECK_THROWS_AS(arena.evaluate_segment(std::array{BranchInput{a,corner,root,4}},memory.narrow(0,0,1)),
+                    std::invalid_argument);
+    auto other = arena.evaluate_segment(std::array{BranchInput{fresh,pass,root,1}},memory.narrow(0,1,1));
+    same_last(other,0,reference(1,{81}));
+    same_last(first,0,reference(0,{80}));
+    CHECK(torch::equal(first_logits,first.logits));
+    CHECK(torch::equal(first_value,first.v));
+    CHECK(arena.stats().graph_batches == 4);
+    CHECK(arena.stats().graph_rows == 6);
+    CHECK(arena.stats().graph_padding == 4);
+    CHECK(arena.stats().graph_encoded == 4);
+    CHECK(arena.stats().graph_roots == 5);
+    // 不同批量和同一形状的后续重放都不能覆盖已交付的 H₀。
+    for (int n : {1,2,3,4}) {
+        auto other = torch::randn({n,18,9,9});
+        CHECK(torch::allclose(arena.encode(other),model.encode(other.to(device)),1e-4,1e-5));
+    }
+    CHECK(arena.stats().graph_encoded == 14);
+    CHECK(torch::allclose(memory,model.encode(obs),1e-4,1e-5));
+    CHECK(arena.stats().prediction.samples == 11);
+    CHECK(arena.stats().dynamics.samples == 11);
+    if (mode == CacheMode::Branch) {
+        CHECK(arena.stats().write.samples == 11);
+        const auto after = arena.snapshot(roots.handles[1],0);
+        CHECK(torch::equal(untouched.self_kv,after.self_kv));
+        CHECK(torch::equal(untouched.z,after.z));
+    }
+}
+
+TEST_CASE("CUDA graph outputs survive mixed padding, reversed slots, new generations and shorter siblings") {
+    check_leaf_graph(CacheMode::RootProjection);
+    check_leaf_graph(CacheMode::Branch);
+}
+
 TEST_CASE("mixed length branches and fresh segments match full prefixes on every CPU board") {
     c10::InferenceMode guard;
     torch::manual_seed(73);
@@ -231,12 +333,24 @@ TEST_CASE("mixed length slots and sibling appends match complete prefixes on CUD
     check_mask(torch::kCUDA);
 }
 
+TEST_CASE("graph replay at segment boundaries keeps the original root on every board size") {
+    c10::InferenceMode guard;
+    torch::manual_seed(73);
+    PolicyValueModel model(test_model::small());
+    model.to(torch::kCUDA);
+    for (int n : kBoardSides) {
+        CAPTURE(n);
+        check_segments(model,BoardSize{n},true);
+    }
+}
+
 TEST_CASE("fresh 12-6-2 segment ROOT and mixed-length siblings agree with full CUDA forwards") {
     c10::InferenceMode guard;
     torch::manual_seed(42);
     PolicyValueModel model;
     model.to(torch::kCUDA);
     check_segments(model, kBoard9);
+    check_segments(model, kBoard9, true);
 }
 }  // namespace
 }  // namespace xiaqi

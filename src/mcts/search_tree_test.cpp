@@ -6,6 +6,7 @@
 
 #include <array>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 
 namespace xiaqi {
@@ -15,6 +16,73 @@ SearchPrediction single_prior(ActionId action, float value = 0) {
     SearchPrediction prediction{kBoard9, value};
     prediction.priors[action] = 1;
     return prediction;
+}
+
+TEST_CASE("ranked root preserves every selected branch, tie and backup after mixing noise") {
+    for (const auto side : kBoardSides) {
+        BoardSize size{side};
+        std::vector<ActionId> legal(size.action_count());
+        std::iota(legal.rbegin(),legal.rend(),0);  // 输入顺序与同分裁决的顺序相反。
+        for (int scenario : {0,1,2,3}) {
+            CAPTURE(side,scenario);
+            SearchPrediction root(size,.625f);
+            for (auto id : legal) {
+                root.priors[id] = scenario == 0 ? 1.f : scenario == 1 ? (id%11)/11.f :
+                    scenario == 2 ? (id == 0 ? 1.f : std::numeric_limits<float>::min()) : (id%3 == 0);
+            }
+            SearchTree full(size,legal,root,{600});
+            SearchTree ranked(size,legal,root,{600},MctsSelection::RankedRoot);
+            std::mt19937_64 a(47), b(47);
+            const double fraction = scenario == 1 ? .25 : 0;
+            full.mix_root_noise(fraction,10,a);
+            ranked.mix_root_noise(fraction,10,b);
+            CHECK(a == b);
+            for (int i=0; i<600; ++i) {
+                CAPTURE(i);
+                auto left = full.next_leaf(), right = ranked.next_leaf();
+                REQUIRE(left);
+                REQUIRE(right);
+                REQUIRE(*left == *right);
+                if (scenario == 0 && !i) CHECK(left->front() == 0);
+                if (i == 0) {
+                    CHECK_THROWS_AS(ranked.complete_leaf(right,root,{}),std::invalid_argument);
+                    CHECK(ranked.completed_simulations() == 0);
+                }
+                SearchPrediction prediction = root;
+                prediction.value = float(i%9-4)/4;
+                full.complete_leaf(left,prediction,legal);
+                ranked.complete_leaf(right,prediction,legal);
+                REQUIRE(full.search_value() == ranked.search_value());
+                const auto x = full.root_edges(), y = ranked.root_edges();
+                REQUIRE(std::ranges::equal(x,y,[](const auto& u, const auto& v) {
+                    return u.action == v.action && u.prior == v.prior && u.visits == v.visits && u.mean_value == v.mean_value;
+                }));
+            }
+            CHECK_FALSE(ranked.next_leaf());
+            CHECK(std::ranges::equal(ranked.backup_depths(),full.backup_depths()));
+        }
+    }
+}
+
+TEST_CASE("ranked root preserves uniform fallback and cached terminal backups") {
+    const std::array legal{kBoard9.pass(),5,3};
+    SearchTree full(kBoard9,legal,single_prior(1),{600});
+    SearchTree ranked(kBoard9,legal,single_prior(1),{600},MctsSelection::RankedRoot);
+    while (auto l = full.next_leaf()) {
+        auto r = ranked.next_leaf();
+        REQUIRE(r);
+        REQUIRE(*l == *r);
+        full.complete_terminal(l,0);
+        ranked.complete_terminal(r,0);
+    }
+    CHECK_FALSE(ranked.next_leaf());
+    for (auto edge : ranked.root_edges()) CHECK(edge.visits == 200);
+    SearchTree one(kBoard9,std::array{kBoard9.pass()},single_prior(kBoard9.pass()),{600,1},MctsSelection::RankedRoot);
+    auto leaf = one.next_leaf();
+    one.complete_leaf(leaf,single_prior(0,-1),std::array{0});
+    CHECK_FALSE(one.next_leaf());
+    CHECK(one.completed_simulations() == 600);
+    CHECK(one.search_value() == 1);
 }
 
 TEST_CASE("three simulations select A, B, BB and back up in the parent's perspective") {

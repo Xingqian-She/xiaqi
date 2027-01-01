@@ -27,6 +27,15 @@ unroll = 5
 # 策略门槛由引擎统一推导，当前混合预算取 slow_budget = 600。
 
 [selfplay]
+# 9 路贴 7 目。省略 max_moves 时随尺寸取 2 × 边长² + 1。
+komi = 7.0
+# 棋盘、根选边和推理缓存可独立比较。搜索预算、棋规和训练门槛保持不变。
+board_impl = "fast"        # reference / fast
+mcts_selection = "full"    # full / ranked_root
+inference_cache = "branch_a"  # full_prefix / root_projection / branch_a
+# 每批录制一次，适合连续采棋。超短任务可关闭，选 full_prefix 时必须关闭。
+cuda_graphs = true
+# profile_search = true  # 单独看分项耗时，常规训练和测速时关闭。
 # 0 只受棋规终局和根回传预算约束。段长按本手根起算。
 max_depth = 0
 segment_length = 5
@@ -45,7 +54,6 @@ decoder_batch_size = 32
 encoder_batch_threshold = 4
 encoder_max_wait_rounds = 8
 parallel_games = 32
-use_kv_cache = true
 temperature = 1.0
 temperature_end = 0.5
 budget_mode = "mixed"

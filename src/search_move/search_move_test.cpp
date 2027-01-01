@@ -254,43 +254,80 @@ TEST_CASE("default search re-encodes after five and ten moves and backs up depth
 
 TEST_CASE("periodic re-encoding follows arbitrary segment lengths and stops on rule terminals") {
     GoEnv game({.board_size = kBoard9, .max_moves=21});
+    LeafReplay replay;
     std::vector<int> prefix;
     for (int d = 1; d <= 21; ++d) {
         prefix.push_back(d % 2 ? d/2 : 81-d/2);
         for (int period : {3,5}) {
-            auto leaf = replay_search_leaf(game,prefix,0,period);
+            auto leaf = replay.evaluate(game,prefix,0,period);
             CHECK(leaf.observation.defined() == (d < 21 && d % period == 0));
             CHECK(leaf.terminal_value.has_value() == (d == 21));
             if (d < 21) CHECK(leaf.anchor_depth == size_t(d/period*period));
         }
     }
-    CHECK_THROWS_AS(replay_search_leaf(game,prefix,10,5),std::invalid_argument);
+    CHECK_THROWS_AS(replay.evaluate(game,prefix,10,5),std::invalid_argument);
 }
 
 TEST_CASE("branch replay retains pre-root superko history, last pass and the real move limit") {
-    GoEnv game({kBoard9});
-    for (auto token : {"A2","A1","J2","J1","A9","A8","C9","C1","B8","B2","pass","G1","pass","H2"}) {
-        REQUIRE(game.play(*kBoard9.parse_gtp_vertex(token)));
+    LeafReplay replay;
+    for (auto impl : {BoardImpl::Reference,BoardImpl::Fast}) {
+        GoEnv game({kBoard9},impl);
+        for (auto token : {"A2","A1","J2","J1","A9","A8","C9","C1","B8","B2","pass","G1","pass","H2"}) {
+            REQUIRE(game.play(*kBoard9.parse_gtp_vertex(token)));
+        }
+        std::vector<int> line;
+        for (auto token : {"B1","pass","H1","B9","pass","A1","pass","J1"})
+            line.push_back(*kBoard9.parse_gtp_vertex(token));
+        RuleTiming timing;
+        auto leaf = replay.evaluate(game,line,10,5,&timing);
+        CHECK(timing.leaf_actions.fast == (impl == BoardImpl::Fast));
+        CHECK(timing.leaf_actions.reference == (impl == BoardImpl::Reference));
+        CHECK(timing.leaf_plays.fast == (impl == BoardImpl::Fast ? line.size() : 0));
+        CHECK(timing.leaf_plays.reference == (impl == BoardImpl::Reference ? line.size() : 0));
+        CHECK(std::ranges::find(leaf.legal,*kBoard9.parse_gtp_vertex("A9")) == leaf.legal.end());
+        const auto sibling = replay.evaluate(game,std::array{40},10,5);
+        CHECK(std::ranges::find(sibling.legal,40) == sibling.legal.end());
+        CHECK(game.is_legal(40));
+        CHECK(replay.evaluate(game,line,10,5).legal == leaf.legal);
+        CHECK(game.move_count() == 14);
     }
-    std::vector<int> line;
-    for (auto token : {"B1","pass","H1","B9","pass","A1","pass","J1"}) line.push_back(*kBoard9.parse_gtp_vertex(token));
-    auto leaf = replay_search_leaf(game,line,10,5);
-    CHECK(std::ranges::find(leaf.legal,*kBoard9.parse_gtp_vertex("A9")) == leaf.legal.end());
-    CHECK(game.move_count() == 14);
     GoEnv passes({kBoard9});
     REQUIRE(passes.play(kBoard9.pass()));
-    auto terminal = replay_search_leaf(passes,std::array{kBoard9.pass()},10,5).terminal_value;
+    auto terminal = replay.evaluate(passes,std::array{kBoard9.pass()},10,5).terminal_value;
     REQUIRE(terminal);
     CHECK(*terminal == -1);
     GoEnv limited({.board_size = kBoard9, .komi=0,.max_moves=2});
     REQUIRE(limited.play(0));
-    auto draw = replay_search_leaf(limited,std::array{80},10,5).terminal_value;
+    auto draw = replay.evaluate(limited,std::array{80},10,5).terminal_value;
     REQUIRE(draw);
     CHECK(*draw == 0);
     // 同为黑胜，真实目数随贴目改变，搜索只收到白方的负值。
     for (double komi : {78., 51., 7.5}) {
-        const auto leaf = replay_search_leaf(GoEnv({.board_size = kBoard9, .komi=komi,.max_moves=1}),std::array{0},10,5);
+        const auto leaf = replay.evaluate(GoEnv({.board_size = kBoard9, .komi=komi,.max_moves=1}),std::array{0},10,5);
         CHECK(leaf.terminal_value == -1);
+    }
+}
+
+TEST_CASE("a partially replayed illegal prefix leaves no stones or history in the next leaf") {
+    LeafReplay replay;
+    for (int n : kBoardSides) {
+        const BoardSize size{n};
+        GoEnv game({size}, BoardImpl::Fast);
+        auto first = replay.evaluate(game,std::array{0},0,1);
+        CHECK_THROWS_AS(replay.evaluate(game,std::array{1,1},0,1),std::logic_error);
+        auto retry = replay.evaluate(game,std::array{1},0,1);
+        CHECK(game.move_count() == 0);
+        GoEnv expected({size});
+        REQUIRE(expected.play(1));
+        CHECK(retry.legal == expected.legal_actions());
+        CHECK(torch::equal(retry.observation,root_observation(expected)));
+        REQUIRE(game.play(0));
+        CHECK(first.legal == game.legal_actions());
+        CHECK(torch::equal(first.observation,root_observation(game)));
+        REQUIRE(game.play(1));
+        auto advanced = replay.evaluate(game,std::array{2},0,1);
+        REQUIRE(game.play(2));
+        CHECK(torch::equal(advanced.observation,root_observation(game)));
     }
 }
 

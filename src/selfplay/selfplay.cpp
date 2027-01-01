@@ -7,6 +7,15 @@
 namespace xiaqi {
 namespace {
 
+// 只在诊断时读时钟。计量边界由调用处明确，普通采棋不对显卡做额外同步。
+template<class F>
+void measure(bool profile, double& milliseconds, F&& run) {
+    if (!profile) return run();
+    const auto start = std::chrono::steady_clock::now();
+    run();
+    milliseconds += std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+}
+
 std::vector<SearchPrediction> predictions(const ModelOutput& out, BoardSize size, torch::Tensor* raw = nullptr) {
     // 两种推理都取最后一列，只在需要复盘时附带原始策略分数。整批一次传回 CPU。
     auto logits = out.logits.select(1, -1);
@@ -54,17 +63,20 @@ void SelfPlayOptions::validate() const {
     search.validate();
     resignation.validate();
     encoder_cache.validate();
+    if (cuda_graphs && inference_cache == CacheMode::FullPrefix)
+        throw std::invalid_argument("cuda_graphs requires inference_cache=root_projection or branch_a");
     if (parallel_games < 1) throw std::invalid_argument("parallel_games must be positive");
     batching.validate();
-    GoEnv{rules};
+    GoEnv{rules,board_impl};
 }
 
 SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, int64_t step,
                    uint64_t first_id, std::mt19937_64& seeds, std::vector<GoEnv> probe_roots)
     : options_(options), requested_(games), step_(step), first_id_(first_id), seeds_(seeds),
       inference_(model,options.rules.board_size.side(),std::min(options.parallel_games,games),options.search.maximum_budget(),
-                 options.search.segment_length,options.use_kv_cache ? CacheMode::Branch : CacheMode::FullPrefix,
-                 options.profile,options.encoder_cache.forward_reserve_bytes),
+                 options.search.segment_length,options.inference_cache,
+                 {.profile=options.profile, .cuda_graphs=options.cuda_graphs,
+                  .forward_reserve_bytes=options.encoder_cache.forward_reserve_bytes}),
       cache_(inference_,model.device(),std::min(options.parallel_games,games),options.encoder_cache),
       batches_(cache_,options.batching,options.profile),
       games_(std::min(options.parallel_games,games)), probe_roots_(std::move(probe_roots)),
@@ -85,9 +97,9 @@ SelfPlay::SelfPlay(PolicyValueModel& model, SelfPlayOptions options, int games, 
     if (options_.trial_resign) report_.emplace();
     if (!probe_roots_.empty() && (probe_roots_.size() != size_t(games) ||
         std::ranges::any_of(probe_roots_, [&](const GoEnv& env) {
-            return env.board_size() != options.rules.board_size || env.result().has_value();
+            return env.board_size() != options.rules.board_size || env.implementation() != options.board_impl || env.result().has_value();
         })))
-        throw std::invalid_argument("expected one nonterminal probe root per game matching board_size");
+        throw std::invalid_argument("expected one nonterminal probe root per game matching board_size and board_impl");
 }
 
 std::vector<uint64_t> SelfPlay::active_ids() const {
@@ -102,12 +114,20 @@ EncoderCacheStats SelfPlay::encoder_stats() const {
 
 void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
     auto& g = *games_[slot];
-    while ((g.pending = g.tree->next_leaf())) {
-        g.nodes = g.tree->pending_nodes(g.pending);
-        g.leaf = replay_search_leaf(g.env,*g.pending,options_.search.max_depth,options_.search.segment_length,
-                                    options_.profile ? &rule_timing_ : nullptr);
+    for (;;) {
+        measure(options_.profile,timing_.select_ms,[&] {
+            g.pending = g.tree->next_leaf();
+            if (g.pending) g.nodes = g.tree->pending_nodes(g.pending);
+        });
+        if (!g.pending) break;
+        measure(options_.profile,timing_.replay_ms,[&] {
+            g.leaf = g.replay.evaluate(g.env,*g.pending,options_.search.max_depth,options_.search.segment_length,
+                                       options_.profile ? &timing_.rules : nullptr);
+        });
         if (!g.leaf.terminal_value) return;
-        g.tree->complete_terminal(g.pending,*g.leaf.terminal_value);
+        measure(options_.profile,timing_.complete_ms,[&] {
+            g.tree->complete_terminal(g.pending,*g.leaf.terminal_value);
+        });
     }
     auto depths = g.tree->backup_depths();
     for (size_t d = 1; d < depths.size(); ++d) backup_depths_[d] += depths[d];
@@ -124,7 +144,11 @@ void SelfPlay::select_or_play(int slot, const OnFinishedGame& on_game) {
         g.env.resign();
     } else {
         const auto temperature = options_.search.move_temperature(g.env.board_size(), g.env.move_count());
-        auto move = finish_search_move(g.env, *g.tree, temperature, g.move_rng);
+        SearchMoveResult move;
+        measure(options_.profile,timing_.finish_ms,[&] {
+            move = finish_search_move(g.env, *g.tree, temperature, g.move_rng);
+        });
+        if (options_.profile) timing_.root_plays.add(g.env,1);
         if (g.review) {
             const auto id = move.move.action;
             const auto& p = g.review->policy;
@@ -190,7 +214,11 @@ void SelfPlay::roots(std::span<const int> slots, const torch::Tensor& memory, co
         auto& g = *games_[slots[b]];
         const auto limits = draw_search_limits(options_.search,g.budget_rng);
         g.root = roots.handles[b];
-        g.tree = std::make_unique<SearchTree>(g.env.board_size(), g.env.legal_actions(), rows[b], limits);
+        std::vector<ActionId> legal;
+        measure(options_.profile,timing_.root_legal_ms,[&] {
+            legal = g.env.legal_actions(options_.profile ? &timing_.root_actions : nullptr);
+        });
+        g.tree = std::make_unique<SearchTree>(g.env.board_size(), legal, rows[b], limits, options_.mcts_selection);
         std::mt19937_64 noise(g.noise_seeds());
         if (g.review) {
             const auto* raw = logits[b].const_data_ptr<float>();
@@ -216,7 +244,9 @@ void SelfPlay::leaves(std::span<const int> slots, const torch::Tensor& memory, c
     for (size_t b = 0; b < slots.size(); ++b) {
         auto& g = *games_[slots[b]];
         ++new_leaves_[g.pending->size()];
-        g.tree->complete_leaf(g.pending,rows[b],g.leaf.legal);
+        measure(options_.profile,timing_.complete_ms,[&] {
+            g.tree->complete_leaf(g.pending,rows[b],g.leaf.legal);
+        });
         select_or_play(slots[b],on_game);
     }
 }
@@ -228,7 +258,7 @@ void SelfPlay::advance(const OnFinishedGame& on_game) {
         if (batches_.pending(s)) continue;
         auto& g = games_[s];
         if (!g && started_ < requested_) {
-            GoEnv start = probe_roots_.empty() ? GoEnv(options_.rules) : probe_roots_.at(started_);
+            GoEnv start = probe_roots_.empty() ? GoEnv(options_.rules,options_.board_impl) : probe_roots_.at(started_);
             std::optional<bool> eligible;
             if (options_.resign_allowed) eligible = std::ranges::binary_search(*options_.resign_allowed,started_);
             g.emplace(std::move(start),first_id_+started_,seeds_(),options_.resignation,eligible);

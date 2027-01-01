@@ -28,6 +28,9 @@ struct Settings {
 /// selfplay.by_size["N"] 覆盖项，逐份校验。覆盖项不得指定 board_size 或嵌套 by_size。
 /// 同步借用配置，字段非法抛 invalid_argument。
 Settings read_settings(const Json& config);
+/// 使用配置解析的同一组名称，未知枚举抛 logic_error。前者报告请求值，实际缓存另见 fixed.actual。
+Json implementation_fields(const SelfPlayOptions& options);
+const char* cache_mode_name(CacheMode mode);
 /// 从引擎实际使用的配置复制种子、模型宽度与 Python 所需的各池规则和采棋参数。by_size 键为十进制边长。
 /// 不含单次采棋请求对认输和复盘的临时覆盖。供 --check 与 status 共用。
 Json effective_settings(const Settings& settings);
