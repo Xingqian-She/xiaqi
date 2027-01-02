@@ -1,0 +1,34 @@
+--- a/Caffe2/public/cuda.cmake
++++ b/Caffe2/public/cuda.cmake
+@@ -331,6 +331,19 @@
+ if(DEFINED CMAKE_CUDA_ARCHITECTURES)
+-  message(WARNING
++  # CUDA 13.2 的 nvcc 默认值是 75。仅识别 CMake 自动生成的缓存项，不指定编译目标。
++  get_property(_xiaqi_arch_help CACHE CMAKE_CUDA_ARCHITECTURES PROPERTY HELPSTRING)
++  set(_xiaqi_arch_level WARNING)
++  if(CMAKE_PROJECT_NAME STREQUAL "xiaqi"
++     AND CMAKE_CUDA_COMPILER_ID STREQUAL "NVIDIA"
++     AND _xiaqi_arch_help STREQUAL "CUDA architectures"
++     AND CMAKE_CUDA_ARCHITECTURES STREQUAL "$CACHE{CMAKE_CUDA_ARCHITECTURES}"
++     AND "$CACHE{CMAKE_CUDA_ARCHITECTURES}" STREQUAL "75"
++     AND NOT DEFINED ENV{CUDAARCHS} AND NOT DEFINED TORCH_CUDA_ARCH_LIST)
++    set(_xiaqi_arch_level VERBOSE)
++  endif()
++  message(${_xiaqi_arch_level}
+           "pytorch is not compatible with `CMAKE_CUDA_ARCHITECTURES` and will ignore its value. "
+           "Please configure `TORCH_CUDA_ARCH_LIST` instead.")
++  unset(_xiaqi_arch_help)
++  unset(_xiaqi_arch_level)
+   set(CMAKE_CUDA_ARCHITECTURES OFF)
+ endif()
+--- a/Torch/TorchConfig.cmake
++++ b/Torch/TorchConfig.cmake
+@@ -18,6 +18,8 @@
+     find_library(${_arg}_LIBRARY ${_arg} PATHS "${TORCH_INSTALL_PREFIX}/lib")
+     if(${_arg}_LIBRARY)
+       list(APPEND TORCH_LIBRARIES ${${_arg}_LIBRARY})
++    elseif(CMAKE_PROJECT_NAME STREQUAL "xiaqi" AND _arg STREQUAL "kineto" AND TARGET torch_cpu)
++      message(VERBOSE "library ${_arg} not found.")
+     else()
+       message(WARNING "library ${_arg} not found.")
+     endif()

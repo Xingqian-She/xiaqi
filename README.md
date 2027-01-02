@@ -20,6 +20,8 @@ python launch.py test
 
 `prepare` 构建开发镜像和全部 Release 目标。`doctor` 检查现有镜像、依赖、GPU 和二进制。`test` 增量构建并执行 CTest。实验启动时缺镜像才自动构建，已有镜像复用，Ninja 只增量编译引擎及复盘程序。Dockerfile 有变化时重新 `prepare`，或用全局选项 `--build`。如果 Docker Hub 连接超时，可先在 PowerShell 设置 `$env:PYTORCH_REGISTRY = 'ghcr.io'`，再执行 `prepare`。容器内可按[模块标签](docs/模块索引.md)运行 `ctest --test-dir build -L '^engine$' --output-on-failure`。
 
+开发镜像将 PyTorch 忽略 CMake 默认显卡架构、未找到独立 Kineto 库这两条提示放在详细输出中。实际选用的 CUDA 编译参数仍然可见。[查看原文与复核镜像](tests/libtorch/README.md#cmake-构建提示)
+
 [宿主启动器](launch.py) 透传前台终端和 Compose 退出码，重定向时使用非 TTY。Linux 普通用户挂载项目时，[容器内用户入口](docker/host_user.py) 尽可能沿用宿主 UID/GID 创建文件，用户记录只在临时容器中生效。避免在同一实验上交替用不同系统用户写入。外部配置文件单独只读挂载，含空格的路径请加引号。可用 `python launch.py --help` 和 `python launch.py resume --help` 查看参数。
 
 ## 单独试用一个模块
