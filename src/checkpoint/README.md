@@ -2,17 +2,9 @@
 
 训练器在两次完整更新或推理批次之间调用本模块。一个本地文件保存格式版本、模型配置和位置约定、快照标识、全局步数，以及独立的模型段和训练段。1024 字节头部和两段数据分别校验 CRC32，两段用 LibTorch 序列化并核对长度。训练段按注册参数名保存 AdamW 参数组、超参数和实际存在的每参步数、一二阶矩，启用 AMSGrad 时还保存最大二阶矩。[文件接口与状态类型](checkpoint.h) · [读写实现](checkpoint.cpp)
 
-```cpp
-#include "training/trainer.h"
+执行 `python launch.py try checkpoint` 运行[保存与重开示例](example.cpp)。临时小模型训练到第 1 步，保存完整文件。新的 `Trainer` 只带匹配的实验与配置身份，先只读权重，随后用快照标识恢复完整状态，再更新到全局步和计划步 2。试在只读权重后调用 `require_training()`，会得到 `TrainingStateRequired`。
 
-void save_and_reopen(xiaqi::Trainer& trainer, const std::filesystem::path& path) {
-    auto saved = trainer.save_checkpoint(path);
-    xiaqi::Trainer collector(trainer.model().config(), trainer.model().device(), {}, 42, trainer.origin());
-    collector.load_checkpoint(saved.path, xiaqi::LoadMode::Weights);
-    trainer.unload_optimizer_to_disk(saved.path);
-    // collector 可用 model() 推理。trainer 的下一次 train_step 自动恢复配套历史。
-}
-```
+新建训练器的计划步须为零。已有训练器的 `origin()` 可能含非零计划步，不能把它整体当作新训练器的初始状态。进度、权重版本、采样器和优化器历史由完整加载一同恢复。[训练器契约](../training/trainer.h) · [保存与恢复对照](../training/trainer_checkpoint_test.cpp)
 
 | 入口 | 成功后的状态 |
 | --- | --- |
@@ -29,7 +21,7 @@ void save_and_reopen(xiaqi::Trainer& trainer, const std::filesystem::path& path)
 
 完整快照与纯权重都使用 `XIAQI-7`，模型段保存表征、动力学、预测、逐点策略、pass 和价值参数。头部记录行优先、CLS 特殊相位、分组 ROOT 深度 0 和 [ModelConfig](../model/model.h) 的全部规格。先验头部校验和与版本，再验规格和区段长度。两个入口均拒绝旧 `XIAQI-6`，不替换正在使用的模型。[旧格式与失败后续训](../engine/protocol_test.py)
 
-- 文件头包含实验 ID、配置摘要、权重版本、快照 ID、全局步、训练所见 `game_id` 及成功的计划内更新数 `plan_steps`。后者不超过全局步，纯训练的额外更新只计入全局步。同一步数可能来自不同权重。[恢复时](../../xiaqi/dispatch.py)按版本和计划位置核对采集批次。
+- 文件头包含实验 ID、配置摘要、权重版本、快照 ID、全局步、训练所见 `game_id` 及成功的计划内更新数 `plan_steps`。后者不超过全局步，纯训练的额外更新只计入全局步。同一步数可能来自不同权重。[恢复时](../../xiaqi/runtime/position.py)按版本和计划位置核对采集批次。
 - 完整训练段保存 `mt19937_64` 状态及具名 AdamW 历史。各组保存目标学习率、预热步数和最近实际值。第 15 步用 30 步预热续训，下一步用 `base_lr × 16/30`。恢复时检查模型参数及矩的类型、形状与有限性，按需将主存历史绑定到设备。
 - `write_weights` 写独立格式标志，仅保存模型段和来源。`Weights` 模式也可加载完整文件，但跳过训练段。训练段完整性用 `Resume` 检查。
-- 临时文件刷新并同步后，`verify_checkpoint` 按块回读。完整快照改名发布。纯权重通过同目录硬链接原子发布，再清理临时名，目标已存在或文件系统不支持硬链接时失败。引擎产出的完整候选由 [Python 发布](../../xiaqi/checkpoints.py)，归档和手动恢复规则见[运行手册](../../xiaqi/README.md#实验目录与续训)。直接调用 C++ 不会切换默认索引。
+- 临时文件刷新并同步后，`verify_checkpoint` 按块回读。完整快照改名发布。纯权重通过同目录硬链接原子发布，再清理临时名，目标已存在或文件系统不支持硬链接时失败。引擎产出的完整候选由 [Python 发布](../../xiaqi/experiment/checkpoints.py)，归档和手动恢复规则见[运行手册](../../xiaqi/README.md#实验目录与续训)。直接调用 C++ 不会切换默认索引。

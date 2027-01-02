@@ -1,19 +1,23 @@
 """离线核查、显式恢复与权重导出，和调度器共用独占锁。"""
 
 from dataclasses import asdict
+from typing import TYPE_CHECKING
 
-from .checkpoints import STATE, Snapshot, latest, load, publish
-from .database import GameStore, open_database
-from .dispatch import locate
-from .engine_client import open_engine, result
-from .experiment import RunConfig, locked_experiment, read_config
+from .engine.client import open_engine, result
+from .experiment.checkpoints import STATE, Snapshot, latest, load, publish
+from .experiment.config import RunConfig
+from .experiment.files import locked_experiment, read_config
+from .runtime.position import locate
+
+if TYPE_CHECKING:
+    from .database.store import GameStore
 
 
-def verify_progress(store: GameStore, cfg: RunConfig, info: Snapshot) -> None:
+def verify_progress(store: "GameStore", cfg: RunConfig, info: Snapshot) -> None:
     """核对训练水位与同版采集任务，报告混合计划接续位置。调用方持有实验锁和空闲连接。"""
     ahead = store.validate_progress(info.game_id, info.model_step)
     print(f"数据库最新 game_id={store.latest_game_id()}，高于恢复步的棋谱 {ahead} 盘，将保留")
-    position = locate(store, cfg, info.state)
+    position = locate(store.find_round, cfg, info.state)
     print(f"计划内累计 {info.plan_steps} 步，{position.description}")
 
 
@@ -48,6 +52,8 @@ async def maintain(command: str, name: str, snapshot: str | None = None, verify:
             if command == "export":
                 print("导出", result(await engine.request("export_weights"))["path"])
             else:
+                from .database.store import open_database
+
                 with open_database(exp) as store:
                     verify_progress(store, cfg, info)
             result(await engine.request("save_and_quit"))

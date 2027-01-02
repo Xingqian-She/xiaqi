@@ -3,9 +3,9 @@
 import unittest
 from pathlib import Path
 
-from .experiment import parse_config
+from .experiment.config import parse_config
 from .plan import Collect, StageKey, Train, parse_plan
-from .schedule import Limits
+from .runtime.budget import Limits
 
 
 class PlanTest(unittest.TestCase):

@@ -4,8 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from xiaqi.engine_client import open_engine, result
-from .protocol_test import game, settings
+from xiaqi.engine.client import open_engine, result
+
+from .test_inputs import game, settings
 
 
 def joint_settings() -> dict:

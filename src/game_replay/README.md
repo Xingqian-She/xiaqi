@@ -2,20 +2,7 @@
 
 `replay_game(const GameRecord&)` 通过[棋谱编解码](../game_record/README.md)读取动作和根访问次数，用 [GoEnv](../go_env/README.md) 逐手校验，返回拥有盘面历史的 `ReplayedGame`。CMake 目标为 `game_replay`。[公开契约](game_replay.h) · [实现](game_replay.cpp) · [棋规与元信息测试](game_replay_test.cpp)
 
-```cpp
-#include "game_replay/game_replay.h"
-#include <iostream>
-
-int main() {
-    const xiaqi::GameRecord record{
-        .game_id = 7, .rules = {.board_size = xiaqi::BoardSize{19}, .komi = 0, .max_moves = 2},
-        .move_count = 2, .black_result = 0, .end_reason = xiaqi::EndReason::MoveLimit,
-        .record_text = "81 81:70 361:30\n360"};
-    const auto game = xiaqi::replay_game(record);
-    std::cout << game.moves().size() << ' ' << game.board_history().size() << ' '
-              << game.result().black_result << '\n';
-}
-```
+运行 `python launch.py try game_replay`。[示例](example.cpp)复盘两手 19 路棋。把第二手从 `360` 改成 `81`，可以看到同一点重复落子在第 2 手被拒绝。
 
 按 `record.rules.board_size` 复盘，支持[9 至 19 路的奇数棋盘](../go_env/README.md#棋盘尺寸与动作)。这里黑 F5、白 T19，第 2 手达到本盘上限，黑白各占一点，贴目为零，输出 `2 3 0`。`game.board_size()` 给出解释每个动作的尺寸，`game.rules()` 保留实际贴目和上限。
 

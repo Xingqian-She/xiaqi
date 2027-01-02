@@ -6,38 +6,16 @@ import os
 import shutil
 import subprocess
 import tempfile
-import tomllib
 import unittest
 import zlib
 from pathlib import Path
 
-from xiaqi.benchmark import probe_roots
-from xiaqi.database.store_test import TWO_PASSES
-from xiaqi.engine_client import DEFAULT_ENGINE, open_engine, result
+from xiaqi.engine.client import DEFAULT_ENGINE, open_engine, result
+from xiaqi.engine.probe import probe_roots
+from xiaqi.engine.replay import replay
 from xiaqi.evaluate import summarize
-from xiaqi.replay import replay
 
-
-def settings(minimum=4):
-    with Path("xiaqi/configs/small.toml").open("rb") as stream:
-        value = tomllib.load(stream)
-    value.pop("run")
-    value.pop("plan")
-    value["pool"]["min_train_windows"] = minimum
-    return value
-
-
-def game(id):
-    return {**TWO_PASSES, "game_id": id}
-
-
-def multi_settings():
-    cfg = settings()
-    cfg["pools"] = [
-        dict(board_size=13, target_windows=3, min_train_windows=2),
-        dict(board_size=9, **cfg.pop("pool")),
-    ]
-    return cfg
+from .test_inputs import game, multi_settings, settings
 
 
 class ProtocolTest(unittest.IsolatedAsyncioTestCase):
@@ -457,12 +435,16 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
     async def test_release_restore_and_read_only_rights(self):
         games = [game(1), game(2)]
         async with self.engine() as engine:
+            self.assertEqual((await engine.request("status"))["result"]["optimizer_location"], "fresh")
             add = (await engine.request("add_games", games=games))["result"]
             for step, target in enumerate(("cpu", "disk"), 1):
                 self.assertEqual((await engine.request("train", steps=1))["result"]["model_step"], step)
+                self.assertEqual((await engine.request("status"))["result"]["optimizer_location"], "device")
                 unload = (await engine.request("unload_optimizer", target=target))["result"]
                 self.assertEqual(unload["model_step"], step)
-                self.assertEqual((await engine.request("status"))["result"]["pool"], add["status"])
+                status = (await engine.request("status"))["result"]
+                self.assertEqual(status["optimizer_location"], target)
+                self.assertEqual(status["pool"], add["status"])
             empty = (await engine.request("unload_replay_buffer"))["result"]
             self.assertEqual(empty, {"ready": False, "window_count": 0, "game_count": 0})
             self.assertEqual((await engine.request("add_games", games=games))["result"], add)
@@ -478,10 +460,12 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             await engine.request("load_checkpoint", path=saved["path"])
             status = (await engine.request("status"))["result"]
             self.assertEqual(status["model_step"], 3)
+            self.assertEqual(status["optimizer_location"], "cpu")
             self.assertEqual(status["last_checkpoint"], saved)
             self.assertEqual((await engine.request("save_and_quit"))["result"], {**saved, "saved": False})
         async with self.engine() as engine:
             await engine.request("load_checkpoint", path=saved["path"], mode="weights")
+            self.assertEqual((await engine.request("status"))["result"]["optimizer_location"], "weights_only")
             for command, args in (("train", {"steps": 1}), ("save", {})):
                 self.assertEqual((await engine.request(command, **args))["error"]["code"], "training_state_required")
             self.assertEqual((await engine.request("save_and_quit"))["result"], {"saved": False, "model_step": 3})
@@ -523,6 +507,19 @@ class ProtocolTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["model_version"], original["model_version"])
             self.assertNotEqual(result["path"], original["path"])
             self.assertTrue((self.root/result["path"]).is_file())
+
+    async def test_disconnect_drains_the_final_request_then_reports_eof(self):
+        # 最后一条消息没有换行。读到 EOF 仍应先回答已收的命令，再报告非正常关闭。
+        request = json.dumps({"request_id": "last", "command": "status"})
+        proc = await asyncio.create_subprocess_exec(
+            os.environ.get("XIAQI_ENGINE", DEFAULT_ENGINE), str(self.root), json.dumps(settings()),
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+        output, _ = await asyncio.wait_for(proc.communicate(request.encode()), 20)
+        self.assertEqual(proc.returncode, 1)
+        reply = json.loads(output)
+        self.assertEqual(reply["request_id"], "last")
+        self.assertEqual(result(reply)["model_step"], 0)
+        self.assertFalse((self.root / "checkpoints").exists())
 
     async def test_input_errors_busy_and_controls_during_backward(self):
         await self._check_controls(settings(), [game(1), game(2)], {})

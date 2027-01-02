@@ -4,40 +4,11 @@ import argparse
 import json
 from collections.abc import Iterable, Iterator
 from datetime import datetime
+from itertools import chain, groupby
 from pathlib import Path
 
-from .engine_client import Message
-
-
-def check_cache(result: Message) -> None:
-    """核对完整请求已执行的编码行、读出次数、动力学组数及固定池净字节。"""
-    cache = result["encoder_cache"]
-    if (result["forwards"]["encoder"]["samples"] != cache["requests"] - cache["hits"]
-            or cache["peak_bytes"] > cache["limit_bytes"]):
-        raise RuntimeError("Encoder 前向行数或缓存字节计数不符")
-    fixed = cache["fixed"]
-    branch = fixed["actual"] == "branch_a"
-    if (sum(fixed[key] for key in ("self_kv_bytes", "z_bytes", "root_kv_bytes")) != result["cache_bytes"]
-            or bool(fixed["fallback_reason"]) != (fixed["requested"] != fixed["actual"])):
-        raise RuntimeError("推理缓存实际模式或字节计数不符")
-    detail = result["inference"]
-    boards = result["prepared_roots"] + sum(detail["new_leaves"].values())
-    groups = sum((int(depth) + 1) * count for depth, count in detail["local_depths"].items())
-    if (boards != result["forwards"]["prediction"]["samples"] or boards != sum(detail["local_depths"].values())
-            or detail["dynamics_groups"] != (boards if branch else groups)):
-        raise RuntimeError("预测棋盘或动力学有效组计数不符")
-    if "graph" in result:
-        graph = result["graph"]
-        encoded = graph.get("encoder_rows", 0)
-        roots = graph.get("root_rows", 0)
-        segments = graph.get("segment_prefix_rows", 0)
-        active = any((graph["batches"], encoded, roots, segments))
-        if (graph["rows"] > detail["root_reuses"] or graph["batches"] > detail["slot_gathers"]
-                or encoded > result["forwards"]["encoder"]["samples"]
-                or roots > result["forwards"]["decoder_root"]["samples"]
-                or segments + detail["root_reuses"] > result["forwards"]["decoder_prefix"]["samples"]
-                or (active and (not result["cuda_graphs"] or fixed["actual"] == "full_prefix" or graph["fallback_reason"]))):
-            raise RuntimeError("图重放与根投影复用计数不符")
+from .engine.client import Message
+from .engine.probe import check_cache
 
 
 def _elapsed(start: Message, end: Message) -> Message:
@@ -112,27 +83,43 @@ def measurements(events: Iterable[Message]) -> Iterator[Message]:
 
     读取带 monotonic 的 new / resume 日志。训练首步从本次启动计，完整一轮从上次计划末步计。
     非标准盘数、补缺、交付不全和显存回退单列，涉及它们的轮次也有标记。
-    缺少单调时钟的旧运行标为 unavailable。采棋计数矛盾或新日志不完整时拒绝给出相应成绩。
+    无单调时钟的旧运行及另有计时口径的测速段标为 unavailable，不阻断同一文件中后续的续训。
+    无法识别的段、采棋计数矛盾或带单调时钟的段中缺失时间均报错。
     """
-    start = request = previous = reply = None
+    for run_id, rows in groupby(events, key=lambda row: row["run_id"]):
+        start = next(rows)
+        if start["kind"] != "start":
+            _check_benchmark(start, rows)
+            yield dict(kind="unavailable", run_id=run_id, reason="benchmark")
+        elif "monotonic" not in start:
+            yield dict(kind="unavailable", run_id=run_id, reason="missing_monotonic")
+        else:
+            yield from _run_measurements(start, rows)
+
+
+def _check_benchmark(first: Message, rows: Iterator[Message]) -> None:
+    # 早期的两个测速命令直接从引擎消息开始。须能识别专用事件，不能吞掉缺 start 的训练日志。
+    markers = {"benchmark_start", "warmup", "timed_games", "benchmark_summary", "probe", "probe_summary"}
+    found = False
+    for row in chain((first,), rows):
+        if row["kind"] in {"start", "plan_update", "finish"}:
+            raise ValueError("测速或训练运行边界不明，找不到本次运行的 start 事件")
+        if row["kind"] in markers:
+            found = True
+    if not found:
+        raise ValueError("找不到本次运行的 start 事件")
+
+
+def _run_measurements(start: Message, rows: Iterator[Message]) -> Iterator[Message]:
+    request = previous = reply = None
     commits: list[Message] = []
     first = True
     statuses: list[str] = []
     save_requests = exports = 0
-    for row in events:
+    for row in rows:
         kind = row["kind"]
-        if kind == "start":
-            start, request, previous, reply = row, None, None, None
-            first = True
-            statuses = []
-            save_requests = exports = 0
-            if "monotonic" not in start:
-                yield dict(kind="unavailable", run_id=start["run_id"], reason="missing_monotonic")
-            continue
-        if not start or row["run_id"] != start["run_id"]:
-            raise ValueError("找不到本次运行的 start 事件")
-        if "monotonic" not in start:
-            continue
+        if kind in {"start", "benchmark_start"}:
+            raise ValueError("同一 run_id 下重复启动")
         if "monotonic" not in row:
             raise ValueError("日志缺少单调时间，不能用系统时间替代")
         if kind == "send":

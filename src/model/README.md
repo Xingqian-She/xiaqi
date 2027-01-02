@@ -4,25 +4,9 @@
 
 ## 一次前向
 
-```cpp
-#include "model/model.h"
-#include "go_observation/root_observation.h"
-#include <c10/core/InferenceMode.h>
+执行 `python launch.py try model` 运行[小模型前向](examples/forward.cpp)。[示例规格](examples/small.h)只供快速试用。两行都从空棋盘开始，第一行只读 ROOT，第二行走 E5、pass。输出 H₀ `[2,82,32]`、策略 `[2,3,82]`、胜负 `[2,3]`。对照 `predict_leaf` 给出的末位胜负和 `decode` 中每行最后一个有效位置。第一行的两个 0 是填充，第二行的有效长度是 2。可改动作和长度再比较。
 
-void predict(xiaqi::PolicyValueModel& model, const xiaqi::GoEnv& env) {
-    c10::InferenceMode guard;
-    model.eval();
-    auto obs = xiaqi::root_observation(env).unsqueeze(0).to(model.device());
-    auto h = model.encode(obs);
-    auto options = torch::TensorOptions().dtype(torch::kInt64).device(model.device());
-    auto actions = torch::full({1,1},env.board_size().pass(),options);
-    auto lengths = torch::ones({1},options);
-    auto both = model.decode(h,actions,lengths);       // ROOT 和 pass 后的局面
-    auto last = model.predict_leaf(h,actions,lengths); // 只读 pass 后的局面
-}
-```
-
-示例假定 pass 后未终局。实际搜索在调用模型前先重放棋规。训练使用 `model.forward(obs,actions,lengths)`，等价于 `decode(encode(obs),actions,lengths)`。不要在训练前向启用 `InferenceMode`。H₀ 的直接读出和经 Z 的两条梯度路径都要保留。
+实际搜索在调用模型前先重放棋规。训练使用 `model.forward(obs,actions,lengths)`，等价于 `decode(encode(obs),actions,lengths)`。不要在训练前向启用 `InferenceMode`。H₀ 的直接读出和经 Z 的两条梯度路径都要保留。
 
 设 A=N²+1，K 为动作列数，T=K+1，M 为每组向量数，D 为模型宽度。张量都在模型设备上。B 行可有不同的有效动作数，右侧填充不会被有效位置读到。K=0 时仍有 ROOT。
 
@@ -36,6 +20,8 @@ void predict(xiaqi::PolicyValueModel& model, const xiaqi::GoEnv& env) {
 [层实现](attention.h)共享 Q/K 逐头归一化、旋转、SDPA、SwiGLU 和逐通道残差缩放。网络自行安排子层顺序。正式模型共 77,863,168 个可训练参数。配置的十一项规格都写入[检查点](../checkpoint/README.md#文件格式与发布)。
 
 ## 分支推理与槽位
+
+执行 `python launch.py try search_inference` 运行[兄弟分支示例](examples/branches.cpp)。从同一个根走 D4，再分别接 F6 和 C6。完整前缀和分支缓存在相同权重下都预测四个局面，动力学分别需要 `1+2+3+3=9` 组和 `1+1+1+1=4` 组。比较同一叶的预测，不能用第一条分支的值核对另一条。
 
 [`SearchInference`](search_inference.h) 由一次采集或探测任务独占。调用者固定模型、权重、设备和尺寸，按行传入与本段匹配的 H₀。真实根用 `prepare_encoded` 创建句柄。叶用 `evaluate_segment` 提交动作后缀、从段根到父节点的整树编号以及本叶编号。新段的后缀和祖先列表为空，仍沿用整树的节点号。提交前核对任务、槽、代次和整条父链。越界、未写入、重复、跨段或动作不符均报错。
 
@@ -65,6 +51,8 @@ void predict(xiaqi::PolicyValueModel& model, const xiaqi::GoEnv& env) {
 | 最终 Z | `[S*C,M,D]` | 150.25 MiB |
 | 真实根交叉注意力 K/V | `[S,G,2,H,A,d]` | 61.5 MiB |
 
+32 盘各用编号 0 到 600。第 32 盘的节点 600 落在零起算的 `31 × 601 + 600 = 19,231` 槽。任一盘的编号 601 都要在写入前拒绝。跨段仍分配整树编号，终局留下的空号没有可读缓存。每个已写节点只存本组，祖先由分支路径决定。
+
 [预检](cache_budget.cpp)先保护前向预留与 2 GiB 运行余量，固定池不足时报告回退。随后[逐盘 H₀ 缓存](../selfplay/README.md#encoder-缓存与认输)按实际剩余容量确定额度。实走用 `release` 使旧根失效，换任务后旧句柄也失效。测试可用 `snapshot` 获取已写入组的 CPU 副本。训练和存档都不持有推理缓存。
 
-日常 CTest 标签 `model`、`inference` 分别核对网络与[分支推理](search_inference_test.cpp)。[满载用例](../selfplay/latent_load_test.cpp)单独运行，命令见[自博弈加速验收](../../docs/自博弈加速验收.md)。
+日常 CTest 标签 `model`、`inference` 分别核对网络与[分支推理](search_inference_test.cpp)。[满载用例](../selfplay/latent_load_test.cpp)单独运行，命令见[自博弈加速验收](../../docs/验收/自博弈加速/README.md)。

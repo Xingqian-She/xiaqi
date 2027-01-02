@@ -5,7 +5,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
 
-from ..engine_client import Message
+from ..engine.client import Message
 from .archive import Archive
 
 

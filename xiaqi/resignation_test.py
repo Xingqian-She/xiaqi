@@ -5,12 +5,13 @@ import random
 import unittest
 from pathlib import Path
 
-from .database import open_database
-from .database.store_test import TWO_PASSES
-from .experiment import locked_experiment, parse_config
+from .database.store import open_database
+from .database.fixtures import TWO_PASSES
+from .experiment.config import parse_config
+from .experiment.files import locked_experiment
 from .plan import StageKey
 from .resignation import Decision, THRESHOLDS, check_trial_settings, decide, merge_trials, safe_error_rate
-from .run_test import ExperimentCase
+from .test_support import ExperimentCase
 
 
 def report(active=None, *, wins=0, draws=0, future=5, n=100, games=160):

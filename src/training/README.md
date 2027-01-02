@@ -25,23 +25,9 @@ auto metrics = trainer.sample_and_train(pools, plan);
 
 ## 单池调用
 
-```cpp
-#include "training/trainer.h"
-#include <array>
+执行 `python launch.py try training` 运行[单池示例](example.cpp)。抽出固定两行，先用 `backward_batch` 读损失和 pass 权重的梯度，此时全局步仍是 0。再用 `train_step` 对同一批重新计算梯度并更新一次，打印全局梯度范数、pass 参数改变量和新步数 1。`Trainer::sample_and_train` 把抽样和更新放在一次调用里，正式调度用它提交采样状态与进度。
 
-xiaqi::TrainMetrics first_update() {
-    xiaqi::ReplayBuffer pool(xiaqi::kBoard9, {.target_windows=2, .min_train_windows=2});
-    pool.add_games(std::array{xiaqi::GameRecord{.game_id=1, .rules={xiaqi::kBoard9}, .move_count=2, .black_result=-1,
-                                                .record_text="81 81:100\n81"}});
-    torch::manual_seed(42);
-    xiaqi::Trainer trainer({.width=32, .heads=4, .ffn_width=64, .representation_layers=2,
-                            .dynamics_layers=2, .prediction_layers=2, .latent_tokens=2, .value_hidden_dim=16,
-                            .board_rope_base=100, .depth_rope_base=256}, torch::kCPU, {}, 42);
-    return trainer.sample_and_train(pool, {.batch_size=2, .unroll=3, .mini_batch_size=1});
-}
-```
-
-这个调用返回第 1 步的指标。策略使用交叉熵，胜负使用均方误差，权重各为 1。每个分块只取有效位置，分别除以**整批**对应头的有效标签数。各块的梯度相加，与整批反向一致。[标签与掩码](../../docs/搜索与训练.md#从棋谱到训练标签) · [损失契约](loss.h) · [实现](loss.cpp) · [四手棋手算](loss_test.cpp)
+策略使用交叉熵，胜负使用均方误差，权重各为 1。每个分块只取有效位置，分别除以**整批**对应头的有效标签数。各块的梯度相加，与整批反向一致。[标签与掩码](../../docs/搜索与训练.md#从棋谱到训练标签) · [损失契约](loss.h) · [实现](loss.cpp) · [四手棋手算](loss_test.cpp)
 
 `count_labels` 根据 `batch.board_size` 校验根观测 `[B,18,N,N]` 和策略目标 `[B,K+1,N²+1]`，统计时只读掩码开启的位置，拒绝越过有效前缀的标签、无效策略分布及非胜和负的目标值。深度等于有效动作数时仍可监督，是否为终局由窗口决定。`loss_for_rows` 校验分块 logits 的宽度。检查失败时本步终止，不推进参数或模型步数。[六种宽度的损失对照](loss_test.cpp) · [错误批次与重试](trainer_test.cpp)
 
@@ -65,4 +51,4 @@ xiaqi::TrainMetrics first_update() {
 
 首训每个达标轮更新 6 次，预热取前 5 个达标轮，共 **30 次优化器更新**。每步 4096 个窗口分 128 个 mini-batch，预热共采样 122,880 个窗口。准备采棋、池未就绪和梯度累积期间均保留原步数。令 `t = model_step + 1`，AdamW 在更新前使用 `base_lr × min(t / warmup_steps, 1)`。第 1、15、30 步分别约为 `6.667e-6`、`1e-4`、`2e-4`，此后保持 `2e-4`。配置缺省或显式设为 0 时始终用组内原学习率。指标中的 `learning_rate` 记录本步实际使用的首组学习率。[学习率函数](../checkpoint/checkpoint.h) · [更新及恢复测试](trainer_checkpoint_test.cpp)
 
-引擎用[各尺寸的搜索预算](../../xiaqi/README.md#按尺寸配置自对弈)推导本池的默认策略门槛。固定预算取 1，混合预算取该尺寸的慢搜次数。训练请求可逐池指定 `min_policy_visits`，只影响这次请求。C++ 直接构造的 `StepOptions` 默认门槛为 1。某个池没有策略标签时，其他池的策略监督仍然有效。下一次出现策略标签时，落点和 pass 权重从各自的 AdamW 步数接续，学习率按当前全局更新取值。[无策略标签的分块与整批](trainer_test.cpp) · [从真实棋谱逐项核对标签](../../xiaqi/collection_test.py)
+引擎用[各尺寸的搜索预算](../../xiaqi/README.md#按尺寸配置自对弈)推导本池的默认策略门槛。固定预算取 1，混合预算取该尺寸的慢搜次数。训练请求可逐池指定 `min_policy_visits`，只影响这次请求。C++ 直接构造的 `StepOptions` 默认门槛为 1。某个池没有策略标签时，其他池的策略监督仍然有效。下一次出现策略标签时，落点和 pass 权重从各自的 AdamW 步数接续，学习率按当前全局更新取值。[无策略标签的分块与整批](trainer_test.cpp) · [从真实棋谱逐项核对标签](../../xiaqi/runtime/collection_test.py)

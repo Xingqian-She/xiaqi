@@ -3,7 +3,7 @@
 import argparse
 from pathlib import Path
 
-from .schedule import duration_seconds
+from .runtime.budget import duration_seconds
 
 
 def parser(*, host: bool = False) -> argparse.ArgumentParser:
@@ -40,6 +40,13 @@ def parser(*, host: bool = False) -> argparse.ArgumentParser:
         if op == "recover":
             sub.add_argument("--snapshot", required=True, help="相对实验根目录的 checkpoints/state-....pt")
     if host:
+        trial = commands.add_parser("try", allow_abbrev=False, help="在独立容器中试用模块和临时代码")
+        trial.add_argument("example", nargs="?", help="示例名，或用 python 运行自己的脚本")
+        trial.add_argument("--list", action="store_true", help="列出示例、源码和链接目标，无需 Docker")
+        trial.add_argument("--file", help="替换示例的 .cpp 或 .py 源文件，- 表示从标准输入读取代码")
+        trial.add_argument("--input", type=Path, action="append", default=[], help="只读提供单个文件，可重复")
+        trial.add_argument("--gpu", action="store_true", help="显式允许程序使用 GPU")
+        trial.add_argument("--timeout", type=int, default=120, help="程序运行时限，单位秒，不含编译")
         commands.add_parser("prepare", help="构建镜像及全部 Release 目标")
         commands.add_parser("test", help="增量构建，执行 CTest")
         for op, port in (("viewer", 8000), ("tensorboard", 6006)):

@@ -4,7 +4,7 @@ import argparse
 
 import uvicorn
 
-from ..experiment import experiment_root
+from ..experiment.files import experiment_root
 from .server import create_app
 
 

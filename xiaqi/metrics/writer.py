@@ -5,7 +5,7 @@ from queue import Full, Queue
 from threading import Thread
 from time import time
 
-from ..engine_client import Message
+from ..engine.client import Message
 from ..events import warn
 
 

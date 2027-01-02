@@ -30,6 +30,10 @@ TEST_CASE("sampling and symmetry resume at the next draw across warmup and stagi
         same_model_and_optimizer(a,b);
         if (t == 2) b.stage_optimizer_cpu();
         auto saved = b.save_checkpoint(directory.path/"resume.pt");
+        if (t == 2) {
+            // 已训练的 origin 含非零计划步。须从完整文件恢复进度，避免用新权重冒充旧进度。
+            CHECK_THROWS_AS(Trainer(b.model().config(), torch::kCPU, options, 41, b.origin()), std::invalid_argument);
+        }
         auto reopened = fresh(torch::kCPU,99);
         reopened.load_checkpoint(saved.path);
         CHECK(reopened.origin().progress.plan_steps == t/2);
@@ -84,15 +88,18 @@ TEST_CASE("a fresh step zero and an inference-only step zero have distinct train
     baseline.stage_optimizer_cpu();
     REQUIRE_FALSE(baseline.unload_optimizer_to_disk(path));
     REQUIRE(baseline.optimizer_location() == OptimizerLocation::Fresh);
+    CHECK_NOTHROW(baseline.require_training());
     baseline.save_checkpoint(path);
     reader.load_checkpoint(path,LoadMode::Weights);
     REQUIRE(reader.optimizer_location() == OptimizerLocation::WeightsOnly);
     CHECK(reader.model_step() == 0);
+    CHECK_THROWS_AS(reader.require_training(), TrainingStateRequired);
     same_predictions(infer(baseline,batch),infer(reader,batch));
     CHECK_THROWS_WITH(reader.train_step(batch,2),"training_state_required");
     CHECK_THROWS_WITH(reader.save_checkpoint(path),"training_state_required");
     reader.load_checkpoint(path);
     CHECK(reader.optimizer_location() == OptimizerLocation::Fresh);
+    CHECK_NOTHROW(reader.require_training());
     reader.train_step(batch,2);
     baseline.train_step(batch,2);
     same_model_and_optimizer(reader,baseline);

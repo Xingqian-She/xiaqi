@@ -10,9 +10,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from ..engine_client import Message
+from ..engine.client import Message
 from ..events import warn
-from ..replay import replay
+from ..engine.replay import replay
 from ..resignation import merge_trials
 
 KEEP_ROUNDS = 5

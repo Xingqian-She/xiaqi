@@ -5,7 +5,7 @@ import random
 from copy import deepcopy
 from dataclasses import asdict, dataclass
 
-from .engine_client import Message
+from .engine.client import Message
 
 WINDOW = 16
 AUTO_TURNS = 3

@@ -5,8 +5,8 @@ import asyncio
 import json
 from statistics import fmean
 
-from .engine_client import Message, result
-from .evaluate import evaluation_engine, holdout_games
+from .engine.client import Message, result
+from .experiment.holdout import evaluation_engine, holdout_games
 
 
 async def match(left: str, right: str, holdout: str, pairs: int, plies: int, budget: int,
@@ -14,7 +14,8 @@ async def match(left: str, right: str, holdout: str, pairs: int, plies: int, bud
     """从留出棋谱提取互异开局，每个开局各执黑白一次。返回左方视角的胜负、净分和实走动作。
 
     两个实验同时装载，双方规则须与开局棋谱一致。diagnostic 仅放行整盘重叠。每局返回 board_size。
-    棋谱不足、开局已终局、预算非正或身份不一致会报错。
+    仅检查最近 4 × pairs 盘，要求实走手数大于 plies，再按尺寸和前缀去重。
+    候选不足、预算非正、模型实验身份相同或双方与开局尺寸不符时抛 ValueError。
     """
     if len({left, right, holdout}) != 3 or min(pairs, plies, budget) < 1:
         raise ValueError("需要三个独立实验，配对数、开局手数和预算均须为正")

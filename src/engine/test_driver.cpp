@@ -1,4 +1,5 @@
 #include "engine/server.h"
+#include "model/model.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>

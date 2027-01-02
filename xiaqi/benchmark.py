@@ -9,29 +9,18 @@ from time import monotonic
 
 import tomllib
 
-from .checkpoints import Snapshot, latest, load, publish
-from .collection import GameDelivery
-from .database import open_database
-from .engine_client import EngineClient, Message, open_engine
-from .engine_client import result as _result
+from .database.store import open_database
+from .engine.client import Message, open_engine
+from .engine.client import result as _result
+from .engine.probe import check_cache, probe_roots
+from .engine.replay import replay
 from .events import EventLog
-from .experiment import DEFAULT_CONFIG, RunConfig, locked_experiment, parse_config, read_config, validate_engine
-from .pool import refill_from_database
-from .replay import replay
-from .throughput import check_cache
-
-
-async def benchmark_config(root: Path, source: Path) -> tuple[RunConfig, Message]:
-    """在新基准实验的写锁内预检所有尺寸，成功后才安装本次读取的 TOML 和实验身份。
-
-    返回实验配置与默认尺寸的生效采棋参数。已有配置或引擎拒绝配置时抛 ValueError，不建库、不写配置。
-    """
-    if (root / "config.toml").exists():
-        raise ValueError("请使用新基准实验名")
-    original = source.read_bytes()
-    settings = await validate_engine(parse_config(original, "0" * 32))
-    cfg = read_config(root, new=True, source=original)
-    return cfg, settings["by_size"][str(cfg.board_size)]
+from .experiment.benchmark import benchmark_settings
+from .experiment.checkpoints import Snapshot, latest, load, publish
+from .experiment.config import DEFAULT_CONFIG
+from .experiment.files import locked_experiment, read_config
+from .runtime.delivery import GameDelivery
+from .runtime.refill import refill_from_database
 
 
 def shadow_misses(traces: list[list[int]], capacity: int, across: bool, lru: bool) -> int:
@@ -96,19 +85,6 @@ def cache_report(traces: list[list[int]], slots: int, row_bytes: int) -> Message
                 max_unique_per_hand=max_hand, root_only=shadow_misses(traces, 1, False, False))
 
 
-async def probe_roots(engine: EngineClient, prefixes: list[list[int]]) -> Message:
-    """各合法历史只搜索一个真实根，返回计数，不消耗正式采棋种子或交付棋谱。
-
-    引擎须空闲，历史从空盘起算且未终局。引擎拒绝请求时抛 RuntimeError。
-    """
-    result = _result(await engine.request("search_probe", prefixes=prefixes))
-    check_cache(result)
-    backups = result["probe_backups"]
-    if len(backups) != len(prefixes) or min(backups) < 1 or sum(backups) != result["root_backups"]:
-        raise RuntimeError("固定局面逐根回传数与总数不符")
-    return result
-
-
 def measured_config(original: str, measurement: Message, *, budget_mode: str) -> str:
     """在原配置后附上实测数据。已有报告或测量与预检的生效预算模式不符时拒绝写入。"""
     doc = tomllib.loads(original)
@@ -144,9 +120,14 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
     if groups < 1 or updates < 0:
         raise ValueError("groups 须为正，updates 不能为负")
     with locked_experiment(name, new=True) as exp:
-        cfg, checked = await benchmark_config(exp.root, config_file)
+        original, checked = await benchmark_settings(exp.root, config_file)
+        if "benchmark" in tomllib.loads(original.decode("utf-8")):
+            raise ValueError("配置已有计时报告，请使用原始配置")
+        cfg = read_config(exp.root, new=True, source=original)
         settings = cfg.engine_settings
         with open_database(exp, create=True) as store, EventLog(exp.root / "events.jsonl") as log:
+            log.write("benchmark_start", {"operation": "benchmark"})
+
             def report(kind: str, **data: object) -> None:
                 log.write(kind, data)
                 print(kind, json.dumps(data, allow_nan=False), flush=True)
@@ -248,8 +229,7 @@ async def benchmark(name: str, config_file: Path, groups: int = 3, updates: int 
             if updates:
                 measurement["seconds_per_update"] = train_seconds / updates
             report("benchmark_summary", **measurement)
-            original = (exp.root / "config.toml").read_text(encoding="utf8")
-            measured = measured_config(original, measurement, budget_mode=checked["budget_mode"])
+            measured = measured_config(original.decode("utf-8"), measurement, budget_mode=checked["budget_mode"])
             (exp.root / "measured.toml").write_text(measured, encoding="utf8")
 
 

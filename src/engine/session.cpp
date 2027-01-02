@@ -1,12 +1,27 @@
 #include "engine/session.h"
+#include "engine/protocol.h"
+#include "engine/value_probe.h"
 #include <ATen/DeviceAccelerator.h>
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
+#include <stdexcept>
 
 namespace xiaqi::engine {
 namespace fs = std::filesystem;
 namespace {
+
+const char* optimizer_location_name(OptimizerLocation location) {
+    switch (location) {
+        case OptimizerLocation::Fresh: return "fresh";
+        case OptimizerLocation::Device: return "device";
+        case OptimizerLocation::Cpu: return "cpu";
+        case OptimizerLocation::Disk: return "disk";
+        case OptimizerLocation::WeightsOnly: return "weights_only";
+        case OptimizerLocation::FailedUpdate: return "failed_update";
+    }
+    throw std::logic_error("unknown optimizer location");
+}
 
 GoEnv probe_position(GoRules rules, const Json& history, BoardImpl impl = BoardImpl::Reference) {
     GoEnv env(rules,impl);
@@ -60,9 +75,7 @@ std::vector<PoolBatch> Session::training_plan(const Json& request) const {
 }
 
 std::vector<PoolDeficit> Session::deficits(std::span<const PoolBatch> plan) const {
-    if (trainer_.optimizer_location() == OptimizerLocation::WeightsOnly) throw std::logic_error("training_state_required");
-    if (trainer_.optimizer_location() == OptimizerLocation::FailedUpdate)
-        throw std::logic_error("failed optimizer update requires checkpoint recovery");
+    trainer_.require_training();
     if (!pools_) return training_deficits(ReplayPools(settings_.pools), plan);
     return training_deficits(*pools_, plan);
 }
@@ -244,54 +257,89 @@ CheckpointInfo Session::export_weights() const {
     return write_weights(target,model,step(),origin);
 }
 
+Json Session::evaluate_move(const Json& args) {
+    check_default_size(args);
+    auto env = probe_position(settings_.selfplay_for(settings_.default_size).rules,args.at("prefix"));
+    // 换色对弈统一预算并使用默认段长，双方各自的采棋参数不带入比赛。
+    auto move = search_and_play(env,model_root_evaluator(trainer_.model()),SearchLimits{field<int>(args,"budget")});
+    Json result{{"board_size",env.board_size().side()}, {"action",move->move.action},
+                {"v",move->root_value}, {"terminal",env.result().has_value()}};
+    if (auto end = env.result()) {
+        result["black_result"] = end->black_result;
+        result["black_margin"] = end->black_margin.value();
+    }
+    return result;
+}
+
+Json Session::probe_roots(const Json& args) {
+    const auto& options = request_selfplay(args);
+    if (collection_) throw std::logic_error("selfplay already active");
+    if (!args.at("prefixes").is_array()) throw std::invalid_argument("expected an array of probe histories");
+    std::vector<GoEnv> roots;
+    for (const auto& history : args.at("prefixes"))
+        roots.push_back(probe_position(options.rules,history,options.board_impl));
+    int games = static_cast<int>(roots.size());
+    if (!games) throw std::invalid_argument("empty probe");
+    // 每次固定根探测从相同种子开始，不消耗正式采棋的序号或随机流。
+    std::mt19937_64 seeds(settings_.selfplay_seed);
+    trainer_.stage_optimizer_cpu();
+    auto& model = trainer_.model();
+    if (model.device().is_cuda()) at::accelerator::resetPeakStats(model.device().index());
+    collection_ = std::make_unique<SelfPlay>(model,options,games,step(),0,seeds,std::move(roots));
+    try {
+        while (collection_->completed() < games) collection_->advance({});
+        return end_selfplay();
+    } catch (...) {
+        collection_.reset();
+        throw;
+    }
+}
+
+Json Session::add_games(const Json& args) {
+    std::optional<BoardSize> expected;
+    if (args.contains("board_size")) expected = read_board_size(args);
+    const auto& games = args.at("games");
+    Json reply;
+    if (pools_) {
+        reply = import_games(*pools_, games, expected, settings_);
+    } else {
+        // 整条请求非法时，连首次分配状态也保持不变。
+        ReplayPools initial(settings_.pools);
+        reply = import_games(initial, games, expected, settings_);
+        pools_.emplace(std::move(initial));
+    }
+    reply["status"] = pool_fields(pool_status());
+    reply["pools"] = pool_states(false);
+    return reply;
+}
+
+Json Session::load_checkpoint(const Json& args) {
+    auto mode = args.value("mode", std::string("resume"));
+    if (mode != "weights" && mode != "resume") throw std::invalid_argument("mode must be weights or resume");
+    auto path = fs::weakly_canonical(root_ / field<std::string>(args, "path"));
+    if (settings_.origin.experiment != "-" && path.parent_path() != root_ / "checkpoints" &&
+        path.parent_path() != root_ / "weights") throw std::invalid_argument("checkpoint outside experiment");
+    auto info = trainer_.load_checkpoint(path.lexically_normal(), mode == "weights" ? LoadMode::Weights : LoadMode::Resume,
+                                         args.value("snapshot_id",std::string{}));
+    current_ = mode == "resume" ? std::optional(info) : std::nullopt;
+    auto result = checkpoint_fields(info);
+    result["mode"] = mode;
+    return result;
+}
+
 Json Session::command(const std::string& name, const Json& args, const Json& task) {
     if (name == "export_weights") return checkpoint_fields(export_weights());
-    if (name == "eval_move") {
-        check_default_size(args);
-        auto env = probe_position(settings_.selfplay_for(settings_.default_size).rules,args.at("prefix"));
-        // 换色对弈统一预算并使用默认段长，双方各自的采棋参数不带入比赛。
-        auto move = search_and_play(env,model_root_evaluator(trainer_.model()),SearchLimits{field<int>(args,"budget")});
-        Json result{{"board_size",env.board_size().side()}, {"action",move->move.action},
-                    {"v",move->root_value}, {"terminal",env.result().has_value()}};
-        if (auto end = env.result()) {
-            result["black_result"] = end->black_result;
-            result["black_margin"] = end->black_margin.value();
-        }
-        return result;
-    }
+    if (name == "eval_move") return evaluate_move(args);
     if (name == "value_probe") {
         return {{"rows",value_probe(trainer_.model(),game_from_row(args.at("game")),settings_.training.mini_batch_size)}};
     }
-    if (name == "search_probe") {
-        const auto& options = request_selfplay(args);
-        if (collection_) throw std::logic_error("selfplay already active");
-        if (!args.at("prefixes").is_array()) throw std::invalid_argument("expected an array of probe histories");
-        std::vector<GoEnv> roots;
-        for (const auto& history : args.at("prefixes"))
-            roots.push_back(probe_position(options.rules,history,options.board_impl));
-        int games = static_cast<int>(roots.size());
-        if (!games) throw std::invalid_argument("empty probe");
-        auto seed = settings_.selfplay_seed;
-        std::mt19937_64 seeds(seed);
-        trainer_.stage_optimizer_cpu();
-        auto& model = trainer_.model();
-        if (model.device().is_cuda()) at::accelerator::resetPeakStats(model.device().index());
-        collection_ = std::make_unique<SelfPlay>(model,options,games,step(),0,seeds,std::move(roots));
-        try {
-            while (collection_->completed() < games) collection_->advance({});
-            return end_selfplay();
-        } catch (...) {
-            collection_.reset();
-            throw;
-        }
-    }
+    if (name == "search_probe") return probe_roots(args);
     if (name == "status") {
-        constexpr std::array locations{"fresh","device","cpu","disk","weights_only","failed_update"};
         const bool details = args.contains("include_games") && field<bool>(args, "include_games");
         return {{"task",task},{"board_size",settings_.default_size.side()},
                 {"model_step",step()},{"pool",pool_fields(pool_status())},
                 {"pools",pool_states(details)},{"settings",effective_settings(settings_)},
-                {"optimizer_location",locations.at(static_cast<size_t>(trainer_.optimizer_location()))},
+                {"optimizer_location",optimizer_location_name(trainer_.optimizer_location())},
                 {"model_version",version()},{"pool_allocated",pools_.has_value()},
                 {"min_policy_visits",settings_.training.min_policy_visits},
                 {"last_checkpoint", last_checkpoint()}, {"last_save_error", last_save_error_}};
@@ -301,40 +349,12 @@ Json Session::command(const std::string& name, const Json& args, const Json& tas
         if (collection_) for (auto id : collection_->active_ids()) ids.push_back("g"+std::to_string(id));
         return {{"local_game_ids",std::move(ids)}};
     }
-    if (name == "add_games") {
-        std::optional<BoardSize> expected;
-        if (args.contains("board_size")) expected = read_board_size(args);
-        const auto& games = args.at("games");
-        Json reply;
-        if (pools_) {
-            reply = import_games(*pools_, games, expected, settings_);
-        } else {
-            // 整条请求非法时，连首次分配状态也保持不变。
-            ReplayPools initial(settings_.pools);
-            reply = import_games(initial, games, expected, settings_);
-            pools_.emplace(std::move(initial));
-        }
-        reply["status"] = pool_fields(pool_status());
-        reply["pools"] = pool_states(false);
-        return reply;
-    }
+    if (name == "add_games") return add_games(args);
     if (name == "unload_replay_buffer") {
         pools_.reset();
         return pool_fields(pool_status());
     }
-    if (name == "load_checkpoint") {
-        auto mode = args.value("mode", std::string("resume"));
-        if (mode != "weights" && mode != "resume") throw std::invalid_argument("mode must be weights or resume");
-        auto path = fs::weakly_canonical(root_ / field<std::string>(args, "path"));
-        if (settings_.origin.experiment != "-" && path.parent_path() != root_ / "checkpoints" &&
-            path.parent_path() != root_ / "weights") throw std::invalid_argument("checkpoint outside experiment");
-        auto info = trainer_.load_checkpoint(path.lexically_normal(), mode == "weights" ? LoadMode::Weights : LoadMode::Resume,
-                                             args.value("snapshot_id",std::string{}));
-        current_ = mode == "resume" ? std::optional(info) : std::nullopt;
-        auto result = checkpoint_fields(info);
-        result["mode"] = mode;
-        return result;
-    }
+    if (name == "load_checkpoint") return load_checkpoint(args);
     try {
         if (name == "save" || name == "save_and_quit") return save(name == "save_and_quit");
         if (name == "unload_optimizer") return unload_optimizer(args);

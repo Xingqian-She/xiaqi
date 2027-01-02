@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-from .database import open_database
-from .database.store_test import TWO_PASSES
+from .database.fixtures import TWO_PASSES
+from .database.store import open_database
 from .evaluate import evaluate
-from .experiment import locked_experiment
-from .run_test import ExperimentCase
+from .experiment.files import locked_experiment
+from .match import match
+from .test_support import ExperimentCase
 
 
 class EvaluationTest(ExperimentCase):
@@ -62,3 +63,14 @@ class EvaluationTest(ExperimentCase):
         self.assertFalse(report["model"]["same_selfplay_seed"])
         self.assertEqual(report["source"]["rules"]["9"]["komi"], 0)
         self.assertEqual(report["roots"], 2)
+        self.run_cli("new", "right", "--config", "xiaqi/configs/small.toml", "--init-only")
+        with self.assertRaisesRegex(ValueError, "贴目"):
+            asyncio.run(match("go", "right", "other", pairs=1, plies=1, budget=2, diagnostic=True))
+
+    def test_match_requires_a_move_beyond_the_opening_and_uses_only_recent_candidates(self):
+        self.create()
+        # 更早的一盘有第 3 手，最近四盘刚好两手。取一对两手开局时必须报告不足。
+        longer = dict(TWO_PASSES, move_count=3, record_text="40\n81\n81", black_result=1)
+        self.seed(longer, *([TWO_PASSES] * 4))
+        with self.assertRaisesRegex(ValueError, "互异开局不足"):
+            asyncio.run(match("left", "right", "go", pairs=1, plies=2, budget=2))

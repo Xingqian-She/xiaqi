@@ -28,28 +28,11 @@ if (report.rejected.empty() && state.ready && state.window_count >= 4) {
 
 ## 单池导入与抽样
 
-```cpp
-#include "replay_buffer/replay_buffer.h"
-#include <array>
-#include <iostream>
+执行 `python launch.py try replay_buffer` 运行[完整示例](example.cpp)。
 
-int main() {
-    xiaqi::ReplayBuffer pool(xiaqi::kBoard9, {.target_windows = 8, .min_train_windows = 2});
-    const std::array records{xiaqi::GameRecord{
-        .game_id = 7, .rules = {xiaqi::kBoard9}, .move_count = 2,
-        .black_result = -1, .record_text = "81 81:100\n81"}};
-    const auto imported = pool.add_games(records);
-    if (!imported.rejected.empty() || !imported.status.ready) {
-        return 1;
-    }
-    std::mt19937_64 rng(42);
-    const auto batch = pool.sample_batch(2, 3, rng);
-    std::cout << imported.status.window_count << ' ' << batch.actions.size(0) << ' '
-              << batch.actions.size(1) << '\n';
-}
-```
+首行 `4 4 3` 表示池中有 4 个起点，本批抽出全部 4 行，每行最多展开 3 手。示例打印 B3 在八种变换下的位置，再按实际抽样顺序显示每个起点的第一手如何变换。B3 和 C4 随棋盘变换，pass 始终是 81。
 
-示例输出 `2 2 3`。每个原始起点在全池中等概率，批内无放回，默认使用恒等变换。正式训练用第四个参数显式开启八对称。例如混合预算下可这样取批次。
+每个原始起点在全池中等概率，批内无放回。省略第四个参数时使用恒等变换，示例和正式训练都显式开启八对称。混合预算下可以这样取批次。
 
 ```cpp
 const auto mixed = pool.sample_batch(2, 3, rng, {.augment_symmetries = true, .min_policy_visits = 600});

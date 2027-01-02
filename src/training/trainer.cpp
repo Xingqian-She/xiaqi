@@ -39,7 +39,7 @@ OptimizerLocation Trainer::optimizer_location() const {
 }
 
 void Trainer::require_training() const {
-    if (weights_only_) throw std::logic_error("training_state_required");
+    if (weights_only_) throw TrainingStateRequired{};
     require_usable_model();
 }
 

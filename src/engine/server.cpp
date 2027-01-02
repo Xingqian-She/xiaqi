@@ -1,4 +1,6 @@
 #include "engine/server.h"
+#include "engine/protocol.h"
+#include "engine/session.h"
 #include <ATen/Context.h>
 #include <condition_variable>
 #include <deque>
@@ -8,6 +10,7 @@
 #include <thread>
 #include <unistd.h>
 #include <unordered_set>
+#include <variant>
 
 namespace xiaqi::engine {
 namespace {
@@ -15,6 +18,10 @@ namespace {
 Json failure(std::string code, std::string message) {
     return {{"ok", false}, {"error", {{"code", std::move(code)}, {"message", std::move(message)}}}};
 }
+
+struct Disconnected {};
+struct AdvanceTask {};
+using Next = std::variant<Disconnected, AdvanceTask, Json>;
 
 // take() 在同一把锁下选择处理待办命令或开始一个完整更新。
 // eventfd 使正常退出也能立即回收仍在等 stdin 的线程。
@@ -38,11 +45,14 @@ public:
         std::cout << message.dump() << '\n' << std::flush;
     }
 
-    // 空对象表示开始下一步，null 表示命令管道已断开。
-    Json take(bool active) {
+    // 先排空已经收到的命令。空闲时阻塞，有任务时只在管道仍连接且无命令时推进。
+    Next take(bool active) {
         std::unique_lock lock(mutex_);
         changed_.wait(lock, [&] { return closed_ || !queue_.empty() || active; });
-        if (queue_.empty()) return closed_ ? Json(nullptr) : Json::object();
+        if (queue_.empty()) {
+            if (closed_) return Disconnected{};
+            return AdvanceTask{};
+        }
         Json next = std::move(queue_.front());
         queue_.pop_front();
         return next;
@@ -136,7 +146,7 @@ Json engine_error(const std::exception& e, const Session& session) {
         error["error"]["last_checkpoint"] = session.last_checkpoint();
         return error;
     }
-    if (std::string_view(e.what()) == "training_state_required") return failure("training_state_required", e.what());
+    if (dynamic_cast<const TrainingStateRequired*>(&e)) return failure("training_state_required", e.what());
     if (dynamic_cast<const std::invalid_argument*>(&e) || dynamic_cast<const Json::exception*>(&e))
         return failure("invalid_request", e.what());
     return failure("engine_error", e.what());
@@ -156,9 +166,9 @@ int serve(Session& session, const ServerObserver& observer) {
         job.reset();
     };
     for (;;) {
-        auto request = channel.take(job.has_value());
-        if (request.is_null()) return 1;
-        if (request.empty()) {
+        auto next = channel.take(job.has_value());
+        if (std::holds_alternative<Disconnected>(next)) return 1;
+        if (std::holds_alternative<AdvanceTask>(next)) {
             try {
                 if (job->name == "train") {
                     if (observer.before_update) observer.before_update(session.step() + 1, session.model());
@@ -183,6 +193,7 @@ int serve(Session& session, const ServerObserver& observer) {
             }
             continue;
         }
+        const auto& request = std::get<Json>(next);
         auto name = request.at("command").get<std::string>();
         const auto& id = request.at("request_id");
         try {

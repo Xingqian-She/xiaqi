@@ -34,27 +34,15 @@
 
 标记在落子成功后更新，随整个棋局复制。真实落子、计分、单点查询和独立复盘继续走完整规则。[六尺寸逐手对照](go_env_test.cpp) · [跨八帧的分支回提](../search_move/search_move_test.cpp)
 
+例如[三劫循环](go_env_test.cpp)中，从第 14 手的 9 路根继续试走八手。第 22 手后黑若回提 A9，棋形将回到第 14 手。即使那时轮到另一方、棋形已离开[观测的八帧](../go_observation/README.md)，位置超级劫仍禁止回提。试走后真实根必须仍在第 14 手。两种枚举共用实走逻辑，提子、双停和计分还需单独的手算例子。
+
 ## 走一盘五手棋
 
-```cpp
-#include "go_env/go_env.h"
-#include <iostream>
+在仓库根目录执行 `python launch.py try go_env`。[可修改的完整示例](example.cpp)只使用公开接口。
 
-int main() {
-    xiaqi::GoEnv env({xiaqi::kBoard9});
-    for (auto vertex : {"A2", "A1", "B1", "pass", "pass"}) {
-        const auto action = env.board_size().parse_gtp_vertex(vertex);
-        if (!action || !env.play(*action)) {
-            return 1;
-        }
-    }
-    const auto result = env.result().value();
-    std::cout << env.move_count() << ' ' << result.black_result << ' '
-              << result.black_margin.value() << '\n';
-}
-```
+每手后看 A1 是否有子，下一方能否落在那里。第三手黑 B1 提掉白 A1。此时 A1 已空，白立即下回 A1 会自杀。白停一手后轮到黑，黑可以下 A1。双方先后停一手，黑方面积为 81，白方获贴 7 目，输出 `5 1 74`。空盘连停时双方棋盘面积均为零，白胜 7 目，棋规测试单独覆盖了这个与 MiniZero 参考实现有差异的局面。`black_result` 固定按黑方视角表示胜负。搜索、训练和认输试算用 `result.outcome_for(player)` 换算为指定一方的胜负。
 
-第三手黑 B1 提掉白 A1。双方随后停一手，黑方面积为 81，白方获贴 7 目，输出 `5 1 74`。空盘连停时双方棋盘面积均为零，白胜 7 目，棋规测试单独覆盖了这个与 MiniZero 参考实现有差异的局面。`black_result` 固定按黑方视角表示胜负。搜索、训练和认输试算用 `result.outcome_for(player)` 换算为指定一方的胜负。 [MiniZero 计分实现](../../third_party/minizero/minizero/environment/go/go.cpp#L703)
+需要对照 [MiniZero 的计分实现](../../third_party/minizero/minizero/environment/go/go.cpp#L703)时，可按[第三方参考](../../third_party/README.md)获取子模块。Xiaqi 的编译、试用和测试都可独立完成。
 
 换成 `xiaqi::GoEnv env({.board_size = xiaqi::BoardSize{13}, .max_moves = 6});`，相同着法输出 `5 1 162`。保存时用 `env.rules()` 读取本盘实际规则。[逐手保存和重放测试](../game_replay/game_replay_test.cpp)
 

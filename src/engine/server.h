@@ -1,7 +1,10 @@
 #pragma once
 
-#include "engine/session.h"
+#include <cstdint>
 #include <functional>
+#include <string>
+
+namespace xiaqi { class PolicyValueModel; }
 
 namespace xiaqi::engine {
 

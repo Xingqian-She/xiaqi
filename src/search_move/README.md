@@ -6,27 +6,11 @@
 
 `LeafReplay` 为每盘保留一份试走空间。每次都从真实根复制完整状态，包括棋规、曾经占过的点和位置超级劫历史。向已有副本赋值可以复用历史各帧的内存。遇到终局或非法前缀后，下一次照常从真实根开始。前次返回的合法动作和分段观测由调用方持有。
 
+试走会同时复制枚举方式。用[跨八帧的回提](../go_env/README.md#两种合法着枚举)检查历史，再用 [`legal_calls.root` 和 `legal_calls.leaf`](../selfplay/README.md#切换实现与计时)核对实际走了哪条路径。只看着法相同，无法排除两边都用了同一份参考实现。
+
 ## 两次停一手
 
-```cpp
-#include "search_move/search_move.h"
-#include <iostream>
-
-int main() {
-    using namespace xiaqi;
-    GoEnv env({kBoard9});
-    const RootEvaluator evaluate = [size = env.board_size()](const torch::Tensor&) {
-        SearchPrediction pass{size};
-        pass.priors[size.pass()] = 1;
-        return RootEvaluation{pass, [pass](std::span<const ActionId>) { return pass; }};
-    };
-    std::vector<RecordedMove> moves;
-    while (auto result = search_and_play(env, evaluate, {.budget = 1, .max_depth = 1})) {
-        moves.push_back(result->move);
-    }
-    std::cout << serialize_record_text(env.board_size(), moves) << '\n';
-}
-```
+执行 `python launch.py try search_move` 运行[完整示例](example.cpp)。
 
 输出为下列两行。传给 `replay_game` 并使用默认贴目时，双停终局的黑方分差为 −7 目。
 

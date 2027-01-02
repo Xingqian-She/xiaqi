@@ -1,0 +1,16 @@
+# 每个已配置的项目库都可单独试用。切换目标时保留 Ninja 对其他库的依赖记录。
+# 编译器只构建本次选中的程序及其依赖，程序和临时对象随容器释放。
+if(NOT TARGET "${XIAQI_TRY_TARGET}")
+    message(FATAL_ERROR "Unknown Xiaqi library: ${XIAQI_TRY_TARGET}")
+endif()
+get_property(modules DIRECTORY "${PROJECT_SOURCE_DIR}" PROPERTY SUBDIRECTORIES)
+foreach(module IN LISTS modules)
+    get_property(targets DIRECTORY "${module}" PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(lib IN LISTS targets)
+        get_property(kind TARGET "${lib}" PROPERTY TYPE)
+        if(kind STREQUAL "STATIC_LIBRARY" OR kind STREQUAL "SHARED_LIBRARY")
+            add_executable(xiaqi_try_${lib} EXCLUDE_FROM_ALL /code/main.cpp)
+            target_link_libraries(xiaqi_try_${lib} PRIVATE ${lib})
+        endif()
+    endforeach()
+endforeach()

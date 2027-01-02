@@ -5,14 +5,15 @@ import json
 import os
 import subprocess
 import tempfile
-import tomllib
 import unittest
 from pathlib import Path
 
-from xiaqi.engine_client import DEFAULT_ENGINE, open_engine, result
-from xiaqi.replay import replay
+import tomllib
 
-from .protocol_test import settings
+from xiaqi.engine.client import DEFAULT_ENGINE, open_engine, result
+from xiaqi.engine.replay import replay
+
+from .test_inputs import settings
 
 
 def two_sizes() -> dict:

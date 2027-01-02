@@ -10,25 +10,9 @@
 
 `SelfPlay::advance` 每轮给每盘可运行的棋一次推理机会。需要编码的棋局可以[跨轮等待](#跨盘合批)，其余棋局继续搜索。默认 `segment_length=5, max_depth=0`，每五手用完整分支观测建立局部 ROOT，直到棋规终局或本手预算耗尽。显式正深度设置整树上限，段长必须为正。预算、根噪声和实走使用独立的随机流，每手释放树。[单手重放](../search_move/README.md) · [搜索树](../mcts/README.md)
 
-```cpp
-std::mt19937_64 seeds(42);
-xiaqi::SelfPlayOptions options;
-options.rules = {.board_size = xiaqi::BoardSize{13}, .max_moves = 6};
-options.parallel_games = 2;
-options.batching.encoder_batch_size = 2;
-options.batching.decoder_batch_size = 1;
-options.search.fixed_budget = 8;
-options.search.max_depth = 0;
-options.search.segment_length = 5;
-xiaqi::SelfPlay task(model, options, 3, model_step, 1, seeds);
-while (task.completed() < 3) {
-    task.advance([](xiaqi::FinishedGame game) {
-        std::cout << game.local_id << '\n' << game.record.record_text << '\n';
-    });
-}
-```
+运行 `python launch.py try selfplay`。[示例](example.cpp)用[小模型](../model/examples/small.h)在 CPU 上同时下两盘 13 路棋，先完成的槽位接手第三盘。每盘最多 6 手，每手固定 8 次回传。打印各盘的本地编号与棋谱，最后比较实走手数和总回传数。本例一次运行走了 18 手，完成 144 次回传，经历 78 个调度轮次。把 `parallel_games` 改成 1 后，同样的工作量用了 117 轮。轮数包括打开新局、等待及解码推进，不能直接换算成耗时。[完成顺序和计数测试](selfplay_test.cpp)
 
-调用方在任务存活期间独占模型及种子源。每盘使用独立 RNG，每手通过 `draw_search_limits` 抽预算，两条推理路径均复用 `finish_search_move`。任务内换根或新局接替时复用同一物理槽，任务结束时整池析构。完成一盘即向同步回调交付棋谱，数据库分配的 `game_id` 在 Python 确认 COMMIT 后才可用于回填。[引擎任务与回执](../engine/README.md) · [逐盘交付](../../xiaqi/collection.py)
+调用方在任务存活期间独占模型及种子源。每盘使用独立 RNG，每手通过 `draw_search_limits` 抽预算，两条推理路径均复用 `finish_search_move`。任务内换根或新局接替时复用同一物理槽，任务结束时整池析构。完成一盘即向同步回调交付棋谱，数据库分配的 `game_id` 在 Python 确认 COMMIT 后才可用于回填。[引擎任务与回执](../engine/README.md) · [逐盘交付](../../xiaqi/runtime/delivery.py)
 
 ## 切换实现与计时
 
@@ -46,6 +30,8 @@ while (task.completed() < 3) {
 4. **解码。** 按真实根、真实根后缀、段起点和段内后缀分组，各按 `decoder_batch_size` 切批。已就绪的同类请求当轮算完，不补虚拟棋局。各行只生成一张预测棋盘，按槽把结果交回原棋局。
 
 轮数统计主动让出的推进机会。比如有 1 项等待，另 7 盘一直能命中缓存，默认最多让它们先推进 8 轮。每盘停在自己的待回填叶，只有回传后才能选下一个叶。该盘换手或换局前必须完成编码，解码时才借用动作与祖先，并由[分支推理](../model/README.md#分支推理与槽位)核验根句柄。中止时整个任务一起释放，已交付完局保留。
+
+**怎样发现两盘拿反了编码。** 两个局面都试走 D4，深度和节点号可以相同。[合批测试](batching_test.cpp)从落角和天元的原棋局分别计算完整前缀，安排一盘命中、一盘等待。请求和 H₀ 一起换序时，按棋局对齐的双头输出应保持一致。故意只交换 H₀ 时，测试要能发现错配。句柄和父链只能核验分支身份，调用方还需保持观测、编码和回填行一一对应。
 
 [调度实现](batching.cpp) · [非空开局、等待与逐盘对照](batching_test.cpp) · [非恒定权重、换槽、淘汰与完整前缀对照](../engine/multi_selfplay_test.py) · [配置与示例](../../xiaqi/README.md#自对弈推理合批) · [回执统计](../engine/协议.md#合批统计)
 

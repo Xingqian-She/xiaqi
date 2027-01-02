@@ -1,4 +1,4 @@
-#include "engine/protocol.h"
+#include "engine/settings.h"
 
 namespace xiaqi::engine {
 namespace {
@@ -237,6 +237,28 @@ Settings read_settings(const Json& config) {
     s.model.validate();
     s.optimizer.validate();
     return s;
+}
+
+Json effective_settings(const Settings& settings) {
+    auto by_size = Json::object();
+    for (const auto& [n, options] : settings.selfplay_by_size) {
+        by_size[std::to_string(n)] = {
+            {"board_size",n},{"komi",options.rules.komi},{"max_moves",options.rules.max_moves},
+            {"ko_rule",kPositionalKoRule},{"parallel_games",options.parallel_games},
+            {"budget_mode",options.search.budget_mode == SearchBudgetMode::Mixed ? "mixed" : "fixed"},
+            {"encoder_cache_bytes",options.encoder_cache.bytes},{"trace_encoder",options.encoder_cache.trace},
+            {"resign_turns",options.resignation.turns}
+        };
+        by_size[std::to_string(n)].update(implementation_fields(options));
+    }
+    const auto& m = settings.model;
+    Json model{{"width",m.width},{"heads",m.heads},{"ffn_width",m.ffn_width},
+               {"representation_layers",m.representation_layers},{"dynamics_layers",m.dynamics_layers},
+               {"prediction_layers",m.prediction_layers},{"latent_tokens",m.latent_tokens},
+               {"value_hidden_dim",m.value_hidden_dim},{"board_rope_base",m.board_rope_base},
+               {"depth_rope_base",m.depth_rope_base},{"layer_scale",m.layer_scale}};
+    return {{"seed",settings.seed},{"selfplay_seed",settings.selfplay_seed},{"width",m.width},{"model",std::move(model)},
+            {"trial_thresholds",kTrialThresholds},{"by_size",std::move(by_size)}};
 }
 
 }  // namespace xiaqi::engine

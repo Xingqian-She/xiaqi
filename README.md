@@ -4,13 +4,13 @@
 
 每走一手，引擎从真实局面搜索，把选中的着法和根访问次数写进棋谱。Python 逐盘提交 PostgreSQL，C++ 引擎复盘、采样并更新模型。下一轮自对弈直接使用更新后的权重。可以只采棋、只训练，也可以交替运行。
 
-**当前使用[潜空间模型](docs/模型架构.md)。** 表征网络编码段起点，动力学沿选定动作推演，预测网络为每个局面更新整张棋盘。落点分数来自交叉点，pass 和当前执子方的胜负价值来自同一个 CLS。[正式配置](xiaqi/configs/first_train.toml)统一宽度 512，三部分各 12、6、2 层，每手 4 个潜向量。MCTS 按真实棋规推进，每五手在非终局边界重新编码。默认缓存本段祖先的动力学 K/V 和最终 Z。[模型调用](src/model/README.md) · [搜索与训练](docs/搜索与训练.md) · [模型验收](docs/潜空间模型验收.md) · [加速设置与实测](docs/自博弈加速验收.md)
+**当前使用[潜空间模型](docs/模型架构.md)。** 表征网络编码段起点，动力学沿选定动作推演，预测网络为每个局面更新整张棋盘。落点分数来自交叉点，pass 和当前执子方的胜负价值来自同一个 CLS。[正式配置](xiaqi/configs/first_train.toml)统一宽度 512，三部分各 12、6、2 层，每手 4 个潜向量。MCTS 按真实棋规推进，每五手在非终局边界重新编码。默认缓存本段祖先的动力学 K/V 和最终 Z。[模型调用](src/model/README.md) · [搜索与训练](docs/搜索与训练.md) · [模型验收](docs/验收/潜空间模型/README.md) · [加速设置与实测](docs/验收/自博弈加速/README.md)
 
-新模型使用 `XIAQI-7`，请另建实验。旧模型的恢复点和纯权重需用对应版本读取。[文件格式与发布](src/checkpoint/README.md#文件格式与发布)
+当前潜空间模型使用 `XIAQI-7`。已有实验在配置与身份匹配时可从完整检查点 `resume`。更换模型结构请另建实验，其他格式的文件用对应版本读取。[文件格式与发布](src/checkpoint/README.md#文件格式与发布) · [跨版本续训核对](docs/验收/工程维护/README.md#从同一个旧快照继续)
 
 ## 构建和测试
 
-宿主机使用 Python 3.11+、Docker Compose 和可用的 NVIDIA GPU。Windows 在 PowerShell 运行，Linux 可将命令中的 `python` 换成 `python3`。下列命令以仓库根目录为工作目录。也可直接指定 [launch.py](launch.py) 的绝对路径，`--config` 相对**调用时**的目录解析。启动器只依赖标准库。[容器配置](compose.yaml) · [镜像版本](docker/Dockerfile)
+宿主机使用 Python 3.11+ 和 Docker。训练、完整测试和环境检查使用 Docker Compose 和可用的 NVIDIA GPU。[单独试用](#单独试用一个模块)默认走 CPU。Windows 在 PowerShell 运行，Linux 可将命令中的 `python` 换成 `python3`。下列命令以仓库根目录为工作目录。也可直接指定 [launch.py](launch.py) 的绝对路径，`--config` 相对**调用时**的目录解析。启动器只依赖标准库。[容器配置](compose.yaml) · [镜像版本](docker/Dockerfile)
 
 ```sh
 python launch.py prepare
@@ -21,6 +21,19 @@ python launch.py test
 `prepare` 构建开发镜像和全部 Release 目标。`doctor` 检查现有镜像、依赖、GPU 和二进制。`test` 增量构建并执行 CTest。实验启动时缺镜像才自动构建，已有镜像复用，Ninja 只增量编译引擎及复盘程序。Dockerfile 有变化时重新 `prepare`，或用全局选项 `--build`。如果 Docker Hub 连接超时，可先在 PowerShell 设置 `$env:PYTORCH_REGISTRY = 'ghcr.io'`，再执行 `prepare`。容器内可按[模块标签](docs/模块索引.md)运行 `ctest --test-dir build -L '^engine$' --output-on-failure`。
 
 [宿主启动器](launch.py) 透传前台终端和 Compose 退出码，重定向时使用非 TTY。Linux 普通用户挂载项目时，[容器内用户入口](docker/host_user.py) 尽可能沿用宿主 UID/GID 创建文件，用户记录只在临时容器中生效。避免在同一实验上交替用不同系统用户写入。外部配置文件单独只读挂载，含空格的路径请加引号。可用 `python launch.py --help` 和 `python launch.py resume --help` 查看参数。
+
+## 单独试用一个模块
+
+在仓库根目录执行。查看清单不需要 Docker，运行示例复用开发镜像，默认使用 CPU 和临时空间。无需创建训练实验。
+
+```text
+python launch.py try --list
+python launch.py try go_env
+python launch.py try mcts
+python launch.py try plan
+```
+
+[试用手册](tryout/README.md)介绍怎样用 `--file` 或标准输入写自己的 C++ 和 Python、用 `--input` 提供单个只读文件。[模块索引](docs/模块索引.md)可按问题查找示例和正式测试。
 
 ## 跑通自对弈与训练
 
@@ -65,7 +78,7 @@ python launch.py tensorboard model-a
 | --- | --- |
 | 从 ROOT 和动作前缀怎样得到策略，实走后怎样换根 | [模型架构](docs/模型架构.md) · [搜索与训练](docs/搜索与训练.md) |
 | 怎样调整跨盘合批、检查等待与实际批量 | [合批配置](xiaqi/README.md#自对弈推理合批) · [调度规则](src/selfplay/README.md#跨盘合批) · [回执统计](src/engine/协议.md#合批统计) |
-| 如何核对潜空间推理、训练和缓存 | [发展规划](docs/发展规划/README.md#当前) · [核心模块复用与验证](docs/发展规划/当前/核心模块复用与验证.md) · [棋盘加速与对照](docs/发展规划/当前/棋盘加速与对照.md) |
+| 如何核对潜空间推理、训练和缓存 | [模型与分支推理](src/model/README.md) · [独立梯度核对](src/training/README.md) · [验收与复测](docs/验收/README.md) |
 | 未来如何扩展到多机采集 | [多机采集](docs/发展规划/未来/多机采集.md) · [阶段与验收](docs/发展规划/未来/多机采集验收.md) |
 | 一个功能的公开接口、实现和代表性测试在哪里 | [模块索引](docs/模块索引.md) |
 | 怎样验证训练闭环、测量缓存命中率和吞吐 | [实验记录与复现命令](docs/实验记录.md) |

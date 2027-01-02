@@ -38,7 +38,8 @@ struct BatchView {
 };
 
 /// 按给定顺序对一组不同尺寸的批次反向，允许各自的 B、K 和分块大小不同。每个分块须整除本批 B。
-/// 先清除旧梯度，全步按各头总有效数归一，返回全步和分尺寸损失，保留裁剪前梯度。不更新参数。
+/// 先清除旧梯度，切换到训练模式（调用后不切回）。全步按各头总有效数归一，
+/// 返回全步和分尺寸损失，保留裁剪前梯度。不更新参数。
 /// 空列表、尺寸重复、无效批次或全步两头均无标签抛 invalid_argument。校验或反向异常时清空梯度。
 TrainMetrics backward_batches(PolicyValueModel& model, std::span<const BatchView> batches);
 

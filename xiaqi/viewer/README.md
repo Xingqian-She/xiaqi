@@ -24,7 +24,7 @@ python launch.py viewer loop-demo
 | `mean` | 所有根边按访问次数加权的胜负均值 | 已选入边的胜负均值，原始视角与根相同 |
 | `count` | 完成回传总数，首训快搜 100、慢搜 600 | 经过该边的回传数，在 1 与本手总数之间 |
 
-`v` 和 `mean` 都在 [−1,1]。百分数按 `(1 + 值) / 2` 换算，和棋计半胜。例如 −0.95 对应 2.5%。这是估计值，实际误判率需要看自然完局。认输依据是当前执子方的根搜索均值。切换黑白视角会翻转价值符号。终局结果显示[棋规复盘](../replay.py)得到的实际目数，认输局只显示胜负。
+`v` 和 `mean` 都在 [−1,1]。百分数按 `(1 + 值) / 2` 换算，和棋计半胜。例如 −0.95 对应 2.5%。这是估计值，实际误判率需要看自然完局。认输依据是当前执子方的根搜索均值。切换黑白视角会翻转价值符号。终局结果显示[棋规复盘](../engine/replay.py)得到的实际目数，认输局只显示胜负。
 
 ## 如何选认输阈值
 
@@ -37,10 +37,10 @@ python launch.py viewer loop-demo
 
 ## 数据流与保留
 
-`collect` 和 `mixed` 接受 `--show-games N` 或 [run_experiment](../run.py) 的 `show_games=N`。默认 `min(8, games_per_task - 1)`，首训为 8。显式数量必须是小于整批盘数的非负整数。0 关闭抽样，仍记录整批试算。只采棋的尾批若盘数小于或等于 N，照常采完并提示跳过抽样。计划采集中断时先保存独立诊断片段，补采后按整批开局序号合并。若片段缺失，跳过不完整的展示和试算，训练只认数据库进度。只采棋中断或提交未核对成功的批次不发布。
+`collect` 和 `mixed` 接受 `--show-games N` 或 [run_experiment](../runtime/lifecycle.py) 的 `show_games=N`。默认 `min(8, games_per_task - 1)`，首训为 8。显式数量必须是小于整批盘数的非负整数。0 关闭抽样，仍记录整批试算。只采棋的尾批若盘数小于或等于 N，照常采完并提示跳过抽样。计划采集中断时先保存独立诊断片段，补采后按整批开局序号合并。若片段缺失，跳过不完整的展示和试算，训练只认数据库进度。只采棋中断或提交未核对成功的批次不发布。
 
 1. Python 在发出请求前用独立随机源按开局序号均匀无放回抽样，避免先完成的短局更容易被选中。C++ 在真实搜索中只为抽中盘保留逐手数据，不重跑模型。只在含抽样盘的根批次附带复制 logits，叶批次照旧。整批只累计每档首次触发与终局计数。[引擎字段](../../src/engine/协议.md#复盘与认输试算)
-2. [GameDelivery](../collection.py) 用已提交的 `game_id` 关联棋谱与诊断。[RoundPublisher](archive.py) 在整批核对后交给后台线程，调用独立的 [xiaqi_replay](../../src/engine/replay_main.cpp) 一次复盘抽样局。复用 `replay_game` 和 `format_gtp_vertex`，核对动作、访问数及手数。最多一个后台发布任务，下一批发布前和释放写锁前排空。等待超过 35 秒会告警，仍等实际写入线程结束，避免两批同时改写索引。复盘失败报告到 stderr，保留前一份索引，采棋和训练继续。复盘程序默认与引擎同目录，可用 `XIAQI_REPLAY` 覆盖。
+2. [GameDelivery](../runtime/delivery.py) 用已提交的 `game_id` 关联棋谱与诊断。[RoundPublisher](archive.py) 在整批核对后交给后台线程，调用独立的 [xiaqi_replay](../../src/engine/replay_main.cpp) 一次复盘抽样局。复用 `replay_game` 和 `format_gtp_vertex`，核对动作、访问数及手数。最多一个后台发布任务，下一批发布前和释放写锁前排空。等待超过 35 秒会告警，仍等实际写入线程结束，避免两批同时改写索引。复盘失败报告到 stderr，保留前一份索引，采棋和训练继续。复盘程序默认与引擎同目录，可用 `XIAQI_REPLAY` 覆盖。
 3. [Archive](archive.py) 在实验目录写 `viewer/<run_id>-<批号>.json`，再原子替换 `viewer/index.json`。批次号由数据库分配，一个计划阶段可以包含多批，同一批可跨进程，跨重启滚动保留最近 **5 个已发布批次**。跳过展示的批次不会挤掉旧棋局。`resignation.jsonl` 逐批长期追加汇总。棋谱仍由 PostgreSQL 保存，逐手诊断不进入棋谱、经验池、`events.jsonl` 或 TensorBoard。旧棋谱不能补出当时的模型估值。
 4. [create_app](server.py) 通过 FastAPI 和 Uvicorn 提供只读 JSON 与[本地 SVG 页面](static/index.html)，不持实验写锁，无须重开棋谱库。关网页、停服务、训练结束都不删除数据。服务重启重新读索引。首版只支持本地单写入者，未来集中展示可将版本化快照交给中心发布，保留批次标识并按批次、棋局 ID 查阅。
 
@@ -50,7 +50,7 @@ python launch.py viewer loop-demo
 | `GET /api/rounds/{round_id}/games/{game_id}` | 一盘 T+1 帧棋盘与执子方、逐手搜索、终局和触发点，过期返回 404 |
 | `GET /api/resignation` | 各批试算汇总，含没有抽样的完整请求 |
 
-[接口与回收测试](viewer_test.py) · [中断与提交测试](../collection_test.py) · [训练曲线](../metrics/README.md)
+[接口与回收测试](viewer_test.py) · [中断与提交测试](../runtime/collection_test.py) · [训练曲线](../metrics/README.md)
 
 ## 小规模开销对照
 

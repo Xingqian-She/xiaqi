@@ -4,8 +4,6 @@ import asyncio
 import sys
 
 from .cli import parser
-from .maintenance import maintain
-from .run import run_experiment
 
 
 def main() -> int:
@@ -14,9 +12,13 @@ def main() -> int:
     command = args.pop("command")
     try:
         if command in ("new", "resume"):
+            from .runtime.lifecycle import run_experiment
+
             source = args.pop("config", None)
             asyncio.run(run_experiment(**args, new=command == "new", config_file=source))
         else:
+            from .maintenance import maintain
+
             asyncio.run(maintain(command, **args))
     except Exception as exc:
         print(f"xiaqi：{exc}", file=sys.stderr)

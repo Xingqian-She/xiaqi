@@ -1,6 +1,7 @@
 #pragma once
 
-#include "engine/protocol.h"
+#include "engine/settings.h"
+#include "training/trainer.h"
 
 namespace xiaqi::engine {
 
@@ -47,6 +48,10 @@ private:
     void check_default_size(const Json& request) const;
     const SelfPlayOptions& request_selfplay(const Json& request) const;
     Json pool_states(bool include_games) const;
+    Json evaluate_move(const Json& args);
+    Json probe_roots(const Json& args);
+    Json add_games(const Json& args);
+    Json load_checkpoint(const Json& args);
     std::filesystem::path save_path() const;
     Json checkpoint_fields(const CheckpointInfo& info) const;
     /// 复用身份和校验均通过的归档。同一步的其他版本占用主名时用版本后缀，冲突或损坏抛异常。

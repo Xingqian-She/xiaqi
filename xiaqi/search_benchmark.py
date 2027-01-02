@@ -6,11 +6,13 @@ import json
 from pathlib import Path
 from statistics import median
 
-from .benchmark import benchmark_config, probe_roots
-from .checkpoints import Snapshot, publish
-from .engine_client import open_engine, result
+from .engine.client import open_engine, result
+from .engine.probe import probe_roots
 from .events import Elapsed, EventLog
-from .experiment import DEFAULT_CONFIG, locked_experiment
+from .experiment.benchmark import benchmark_settings
+from .experiment.checkpoints import Snapshot, publish
+from .experiment.config import DEFAULT_CONFIG
+from .experiment.files import locked_experiment, read_config
 
 
 async def benchmark(name: str, source: Path, prefixes: Path | None, repeats: int) -> None:
@@ -22,12 +24,16 @@ async def benchmark(name: str, source: Path, prefixes: Path | None, repeats: int
     if repeats < 1:
         raise ValueError("至少需要一次测量")
     with locked_experiment(name, new=True) as exp:
-        cfg, search = await benchmark_config(exp.root, source)
+        original, search = await benchmark_settings(exp.root, source)
         n = search["parallel_games"]
         roots = json.loads(prefixes.read_bytes()) if prefixes else [[] for _ in range(n)]
         if not isinstance(roots, list) or len(roots) != n or not all(isinstance(p, list) for p in roots):
             raise ValueError("前缀数量须等于并发盘数")
+        if any(type(a) is not int or a < 0 for history in roots for a in history):
+            raise ValueError("前缀动作须为非负整数")
+        cfg = read_config(exp.root, new=True, source=original)
         with EventLog(exp.root / "events.jsonl") as log:
+            log.write("benchmark_start", {"operation": "search_benchmark"})
             async with open_engine(exp.root, cfg.engine_settings, log.trace, writer_fd=exp.writer_fd) as engine:
                 warmup = await probe_roots(engine, roots)
                 times = []

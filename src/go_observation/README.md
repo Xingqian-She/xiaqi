@@ -13,19 +13,6 @@
 
 ## 读取落子后的模型输入
 
-```cpp
-#include "go_env/go_env.h"
-#include "go_observation/root_observation.h"
-#include <iostream>
-
-int main() {
-    xiaqi::GoEnv env({xiaqi::kBoard9});
-    if (!env.play(40)) {  // 黑 E5
-        return 1;
-    }
-    auto observation = xiaqi::root_observation(env);  // [18, 9, 9]，轮白
-    std::cout << observation[1][4][4].item<float>() << '\n';  // 对方黑子，输出 1
-}
-```
+执行 `python launch.py try go_observation` 运行[完整示例](example.cpp)。黑 E5 后轮到白棋，打印形状 `[18, 9, 9]`、白执子标志 1 和天元处的对方棋子通道 1。随后白停一手，当前和上一帧的 E5 都是黑方的己子。取当前黑方视角，通道 16、0、2 在天元处都为 1。
 
 每次调用都会分配张量。调用方可以保存它、修改它，或用 `observation.unsqueeze(0)` 增加批次维度。按[根目录构建说明](../../README.md#构建和测试)编译后，运行 `docker compose run --rm -T dev ctest --test-dir build -L go_observation --output-on-failure`。

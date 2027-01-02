@@ -1,4 +1,4 @@
-#include "engine/protocol.h"
+#include "engine/settings.h"
 #include <catch2/catch_test_macros.hpp>
 
 namespace xiaqi::engine {

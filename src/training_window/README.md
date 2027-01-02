@@ -6,22 +6,11 @@
 
 ## 四手棋的深度与回传
 
-```cpp
-#include "training_window/training_window.h"
-#include <iostream>
+执行 `python launch.py try training_window` 运行[完整示例](example.cpp)。
 
-int main() {
-    const auto game = xiaqi::replay_game({
-        .game_id = 1, .rules = {xiaqi::kBoard9}, .move_count = 4, .black_result = -1,
-        .record_text = "40 40:70 31:30\n41 41:60 22:40\n81 81:90 31:10\n81"});
-    const auto window = xiaqi::make_training_window(game, 2, 3);
-    std::cout << window.action_length << ' ' << window.policy_target[0][81].item<float>() << '\n';
-}
-```
+输出 `2 0.9`。根之前已实走黑 40、白 41。取 `t=2`、`K=3`，窗口的动作张量是 `[81,81,0]`，`action_length=2`。随后打印每列的策略掩码、价值掩码和胜负目标，分别对应下表各行。ROOT 预测第三手落子前的局面，随后每个有效动作位置预测该手走完后轮到的一方。策略标签取该局面走下一手之前的根访问分布。两项掩码依次对应策略和胜负。[张量期望值](training_window_test.cpp)
 
-输出 `2 0.9`。根之前已实走黑 40、白 41。取 `t=2`、`K=3`，窗口的动作张量是 `[81,81,0]`，`action_length=2`。下表将窗口已有的标签与 Decoder 的输出位置对齐。ROOT 预测第三手落子前的局面，随后每个有效动作位置预测该手走完后轮到的一方。策略标签取该局面走下一手之前的根访问分布。两项掩码依次对应策略和胜负。[张量期望值](training_window_test.cpp)
-
-| 深度 | Decoder 输入 | 当前局面 | 策略目标 | 胜负目标 | 策略 / 胜负掩码 |
+| 深度 | 动作前缀 | 当前局面 | 策略目标 | 胜负目标 | 策略 / 胜负掩码 |
 | ---: | --- | --- | --- | ---: | --- |
 | 0 | `ROOT` | 第三手前，黑 | pass 占 0.9，31 占 0.1 | −1 | 1 / 1 |
 | 1 | `a₁=81` | 黑停一手，轮白 | 缺访问次数 | +1 | 0 / 1 |

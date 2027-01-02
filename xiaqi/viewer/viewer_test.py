@@ -10,10 +10,10 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from tensorboard.backend.event_processing.event_accumulator import EventAccumulator
 
-from src.engine.protocol_test import settings
-from ..database.store_test import TWO_PASSES
-from ..engine_client import open_engine
-from ..run_test import ExperimentCase
+from src.engine.test_inputs import settings
+from ..database.fixtures import TWO_PASSES
+from ..engine.client import open_engine
+from ..test_support import ExperimentCase
 from .archive import Archive, display_count, RoundPublisher, RoundSnapshot
 from .server import create_app
 
